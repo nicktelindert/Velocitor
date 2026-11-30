@@ -3,6 +3,7 @@
 
 #include "fighter.h"
 #include "tank.h"
+#include "route.h"
 #include <SDL.h>
 
 typedef struct TvHud TvHud;

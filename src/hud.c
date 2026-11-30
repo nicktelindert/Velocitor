@@ -207,40 +207,15 @@ static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, int width, doubl
     return 1;
 }
 
-static int target_position(const TvHudState *state, const TvWaypoint *waypoint,
-                           double *x, double *y, double *z)
-{
-    size_t i;
-    *x = tv_world_to_map(waypoint->x);
-    *y = waypoint->y / 1048576.0;
-    *z = tv_world_to_map(waypoint->z);
-    if (waypoint->type != 0) return 1;
-    for (i = 0; i < waypoint->target_count; ++i) {
-        int32_t id = waypoint->target_ids[i];
-        const TvObject *obj;
-        const TvObjectDefinition *def;
-        if (id < 0 || (size_t)id >= state->objects->object_count) continue;
-        obj = &state->objects->objects[id];
-        if (obj->strength <= 0 || obj->destroyed) continue;
-        def = &state->objects->definitions[obj->definition];
-        *x = tv_world_offset_to_map(obj->x, def->offset_x);
-        *z = tv_world_offset_to_map(obj->z, def->offset_z);
-        if (state->fighters && state->fighters[id].enabled) {
-            *x = state->fighters[id].x; *z = state->fighters[id].z;
-        }
-        return 1;
-    }
-    return 0;
-}
-
 int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *state)
 {
     int width, height, x, length, throttle;
     size_t i;
     double target_x = 0, target_y = 0, target_z = 0;
     int has_target = state->waypoint < state->mission->waypoint_count
-                  && target_position(state, &state->mission->waypoints[state->waypoint],
-                                     &target_x, &target_y, &target_z);
+                  && tv_route_target_position(&state->mission->waypoints[state->waypoint],
+                                              state->objects, state->fighters, state->tanks,
+                                              &target_x, &target_y, &target_z);
     char buf[32];
     SDL_Rect dst;
     if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;

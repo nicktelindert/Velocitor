@@ -24,7 +24,7 @@ int main(int argc, char **argv)
     TvHudState state = {&health, &player, &mission, &object_list, &fighter, NULL, 0, TV_FLIGHT_MIN_SPEED};
     unsigned char a[320 * 64 * 4], b[320 * 64 * 4];
     double x, y, z;
-    size_t i, radar_changes = 0, throttle_changes = 0;
+    size_t i, radar_changes = 0, throttle_changes = 0, distance_changes = 0;
     CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
     surface = SDL_CreateRGBSurfaceWithFormat(0, 320, 64, 32, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);
@@ -44,7 +44,7 @@ int main(int argc, char **argv)
         hud.palette[3 * i + 1] = (unsigned char)i;
         hud.palette[3 * i + 2] = (unsigned char)i;
     }
-    CHECK(target_position(&state, &waypoint, &x, &y, &z) && x == 1 && z == 0);
+    CHECK(tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z) && x == 1 && z == 0);
     CHECK(tv_hud_draw(&hud, renderer, &state));
     CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, a, 320 * 4) == 0);
     fighter.z = 1;
@@ -56,15 +56,17 @@ int main(int argc, char **argv)
         if (memcmp(a + 4 * i, b + 4 * i, 4)) {
             if (i % 320 >= 254 && i / 320 < 54) ++radar_changes;
             if (i % 320 >= 175 && i % 320 < 248 && i / 320 >= 12 && i / 320 <= 14) ++throttle_changes;
+            if (i % 320 >= 40 && i % 320 < 72 && i / 320 >= 17 && i / 320 < 22) ++distance_changes;
         }
     }
     CHECK(radar_changes >= 4);
     CHECK(throttle_changes == 73 * 3);
-    CHECK(target_position(&state, &waypoint, &x, &y, &z) && z == 1);
+    CHECK(distance_changes > 0);
+    CHECK(tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z) && z == 1);
     objects[0].strength = 0;
-    CHECK(!target_position(&state, &waypoint, &x, &y, &z));
+    CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));
     ids[0] = -1;
-    CHECK(!target_position(&state, &waypoint, &x, &y, &z));
+    CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));
     CHECK(fabs(wrap_delta(255.9 - 0.1) + 0.2) < 1e-10);
     {
         unsigned char pixel_data[4];

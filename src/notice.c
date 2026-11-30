@@ -1,0 +1,189 @@
+#include "notice.h"
+#include "tv_data.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { FONT_FIRST = 32, FONT_COUNT = 95, FONT_HEIGHT = 23, SCREEN_WIDTH = 320 };
+
+typedef struct {
+    size_t width, offset;
+} Glyph;
+
+struct TvNotice {
+    SDL_Texture *target;
+    SDL_Texture *checkpoint;
+    int target_width, checkpoint_width;
+};
+
+static int parse_font(const unsigned char *index, size_t index_size, size_t font_size,
+                      Glyph glyphs[FONT_COUNT])
+{
+    size_t i = 0, count = 0, offset = 0;
+    while (i < index_size) {
+        size_t width = 0;
+        while (i < index_size && isspace(index[i])) ++i;
+        if (i == index_size) break;
+        if (count == FONT_COUNT || !isdigit(index[i])) return 0;
+        while (i < index_size && isdigit(index[i])) {
+            width = width * 10 + (size_t)(index[i++] - '0');
+            if (width > SCREEN_WIDTH) return 0;
+        }
+        if ((i < index_size && !isspace(index[i])) || !width
+            || width * FONT_HEIGHT > font_size - offset) return 0;
+        glyphs[count++] = (Glyph){width, offset};
+        offset += width * FONT_HEIGHT;
+    }
+    return count == FONT_COUNT && offset == font_size;
+}
+
+static SDL_Texture *make_message(SDL_Renderer *renderer, const char *text, const Glyph *glyphs,
+                                 const unsigned char *font, const unsigned char *palette,
+                                 int *message_width)
+{
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    size_t i;
+    int width = 0, x = 1;
+    for (i = 0; text[i]; ++i) {
+        unsigned char ch = (unsigned char)text[i];
+        if (ch < FONT_FIRST || ch >= FONT_FIRST + FONT_COUNT) return NULL;
+        width += (int)glyphs[ch - FONT_FIRST].width;
+    }
+    if (width > SCREEN_WIDTH - 2) {
+        fprintf(stderr, "Mission notice is too wide for the original display\n");
+        return NULL;
+    }
+    surface = SDL_CreateRGBSurfaceWithFormat(0, width + 2, FONT_HEIGHT + 2, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) return NULL;
+    if (SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 0, 0, 0, 0))) {
+        SDL_FreeSurface(surface);
+        return NULL;
+    }
+    for (i = 0; text[i]; ++i) {
+        const Glyph *g = &glyphs[(unsigned char)text[i] - FONT_FIRST];
+        size_t row, col;
+        for (row = 0; row < FONT_HEIGHT; ++row) {
+            for (col = 0; col < g->width; ++col) {
+                int dx, dy;
+                if (!font[g->offset + row * g->width + col]) continue;
+                for (dy = -1; dy <= 1; ++dy)
+                    for (dx = -1; dx <= 1; ++dx) {
+                        Uint32 *pixels = (Uint32 *)((unsigned char *)surface->pixels
+                                           + (row + 1 + dy) * surface->pitch);
+                        pixels[x + (int)col + dx] = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
+                    }
+            }
+        }
+        for (row = 0; row < FONT_HEIGHT; ++row) {
+            Uint32 *pixels = (Uint32 *)((unsigned char *)surface->pixels + (row + 1) * surface->pitch);
+            for (col = 0; col < g->width; ++col) {
+                unsigned value = font[g->offset + row * g->width + col];
+                unsigned index = value >> 3;
+                if (value) pixels[x + col] = SDL_MapRGBA(surface->format, palette[3 * index],
+                                                         palette[3 * index + 1], palette[3 * index + 2], 255);
+            }
+        }
+        x += (int)g->width;
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+    if (!texture) return NULL;
+    if (SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)
+        || SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    *message_width = width;
+    return texture;
+}
+
+TvNotice *tv_notice_load(const char *path, SDL_Renderer *renderer)
+{
+    TvPod pod = {0};
+    const TvPodEntry *index_entry, *font_entry, *palette_entry;
+    unsigned char *index = NULL, *font = NULL, palette[768];
+    Glyph glyphs[FONT_COUNT];
+    TvNotice *notice = calloc(1, sizeof(*notice));
+    if (!notice) {
+        fprintf(stderr, "Cannot allocate mission notices\n");
+        return NULL;
+    }
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open mission notice archive %s\n", path);
+        goto fail;
+    }
+    index_entry = tv_pod_find(&pod, "STARTUP\\FONT.NDX");
+    font_entry = tv_pod_find(&pod, "STARTUP\\FONT.BIN");
+    palette_entry = tv_pod_find(&pod, "ART\\VGA.ACT");
+    if (!index_entry || !font_entry || !palette_entry || palette_entry->size != sizeof(palette)
+        || index_entry->size > 4096 || font_entry->size > FONT_COUNT * SCREEN_WIDTH * FONT_HEIGHT) {
+        fprintf(stderr, "Missing or invalid mission notice font resources in %s\n", path);
+        goto fail;
+    }
+    index = malloc(index_entry->size ? index_entry->size : 1);
+    font = malloc(font_entry->size ? font_entry->size : 1);
+    if (!index || !font || !tv_pod_read_entry(path, index_entry, index, index_entry->size)
+        || !tv_pod_read_entry(path, font_entry, font, font_entry->size)
+        || !tv_pod_read_entry(path, palette_entry, palette, sizeof(palette))) {
+        fprintf(stderr, "Cannot read mission notice font resources from %s\n", path);
+        goto fail;
+    }
+    if (!parse_font(index, index_entry->size, font_entry->size, glyphs)) {
+        fprintf(stderr, "Invalid mission notice font index in %s\n", path);
+        goto fail;
+    }
+    notice->target = make_message(renderer, "Target Destroyed", glyphs, font, palette, &notice->target_width);
+    notice->checkpoint = make_message(renderer, "Checkpoint", glyphs, font, palette, &notice->checkpoint_width);
+    if (!notice->target || !notice->checkpoint) {
+        fprintf(stderr, "Cannot create mission notice textures: %s\n", SDL_GetError());
+        goto fail;
+    }
+    free(index);
+    free(font);
+    tv_pod_free(&pod);
+    return notice;
+fail:
+    free(index);
+    free(font);
+    tv_pod_free(&pod);
+    tv_notice_free(notice);
+    return NULL;
+}
+
+int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice message)
+{
+    int width, height, text_width;
+    SDL_Texture *texture;
+    SDL_Rect dst;
+    if (message == TV_ROUTE_NO_NOTICE) return 1;
+    if (message == TV_ROUTE_TARGET_DESTROYED) {
+        texture = notice->target;
+        text_width = notice->target_width;
+    } else if (message == TV_ROUTE_CHECKPOINT) {
+        texture = notice->checkpoint;
+        text_width = notice->checkpoint_width;
+    } else {
+        fprintf(stderr, "Unknown mission notice %d\n", (int)message);
+        return 0;
+    }
+    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto fail;
+    dst = (SDL_Rect){(width - text_width * width / SCREEN_WIDTH) / 2 - width / SCREEN_WIDTH,
+                     height / 4 - width / SCREEN_WIDTH,
+                     (text_width + 2) * width / SCREEN_WIDTH, (FONT_HEIGHT + 2) * width / SCREEN_WIDTH};
+    if (SDL_RenderCopy(renderer, texture, NULL, &dst)) goto fail;
+    return 1;
+fail:
+    fprintf(stderr, "Cannot draw mission notice: %s\n", SDL_GetError());
+    return 0;
+}
+
+void tv_notice_free(TvNotice *notice)
+{
+    if (!notice) return;
+    if (notice->target) SDL_DestroyTexture(notice->target);
+    if (notice->checkpoint) SDL_DestroyTexture(notice->checkpoint);
+    free(notice);
+}

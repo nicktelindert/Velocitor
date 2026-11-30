@@ -97,7 +97,7 @@ rejects other layouts. The viewer currently loads Arctic only.
 Arctic's `.tdf` references the tunnel level `artic-t1.lvl`, with entrance and
 exit coordinates and textures. The referenced `.tnl` contains 32 segments.
 The experimental tunnel loader preserves portal and segment data for later use;
-the viewer cannot yet render or enter tunnels, and mission progression is not
+the viewer cannot yet render or enter tunnels, and full mission progression is not
 implemented. Portal orientation, collision and transitions still need verification
 against the original game. See the [original-engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#6-tunnels)
 for the independent analysis of tunnel geometry and entry/exit behavior.
@@ -145,9 +145,14 @@ navigation point's type and distance, the original navigation marker model and t
 an on-target indicator, and nearby Arctic fighter
 and tank blips. Distance uses 16 units per terrain tile, with vertical distance
 included for tunnel entrances. The first target point tracks its first live
-object. Navigation cycling with N is manual and does not advance the mission.
-The bitmap text, marker projection and radar contacts are approximate; other enemy types,
-automatic route progression and weapon selection are not implemented. The HUD
+object. Target groups advance automatically once all their objects are destroyed;
+checkpoints advance when approached. The distance and navigation marker track
+the current live target or waypoint, and a short notice reports completed target
+groups. N still cycles navigation points manually. Tunnel transitions and level
+completion remain unimplemented, so the route stops at a tunnel entrance unless
+manually advanced. Mission notices use the original large bitmap font from
+`STARTUP.POD`; the other HUD text, marker projection and radar contacts are approximate; other enemy types
+and weapon selection are not implemented. The HUD
 shows PAC and INF for the default Plasma weapon and unlimited ammunition.
 Without this option the existing simple shield bar is unchanged.
 
@@ -166,7 +171,7 @@ are experimental. Terrain and objects are drawn approximately back-to-front;
 terrain triangles are subdivided to approximate perspective-correct texture
 mapping, reducing close-range warping without changing the model renderer.
 without a depth buffer some overlap artifacts remain. By default objects are static;
-mission progression is not implemented. The raw `.DEF` logic value is stored with each loaded
+full mission progression is not implemented. The raw `.DEF` logic value is stored with each loaded
 definition-specific model; it is not yet a verified enemy/friendly classification.
 
 To try the experimental Arctic fighter movement, run
@@ -209,8 +214,8 @@ and tanks disappear at zero strength. Hits use the original `BLAST` frames
 at the impact point; aircraft use an airborne `BLAST` on destruction, while
 buildings and tanks use ground-anchored `BIGEX` and trees use `BILLOW`.
 Positioning, particle behavior and model bounding boxes remain approximate. Collision uses approximate
-model-based boxes; debris, pickups, weapon upgrades, other weapons and mission
-progression are not yet implemented. Player projectiles use the original `LASER3.BIN` geometry and
+model-based boxes; debris, pickups, weapon upgrades, other weapons and full mission
+completion are not yet implemented. Player projectiles use the original `LASER3.BIN` geometry and
 `SQGLSR.RAW` texture, oriented along the firing direction.
 
 The viewer loads the original Plasma shot, projectile fly-by and

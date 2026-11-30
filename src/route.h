@@ -1,0 +1,29 @@
+#ifndef TV_ROUTE_H
+#define TV_ROUTE_H
+
+#include "fighter.h"
+#include "tank.h"
+
+typedef enum {
+    TV_ROUTE_NO_NOTICE,
+    TV_ROUTE_TARGET_DESTROYED,
+    TV_ROUTE_CHECKPOINT
+} TvRouteNotice;
+
+typedef struct {
+    size_t waypoint;
+    TvRouteNotice notice;
+    double notice_time;
+    unsigned char *completed;
+} TvRoute;
+
+int tv_route_init(TvRoute *route, const TvMission *mission);
+void tv_route_free(TvRoute *route);
+int tv_route_target_position(const TvWaypoint *waypoint, const TvObjects *objects,
+                             const TvFighter *fighters, const TvTank *tanks,
+                             double *x, double *y, double *z);
+void tv_route_step(TvRoute *route, const TvMission *mission, const TvObjects *objects,
+                   const TvFlightCamera *player, double dt);
+void tv_route_next(TvRoute *route, const TvMission *mission);
+
+#endif

@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "hud.h"
 #include "mission.h"
+#include "notice.h"
 #include "model_render.h"
 #include "objects.h"
 #include "terrain.h"
@@ -389,12 +390,14 @@ int main(int argc, char **argv)
     SDL_Texture *textures[TV_MAX_TEXTURES][TV_FOG_LEVELS] = {{0}}, *sky = NULL;
     TvModelScene *models = NULL;
     TvHud *hud = NULL;
+    TvNotice *notice = NULL;
     TvAudio *audio = NULL;
     TvEffects *effects = NULL;
     TvFighter *fighters = NULL;
     TvTank *tanks = NULL;
     ShotList shots = {0};
     TvPlayerHealth health = {65535, 0};
+    TvRoute route = {0};
     TvPlayerWeapon weapon = {0};
     TvWeaponTarget *weapon_targets = NULL;
     TvModel sight = {0};
@@ -435,10 +438,12 @@ int main(int argc, char **argv)
         memcpy(startup_path + directory, "STARTUP.POD", sizeof("STARTUP.POD"));
     }
     if (!tv_terrain_load(path, terrain) || !tv_mission_load(path, "ARTIC.LVL", &mission)
-        || !tv_objects_load(path, "ARTIC.LVL", &objects)) goto done;
+        || !tv_objects_load(path, "ARTIC.LVL", &objects)
+        || !tv_objects_validate_targets(&objects, &mission)) goto done;
     if (fog_enabled && !tv_terrain_load_fog(path, "ARTIC.LVL", terrain)) goto done;
     camera = tv_flight_spawn(&mission, terrain);
-    if (mission.waypoint_count && mission.waypoints[0].type == 6) hud_state.waypoint = 1;
+    if (!tv_route_init(&route, &mission)) goto done;
+    hud_state.waypoint = route.waypoint;
     if (!mission.waypoint_count || mission.waypoints[0].type != 6)
         fprintf(stderr, "No first-point spawn; using terrain origin\n");
     if (fighter_ai && objects.object_count) {
@@ -559,6 +564,8 @@ int main(int argc, char **argv)
         hud = tv_hud_load(startup_path, renderer);
         if (!hud) goto done;
     }
+    notice = tv_notice_load(startup_path, renderer);
+    if (!notice) goto done;
     hud_state.fighters = fighters;
     hud_state.tanks = tanks;
     if (!models || (third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain))
@@ -877,9 +884,7 @@ int main(int argc, char **argv)
                 sight_enabled = !sight_enabled;
             if (hud && event.type == SDL_KEYDOWN && !event.key.repeat
                 && event.key.keysym.sym == SDLK_n && mission.waypoint_count > 1) {
-                hud_state.waypoint = (hud_state.waypoint + 1) % mission.waypoint_count;
-                if (mission.waypoints[hud_state.waypoint].type == 6)
-                    hud_state.waypoint = (hud_state.waypoint + 1) % mission.waypoint_count;
+                tv_route_next(&route, &mission);
             }
         }
         if (!running) break;
@@ -906,8 +911,10 @@ int main(int argc, char **argv)
             if ((fighters || tanks)
                 && !step_fighters(fighters, tanks, &objects, terrain, &camera, speed,
                                   &shots, &health, audio, 1.0 / 60.0)) goto done;
+            tv_route_step(&route, &mission, &objects, &camera, 1.0 / 60.0);
             accumulator -= 1.0 / 60.0;
         }
+        hud_state.waypoint = route.waypoint;
         {
         TvFlightCamera effect_camera = third_person ? tv_flight_chase_camera(&camera) : camera;
         if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person)
@@ -915,7 +922,8 @@ int main(int argc, char **argv)
             || !draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                    &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time)
             || (hud ? !tv_hud_draw(hud, renderer, &hud_state)
-                    : (fighters || tanks) && !draw_shields(renderer, &health))) goto done;
+                    : (fighters || tanks) && !draw_shields(renderer, &health))
+            || !tv_notice_draw(notice, renderer, route.notice)) goto done;
         }
         SDL_RenderPresent(renderer);
         SDL_Delay(1);
@@ -924,8 +932,10 @@ int main(int argc, char **argv)
 done:
     free(before); free(after); free(fighters); free(tanks); free(shots.shots); free(startup_path);
     free(weapon_targets);
+    tv_route_free(&route);
     tv_model_free(&sight);
     tv_hud_free(hud);
+    tv_notice_free(notice);
     tv_effects_free(effects);
     tv_audio_free(audio);
     tv_model_scene_free(models);
