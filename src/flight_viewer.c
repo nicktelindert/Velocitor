@@ -7,6 +7,8 @@
 #include "terrain.h"
 #include "tank.h"
 #include "text_resource.h"
+#include "weapon.h"
+#include "effects.h"
 
 #include <SDL.h>
 #include <math.h>
@@ -302,12 +304,80 @@ static int draw_shields(SDL_Renderer *renderer, const TvPlayerHealth *health)
     return 1;
 }
 
+static int draw_player_weapon(SDL_Renderer *renderer, TvModelScene *models, const TvTerrain *terrain,
+                              const TvFlightCamera *player, int third_person,
+                              const TvPlayerWeapon *weapon, const TvModel *sight,
+                              const unsigned char palette[768], int sight_enabled,
+                              double time)
+{
+    TvFlightCamera view = third_person ? tv_flight_chase_camera(player) : *player;
+    double cy = cos(player->yaw), sy = sin(player->yaw);
+    double cp = cos(player->pitch), sp = sin(player->pitch);
+    double cr = cos(player->roll), sr = sin(player->roll);
+    size_t i, k;
+    for (i = 0; i < TV_PLAYER_SHOT_LIMIT; ++i) {
+        const TvPlayerShot *p = &weapon->shots[i];
+        if (!p->active) continue;
+        if (!tv_model_scene_draw_plasma(models, renderer, terrain, &view,
+                                        p->x, p->y, p->z, p->yaw, p->pitch, p->roll)) return 0;
+    }
+    if (!sight_enabled) return 1;
+    {
+        unsigned phase = ((unsigned)(time * 20.0) + 20) % 62;
+        unsigned index = 32 + (phase <= 31 ? phase : 62 - phase);
+        SDL_Color color = {palette[index * 3], palette[index * 3 + 1], palette[index * 3 + 2], 255};
+        for (i = 0; i < sight->face_count; ++i) {
+            const TvModelFace *face = &sight->faces[i];
+            TvFlightVertex points[8];
+            for (k = 0; k < face->corner_count; ++k) {
+                const TvModelVertex *v = &sight->vertices[face->corners[k].vertex];
+                double x = (double)v->x / sight->scale / 16.0;
+                double y = (double)v->y / sight->scale / 16.0;
+                double z = (double)v->z / sight->scale / 16.0;
+                double rx = x * cr - y * sr, ry = x * sr + y * cr;
+                double py = ry * cp + z * sp, pz = z * cp - ry * sp;
+                points[k] = (TvFlightVertex){player->x + rx * cy + pz * sy,
+                    player->y + py, player->z - rx * sy + pz * cy, 0, 0};
+            }
+            if (!tv_flight_polygon(renderer, NULL, &view, points, face->corner_count, color))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int update_weapon_targets(TvWeaponTarget *targets, const TvObjects *objects,
+                                 const TvFighter *fighters, const TvTank *tanks,
+                                 const TvTerrain *terrain, const TvModelScene *models)
+{
+    size_t i;
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObject *obj = &objects->objects[i];
+        const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        const TvFighter *pose = fighters && fighters[i].enabled ? &fighters[i]
+                              : tanks && tanks[i].pose.enabled ? &tanks[i].pose : NULL;
+        if (obj->destroyed && obj->strength > 0) {
+            const TvModel *wreck = tv_model_scene_wreck(models, obj->definition);
+            if (!wreck) return 0;
+            tv_weapon_target_bounds(&targets[i], wreck, def->logic);
+        }
+        targets[i].x = pose ? pose->x : tv_world_offset_to_map(obj->x, def->offset_x);
+        targets[i].z = pose ? pose->z : tv_world_offset_to_map(obj->z, def->offset_z);
+        targets[i].y = pose ? pose->y
+            : tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
+              + def->offset_y / 1048576.0;
+        targets[i].yaw = pose ? pose->yaw : obj->yaw * (6.283185307179586 / 65536.0);
+        targets[i].pitch = pose ? pose->pitch : 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = "TV/CDROM.POD", *output = NULL;
     char *startup_path = NULL;
     int check = 0, check_audio = 0, fighter_ai = 0, tank_ai = 0;
-    int third_person = 0, original_hud = 0, no_sound = 0;
+    int third_person = 0, original_hud = 0, no_sound = 0, no_music = 0;
     int fog_enabled = 1, i, j, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
@@ -320,10 +390,17 @@ int main(int argc, char **argv)
     TvModelScene *models = NULL;
     TvHud *hud = NULL;
     TvAudio *audio = NULL;
+    TvEffects *effects = NULL;
     TvFighter *fighters = NULL;
     TvTank *tanks = NULL;
     ShotList shots = {0};
     TvPlayerHealth health = {65535, 0};
+    TvPlayerWeapon weapon = {0};
+    TvWeaponTarget *weapon_targets = NULL;
+    TvModel sight = {0};
+    unsigned char sight_palette[768];
+    int sight_enabled = 1;
+    double sight_time = 0;
     TvHudState hud_state = {&health, &camera, &mission, &objects, NULL, NULL, 0, TV_FLIGHT_START_SPEED};
     size_t check_fighter = SIZE_MAX;
     size_t check_tank = SIZE_MAX;
@@ -340,9 +417,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--original-hud")) original_hud = 1;
         else if (!strcmp(argv[i], "--no-fog")) fog_enabled = 0;
         else if (!strcmp(argv[i], "--no-sound")) no_sound = 1;
+        else if (!strcmp(argv[i], "--no-music")) no_music = 1;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
-        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--check-audio] [--output FILE.bmp] [--fighter-ai] [--tank-ai] [--third-person] [--original-hud] [--no-fog] [--no-sound]\n", argv[0]); goto done; }
+        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--check-audio] [--output FILE.bmp] [--fighter-ai] [--tank-ai] [--third-person] [--original-hud] [--no-fog] [--no-sound] [--no-music]\n", argv[0]); goto done; }
     }
     if (check_audio && (!check || no_sound || (!fighter_ai && !tank_ai))) {
         fprintf(stderr, "--check-audio requires --check, an AI option and sound enabled\n");
@@ -392,9 +470,10 @@ int main(int argc, char **argv)
         puts("Experimental fighter movement and shields enabled.");
     }
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto done; }
-    if ((fighter_ai || tank_ai) && !no_sound && ((!check && !output) || check_audio)) {
+    if (!no_sound && ((!check && !output) || check_audio)) {
         audio = tv_audio_load(startup_path);
         if (!audio) goto done;
+        if (!no_music && !tv_audio_start_music(audio, path, "ARTIC.LVL")) goto done;
     }
     window = SDL_CreateWindow("Velocitor - Arctic flight experiment", SDL_WINDOWPOS_CENTERED,
                               SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT,
@@ -403,6 +482,8 @@ int main(int argc, char **argv)
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     if (!renderer) { fprintf(stderr, "Cannot create renderer: %s\n", SDL_GetError()); goto done; }
     if (!sky_load(path, renderer, terrain, &sky)) goto done;
+    effects = tv_effects_load(startup_path, renderer, terrain);
+    if (!effects) goto done;
     for (i = 0; (size_t)i < terrain->texture_count; ++i) {
         for (j = 0; j < TV_FOG_LEVELS; ++j) {
             textures[i][j] = indexed_texture(renderer, terrain->textures + i * 4096, 64,
@@ -413,6 +494,35 @@ int main(int argc, char **argv)
     }
     models = tv_model_scene_create(path, renderer, terrain, &objects);
     if (!models) goto done;
+    if (!tv_model_scene_load_plasma(models, startup_path, renderer, terrain)) goto done;
+    {
+        TvPod pod = {0};
+        const TvPodEntry *palette_entry;
+        size_t n;
+        if (!tv_pod_read(startup_path, &pod)) {
+            fprintf(stderr, "Cannot open sight archive: %s\n", startup_path); goto done;
+        }
+        palette_entry = tv_pod_find(&pod, "ART\\VGA.ACT");
+        if (!palette_entry || palette_entry->size != sizeof(sight_palette)
+            || !tv_pod_read_entry(startup_path, palette_entry, sight_palette, sizeof(sight_palette))
+            || !tv_model_load(startup_path, &pod, "TARGET.BIN", &sight)) {
+            fprintf(stderr, "Cannot load original flight sight\n");
+            tv_pod_free(&pod); goto done;
+        }
+        tv_pod_free(&pod);
+        if (objects.object_count) {
+            weapon_targets = calloc(objects.object_count, sizeof(*weapon_targets));
+            if (!weapon_targets) { fprintf(stderr, "Cannot allocate weapon targets\n"); goto done; }
+        }
+        for (n = 0; n < objects.object_count; ++n) {
+            const TvObject *obj = &objects.objects[n];
+            const TvModel *model = tv_model_scene_model(models, obj->definition);
+            if (!model || model->scale <= 0) {
+                fprintf(stderr, "Missing model for weapon target %zu\n", n); goto done;
+            }
+            tv_weapon_target_bounds(&weapon_targets[n], model, objects.definitions[obj->definition].logic);
+        }
+    }
     if ((fighter_ai || tank_ai) && objects.object_count) {
         size_t n;
         tanks = calloc(objects.object_count, sizeof(*tanks));
@@ -453,6 +563,8 @@ int main(int argc, char **argv)
     hud_state.tanks = tanks;
     if (!models || (third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain))
         || !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person)
+        || (!check && !draw_player_weapon(renderer, models, terrain, &camera, third_person,
+                                          &weapon, &sight, sight_palette, sight_enabled, sight_time))
         || (!check && (hud ? !tv_hud_draw(hud, renderer, &hud_state)
                            : (fighters || tanks) && !draw_shields(renderer, &health)))) goto done;
     if (output) {
@@ -473,6 +585,152 @@ int main(int argc, char **argv)
         }
         if (before[0] == 0 && before[1] == 0 && before[2] == 0) {
             fprintf(stderr, "Sky palette rendered black at the top of the frame\n"); goto done;
+        }
+        {
+            size_t sight_pixels = 0, sight_color_pixels = 0;
+            if (sight.face_count != 4
+                || !draw_player_weapon(renderer, models, terrain, &camera, third_person,
+                                       &weapon, &sight, sight_palette, 1, 0)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot render original flight sight: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p) {
+                if (memcmp(before + p * 4, after + p * 4, 4)) {
+                    ++sight_pixels;
+                    if (!memcmp(after + p * 4, sight_palette + 52 * 3, 3)) ++sight_color_pixels;
+                }
+            }
+            if (sight_pixels < 20 || sight_pixels > 2000 || sight_color_pixels < 20) {
+                fprintf(stderr, "Original flight sight has unexpected pixel coverage: %zu\n", sight_pixels); goto done;
+            }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, tanks, &shots, third_person)) goto done;
+        }
+        {
+            TvPlayerWeapon test_weapon = {0};
+            size_t shot_pixels = 0, green_pixels = 0;
+            test_weapon.shots[0] = (TvPlayerShot){
+                .x = camera.x + sin(camera.yaw) * cos(camera.pitch) + 0.1 * cos(camera.yaw),
+                .y = camera.y + sin(camera.pitch) - 0.1 * cos(camera.pitch),
+                .z = camera.z + cos(camera.yaw) * cos(camera.pitch) - 0.1 * sin(camera.yaw),
+                .active = 1, .yaw = camera.yaw, .pitch = camera.pitch, .roll = camera.roll
+            };
+            if (!draw_player_weapon(renderer, models, terrain, &camera, third_person,
+                                    &test_weapon, &sight, sight_palette, 0, 0)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot render player projectile: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p) {
+                if (memcmp(before + p * 4, after + p * 4, 4)) {
+                    ++shot_pixels;
+                    if (after[p * 4 + 1] > after[p * 4] && after[p * 4 + 1] > after[p * 4 + 2])
+                        ++green_pixels;
+                }
+            }
+            if (shot_pixels < 4 || green_pixels < 4) {
+                fprintf(stderr, "Green player projectile is not visible (%zu green pixels)\n", green_pixels); goto done;
+            }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, tanks, &shots, third_person)) goto done;
+        }
+        {
+            TvFlightCamera test_view = {0, 10, 0, 0, 0, 0};
+            int side;
+            for (side = -1; side <= 1; side += 2) {
+                double sx = 0, sy = 0, sxy = 0;
+                size_t count = 0;
+                if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+                    || SDL_RenderClear(renderer)
+                    || !tv_model_scene_draw_plasma(models, renderer, terrain, &test_view,
+                                                   side * 0.3, 9.83, 0.55, 0, 0, 0)
+                    || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                    fprintf(stderr, "Cannot test plasma orientation: %s\n", SDL_GetError()); goto done;
+                }
+                for (p = 0; p < WIDTH * HEIGHT; ++p) {
+                    if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) {
+                        double px = (double)(p % WIDTH), py = (double)(p / WIDTH);
+                        sx += px; sy += py; sxy += px * py; ++count;
+                    }
+                }
+                if (count < 4 || side * (sxy / count - sx * sy / ((double)count * count)) <= 0.1) {
+                    fprintf(stderr, "Plasma is not aligned with its forward path (side %d)\n", side); goto done;
+                }
+            }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, tanks, &shots, third_person)) goto done;
+        }
+        {
+            TvFlightCamera test_view = {0, 10, 0, 0, 0, 0};
+            TvWeaponImpact impact = {.x = 0, .y = 10, .z = 2, .size = 0.4,
+                                     .destroyed = 1, .type = TV_IMPACT_GROUND};
+            size_t pixels = 0;
+            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || SDL_RenderClear(renderer)) {
+                fprintf(stderr, "Cannot clear explosion test frame: %s\n", SDL_GetError()); goto done;
+            }
+            tv_effects_add(effects, &impact);
+            tv_effects_step(effects, 0.45);
+            if (!tv_effects_draw(effects, renderer, &test_view)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot render explosion test frame: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) ++pixels;
+            if (pixels < 100) {
+                fprintf(stderr, "Explosion not visible: %zu pixels\n", pixels); goto done;
+            }
+            tv_effects_step(effects, 2);
+            if (SDL_RenderClear(renderer) || !tv_effects_draw(effects, renderer, &test_view)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot check explosion expiry: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) {
+                    fprintf(stderr, "Explosion did not expire\n"); goto done;
+                }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, tanks, &shots, third_person)) goto done;
+        }
+        {
+            size_t object_index, difference = 0;
+            TvFlightCamera test_view = {0};
+            TvObject *obj;
+            const TvObjectDefinition *def;
+            for (object_index = 0; object_index < objects.object_count; ++object_index)
+                if (objects.objects[object_index].strength > 0
+                    && objects.definitions[objects.objects[object_index].definition].logic == 9) break;
+            if (object_index == objects.object_count) {
+                fprintf(stderr, "No Arctic building available for wreck test\n"); goto done;
+            }
+            obj = &objects.objects[object_index];
+            def = &objects.definitions[obj->definition];
+            test_view.x = tv_world_offset_to_map(obj->x, def->offset_x);
+            test_view.z = tv_world_offset_to_map(obj->z, def->offset_z) - 3;
+            test_view.y = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
+                        + def->offset_y / 1048576.0 + 0.3;
+            if (SDL_RenderClear(renderer)
+                || !tv_model_scene_draw_flight_object(models, renderer, terrain, &objects,
+                                                      object_index, &test_view, NULL)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)
+                || SDL_RenderClear(renderer)) {
+                fprintf(stderr, "Cannot render intact building test: %s\n", SDL_GetError()); goto done;
+            }
+            obj->destroyed = 1;
+            if (!tv_model_scene_draw_flight_object(models, renderer, terrain, &objects,
+                                                   object_index, &test_view, NULL)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot render wreck test: %s\n", SDL_GetError()); goto done;
+            }
+            obj->destroyed = 0;
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (memcmp(before + p * 4, after + p * 4, 4)) ++difference;
+            if (difference < 100) {
+                fprintf(stderr, "Building wreck did not change model: %zu pixels\n", difference); goto done;
+            }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, tanks, &shots, third_person)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                fprintf(stderr, "Cannot restore building test frame: %s\n", SDL_GetError()); goto done;
+            }
         }
         {
             TvFlightCamera rolled = camera;
@@ -615,6 +873,8 @@ int main(int argc, char **argv)
                 if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
                 third_person = !third_person;
             }
+            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_x)
+                sight_enabled = !sight_enabled;
             if (hud && event.type == SDL_KEYDOWN && !event.key.repeat
                 && event.key.keysym.sym == SDLK_n && mission.waypoint_count > 1) {
                 hud_state.waypoint = (hud_state.waypoint + 1) % mission.waypoint_count;
@@ -630,23 +890,43 @@ int main(int argc, char **argv)
         tv_flight_controlled_advance(&camera, &flight_controls, terrain, dt,
                 (int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT],
                 (int)keys[SDL_SCANCODE_DOWN] - (int)keys[SDL_SCANCODE_UP], speed);
-        if (fighters || tanks) {
-            accumulator += dt;
-            while (accumulator >= 1.0 / 60.0) {
-                if (!step_fighters(fighters, tanks, &objects, terrain, &camera, speed, &shots, &health, audio, 1.0 / 60.0)) goto done;
-                accumulator -= 1.0 / 60.0;
-            }
+        sight_time += dt;
+        accumulator += dt;
+        while (accumulator >= 1.0 / 60.0) {
+            size_t impact;
+            if (tv_weapon_fire(&weapon, &camera, speed, keys[SDL_SCANCODE_SPACE],
+                               health.shields > 0, 1.0 / 60.0) && audio)
+                tv_audio_play_player_shot(audio);
+            if (!update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models)) goto done;
+            if (tv_weapon_step(&weapon, &objects, fighters, tanks, weapon_targets, terrain, 1.0 / 60.0) && audio)
+                tv_audio_play_hit(audio);
+            tv_effects_step(effects, 1.0 / 60.0);
+            for (impact = 0; impact < weapon.impact_count; ++impact)
+                tv_effects_add(effects, &weapon.impacts[impact]);
+            if ((fighters || tanks)
+                && !step_fighters(fighters, tanks, &objects, terrain, &camera, speed,
+                                  &shots, &health, audio, 1.0 / 60.0)) goto done;
+            accumulator -= 1.0 / 60.0;
         }
+        {
+        TvFlightCamera effect_camera = third_person ? tv_flight_chase_camera(&camera) : camera;
         if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person)
+            || !tv_effects_draw(effects, renderer, &effect_camera)
+            || !draw_player_weapon(renderer, models, terrain, &camera, third_person,
+                                   &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time)
             || (hud ? !tv_hud_draw(hud, renderer, &hud_state)
                     : (fighters || tanks) && !draw_shields(renderer, &health))) goto done;
+        }
         SDL_RenderPresent(renderer);
         SDL_Delay(1);
     }
     ok = 1;
 done:
     free(before); free(after); free(fighters); free(tanks); free(shots.shots); free(startup_path);
+    free(weapon_targets);
+    tv_model_free(&sight);
     tv_hud_free(hud);
+    tv_effects_free(effects);
     tv_audio_free(audio);
     tv_model_scene_free(models);
     if (sky) SDL_DestroyTexture(sky);

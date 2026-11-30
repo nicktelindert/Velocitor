@@ -173,6 +173,30 @@ int main(void)
     CHECK(renderer != NULL);
     camera = (TvFlightCamera){0, 0, 0, 0, 0, 0};
     {
+        SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 64, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Texture *texture;
+        SDL_Texture *textures[TV_FOG_LEVELS];
+        TvFlightVertex triangle[] = {
+            {-312.0 / 330, 184.0 / 330, 1, 0, 0},
+            {288.0 * 4 / 330, 184.0 * 4 / 330, 4, 1, 0},
+            {-312.0 / 330, -316.0 / 330, 1, 0, 0}
+        };
+        CHECK(gradient != NULL);
+        for (i = 0; i < 64; ++i) {
+            SDL_Rect col = {(int)i, 0, 1, 1};
+            CHECK(SDL_FillRect(gradient, &col, SDL_MapRGBA(gradient->format, (Uint8)(i * 4), 0, 0, 255)) == 0);
+        }
+        texture = SDL_CreateTextureFromSurface(renderer, gradient);
+        CHECK(texture != NULL);
+        for (i = 0; i < TV_FOG_LEVELS; ++i) textures[i] = texture;
+        CHECK(tv_flight_fog_polygon(renderer, textures, &camera, triangle));
+        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){500, 300, 1, 1},
+                                   SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(pixel[0] >= 44 && pixel[0] <= 60);
+        SDL_DestroyTexture(texture);
+        SDL_FreeSurface(gradient);
+    }
+    {
         SDL_Texture *fog_textures[TV_FOG_LEVELS];
         SDL_Surface *color_surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
         TvFlightVertex triangle[] = {{-2, -2, 2, 0, 0}, {4, -4, 4, 0, 0}, {0, 4, 4, 0, 0}};

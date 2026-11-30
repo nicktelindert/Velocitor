@@ -1,13 +1,15 @@
 #include "audio.h"
 #include "tv_data.h"
+#include "text_resource.h"
 
 #include <SDL.h>
+#include <libopenmpt/libopenmpt.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 7, AUDIO_CHANNELS = 2 };
+enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 8, AUDIO_CHANNELS = 3 };
 typedef struct {
     Uint8 *data;
     Uint32 length;
@@ -22,6 +24,8 @@ struct TvAudio {
     Sound sounds[SAMPLE_COUNT];
     Voice voices[AUDIO_CHANNELS];
     unsigned hit_index;
+    openmpt_module *music;
+    int music_failed;
 };
 
 static void mix_audio(void *userdata, Uint8 *stream, int length)
@@ -29,21 +33,91 @@ static void mix_audio(void *userdata, Uint8 *stream, int length)
     TvAudio *audio = userdata;
     Sint16 *out = (Sint16 *)stream;
     int frames = length / (int)(2 * sizeof(*out)), i, ch;
+    Sint16 music[1024 * 2];
     SDL_memset(stream, 0, (size_t)length);
-    for (i = 0; i < frames; ++i) {
-        int left = 0, right = 0;
-        for (ch = 0; ch < AUDIO_CHANNELS; ++ch) {
-            Voice *voice = &audio->voices[ch];
-            const Sint16 *samples;
-            if (!voice->sound || voice->position + 4 > voice->sound->length) continue;
-            samples = (const Sint16 *)(voice->sound->data + voice->position);
-            left += samples[0] * voice->left / 64;
-            right += samples[1] * voice->right / 64;
-            voice->position += 4;
+    for (i = 0; i < frames;) {
+        int count = SDL_min(1024, frames - i), j;
+        size_t decoded = 0;
+        if (audio->music && !audio->music_failed) {
+            decoded = openmpt_module_read_interleaved_stereo(audio->music, SAMPLE_RATE, (size_t)count, music);
+            if (decoded != (size_t)count) {
+                fprintf(stderr, "Music playback stopped unexpectedly\n");
+                audio->music_failed = 1;
+            }
         }
-        out[2 * i] = (Sint16)SDL_clamp(left, -32768, 32767);
-        out[2 * i + 1] = (Sint16)SDL_clamp(right, -32768, 32767);
+        for (j = 0; j < count; ++j) {
+            int left = (size_t)j < decoded ? music[j * 2] / 2 : 0;
+            int right = (size_t)j < decoded ? music[j * 2 + 1] / 2 : 0;
+            for (ch = 0; ch < AUDIO_CHANNELS; ++ch) {
+                Voice *voice = &audio->voices[ch];
+                const Sint16 *samples;
+                if (!voice->sound || voice->position + 4 > voice->sound->length) continue;
+                samples = (const Sint16 *)(voice->sound->data + voice->position);
+                left += samples[0] * voice->left / 64;
+                right += samples[1] * voice->right / 64;
+                voice->position += 4;
+            }
+            out[2 * (i + j)] = (Sint16)SDL_clamp(left, -32768, 32767);
+            out[2 * (i + j) + 1] = (Sint16)SDL_clamp(right, -32768, 32767);
+        }
+        i += count;
     }
+}
+
+int tv_audio_start_music(TvAudio *audio, const char *path, const char *level)
+{
+    TvPod pod = {0};
+    TextFile descriptor = {0};
+    const TvPodEntry *entry;
+    char level_name[33], music_name[33], line[128];
+    unsigned char *data = NULL;
+    openmpt_module *module = NULL;
+    const char *error_message = NULL;
+    int i, error = 0, ok = 0;
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open music archive: %s\n", path); goto done;
+    }
+    if (!tv_resource_name(level_name, "LEVELS\\", level)
+        || !tv_read_text(path, &pod, level_name, &descriptor)) goto done;
+    for (i = 0; i <= 14; ++i) {
+        if (!tv_next_line(&descriptor, line, sizeof(line))) {
+            fprintf(stderr, "Invalid level music descriptor: %s\n", level_name); goto done;
+        }
+    }
+    if (!tv_resource_name(music_name, "MUSIC\\", line)) goto done;
+    entry = tv_pod_find(&pod, music_name);
+    if (!entry || !entry->size) {
+        fprintf(stderr, "Missing level music: %s\n", music_name); goto done;
+    }
+    data = malloc(entry->size);
+    if (!data) { fprintf(stderr, "Cannot allocate level music\n"); goto done; }
+    if (!tv_pod_read_entry(path, entry, data, entry->size)) {
+        fprintf(stderr, "Cannot read level music: %s\n", music_name); goto done;
+    }
+    module = openmpt_module_create_from_memory2(data, entry->size, NULL, NULL,
+                                                  openmpt_error_func_store, NULL,
+                                                  &error, &error_message, NULL);
+    if (!module) {
+        fprintf(stderr, "Cannot decode music %s: %s\n", music_name,
+                error_message ? error_message : "unknown error"); goto done;
+    }
+    if (!openmpt_module_set_repeat_count(module, -1)) {
+        fprintf(stderr, "Cannot loop music: %s\n", music_name); goto done;
+    }
+    SDL_LockAudioDevice(audio->device);
+    if (audio->music) openmpt_module_destroy(audio->music);
+    audio->music = module;
+    audio->music_failed = 0;
+    SDL_UnlockAudioDevice(audio->device);
+    module = NULL;
+    ok = 1;
+done:
+    if (error_message) openmpt_free_string(error_message);
+    if (module) openmpt_module_destroy(module);
+    free(data);
+    free(descriptor.data);
+    tv_pod_free(&pod);
+    return ok;
 }
 
 static int load_sound(const char *path, const TvPod *pod, const char *name, Sound *sound)
@@ -94,7 +168,8 @@ TvAudio *tv_audio_load(const char *path)
 {
     static const char *names[SAMPLE_COUNT] = {
         "SOUND\\WHIZ3.WAV", "SOUND\\MISSILE.WAV", "SOUND\\EXP1.WAV",
-        "SOUND\\EXP2.WAV", "SOUND\\EXP3.WAV", "SOUND\\EXP4.WAV", "SOUND\\EXP5.WAV"
+        "SOUND\\EXP2.WAV", "SOUND\\EXP3.WAV", "SOUND\\EXP4.WAV", "SOUND\\EXP5.WAV",
+        "SOUND\\LASER2.WAV"
     };
     TvAudio *audio = calloc(1, sizeof(*audio));
     TvPod pod = {0};
@@ -150,11 +225,17 @@ void tv_audio_play_hit(TvAudio *audio)
     play(audio, 1, 2 + (int)(audio->hit_index++ % 5), 32, 32);
 }
 
+void tv_audio_play_player_shot(TvAudio *audio)
+{
+    play(audio, 2, 7, 32, 32);
+}
+
 void tv_audio_free(TvAudio *audio)
 {
     int i;
     if (!audio) return;
     if (audio->device) SDL_CloseAudioDevice(audio->device);
+    if (audio->music) openmpt_module_destroy(audio->music);
     for (i = 0; i < SAMPLE_COUNT; ++i) free(audio->sounds[i].data);
     free(audio);
 }

@@ -27,6 +27,8 @@ static int take(size_t *pos, size_t size, size_t amount)
 int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
 {
     size_t pos, i, face_capacity = 0;
+    int32_t *slot_uv = NULL;
+    unsigned char *slot_uv_set = NULL;
     int32_t first, color = 0;
     char texture[17] = {0};
     int ended = 0;
@@ -39,7 +41,9 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     if (model->scale <= 0 || model->vertex_count == 0
         || model->vertex_count > (size - 20) / 12) goto invalid;
     model->vertices = calloc(model->vertex_count, sizeof(*model->vertices));
-    if (!model->vertices) {
+    slot_uv = calloc(model->vertex_count, 2 * sizeof(*slot_uv));
+    slot_uv_set = calloc(model->vertex_count, sizeof(*slot_uv_set));
+    if (!model->vertices || !slot_uv || !slot_uv_set) {
         fprintf(stderr, "Cannot allocate model vertices\n");
         goto fail;
     }
@@ -52,7 +56,24 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     while (take(&pos, size, 4)) {
         uint32_t op = read32(data + pos - 4);
         if (op == 0) { ended = 1; break; }
-        if (op == 0x17) {
+        if (op == 0x04) {
+            int32_t start;
+            uint32_t count;
+            size_t j;
+            if (!take(&pos, size, 8)) goto invalid;
+            start = signed32(data + pos - 8);
+            count = read32(data + pos - 4);
+            if ((int64_t)start - first < 0
+                || (uint64_t)((int64_t)start - first) + count > model->vertex_count
+                || count > (size - pos) / 8) goto invalid;
+            for (j = 0; j < count; ++j) {
+                size_t index = (size_t)((int64_t)start - first) + j;
+                slot_uv[index * 2] = signed32(data + pos);
+                slot_uv[index * 2 + 1] = signed32(data + pos + 4);
+                slot_uv_set[index] = 1;
+                pos += 8;
+            }
+        } else if (op == 0x17) {
             if (!take(&pos, size, 8)) goto invalid;
         } else if (op == 0x0d) {
             if (!take(&pos, size, 20)) goto invalid;
@@ -70,10 +91,10 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
         } else if (op == 0x0a) {
             if (!take(&pos, size, 4)) goto invalid;
             color = signed32(data + pos - 4);
-        } else if (op == 0x18 || op == 0x0e || op == 0x19) {
+        } else if (op == 0x18 || op == 0x0e || op == 0x0f || op == 0x19 || op == 0x05) {
             TvModelFace *face;
             uint32_t count;
-            size_t stride = op == 0x19 ? 4 : 12;
+            size_t stride = (op == 0x19 || op == 0x05 || op == 0x0f) ? 4 : 12;
             if (!take(&pos, size, 20)) goto invalid;
             count = read32(data + pos - 20);
             if (count < 3 || count > 8 || count > (size - pos) / stride) goto invalid;
@@ -91,7 +112,8 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             face = &model->faces[model->face_count++];
             memset(face, 0, sizeof(*face));
             face->corner_count = count;
-            face->textured = op != 0x19;
+            face->textured = op != 0x19 && op != 0x05;
+            face->masked = op == 0x0f;
             face->color = color;
             memcpy(face->texture, texture, sizeof(texture));
             if (face->textured && !texture[0]) goto invalid;
@@ -99,7 +121,11 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
                 int64_t index = (int64_t)signed32(data + pos) - first;
                 if (index < 0 || (uint64_t)index >= model->vertex_count) goto invalid;
                 face->corners[i].vertex = (uint32_t)index;
-                if (face->textured) {
+                if (op == 0x0f) {
+                    if (!slot_uv_set[index]) goto invalid;
+                    face->corners[i].u = slot_uv[index * 2];
+                    face->corners[i].v = slot_uv[index * 2 + 1];
+                } else if (face->textured) {
                     face->corners[i].u = signed32(data + pos + 4);
                     face->corners[i].v = signed32(data + pos + 8);
                 }
@@ -111,10 +137,14 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
         }
     }
     if (!ended || !model->face_count) goto invalid;
+    free(slot_uv);
+    free(slot_uv_set);
     return 1;
 invalid:
     fprintf(stderr, "Invalid or truncated model data\n");
 fail:
+    free(slot_uv);
+    free(slot_uv_set);
     tv_model_free(model);
     return 0;
 }

@@ -27,7 +27,8 @@ flatpak-spawn --host distrobox enter my-distrobox
 
 ## Build and test
 
-Dependencies: a C11 compiler, CMake, pkg-config, and SDL2 2.0.18 or newer.
+Dependencies: a C11 compiler, CMake, pkg-config, SDL2 2.0.18 or newer, and
+libopenmpt (including its development headers).
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -128,6 +129,8 @@ There is no full stop or reverse in normal flight.
 - Up/down arrows: pitch down/up (pull back to climb).
 - W/S: increase/decrease speed within the normal flight range.
 - C: switch between cockpit and third-person view.
+- Space: fire the default Plasma weapon (unlimited ammunition).
+- X: toggle the original flight sight.
 - N: select the next navigation point when using `--original-hud` (experimental).
 - Escape or Q: quit.
 
@@ -144,8 +147,8 @@ and tank blips. Distance uses 16 units per terrain tile, with vertical distance
 included for tunnel entrances. The first target point tracks its first live
 object. Navigation cycling with N is manual and does not advance the mission.
 The bitmap text, marker projection and radar contacts are approximate; other enemy types,
-automatic route progression, weapon and ammunition are not implemented. Weapon
-and ammunition fields show dashes rather than pretending to be functional.
+automatic route progression and weapon selection are not implemented. The HUD
+shows PAC and INF for the default Plasma weapon and unlimited ammunition.
 Without this option the existing simple shield bar is unchanged.
 
 For a headless snapshot, run
@@ -160,8 +163,10 @@ and need DOSBox comparison; models and sky are not fogged. Use `--no-fog`
 to compare with the previous unfogged terrain. Flight controls,
 terrain collision, object heights, rendering order, and the 36-tile view range
 are experimental. Terrain and objects are drawn approximately back-to-front;
+terrain triangles are subdivided to approximate perspective-correct texture
+mapping, reducing close-range warping without changing the model renderer.
 without a depth buffer some overlap artifacts remain. By default objects are static;
-combat and mission progression are not implemented. The raw `.DEF` logic value is stored with each loaded
+mission progression is not implemented. The raw `.DEF` logic value is stored with each loaded
 definition-specific model; it is not yet a verified enemy/friendly classification.
 
 To try the experimental Arctic fighter movement, run
@@ -193,16 +198,32 @@ speed and two model firing vertices. Their shots share the fighter collision
 and shield logic. The two muzzles alternate rather than being selected randomly;
 turn-rate variation, spread and the original projectile model are not
 implemented. Their purple billboards and player-velocity prediction are
-approximations, and tanks cannot yet be destroyed.
+approximations.
 
-With either AI option, the viewer loads the original projectile fly-by and
-shield-hit WAVs from `STARTUP.POD`. A projectile plays its fly-by once as it
+The default Plasma weapon fires at six shots per second with the original
+damage, alternating muzzle positions, two-second projectile lifetime and
+original `LASER2.WAV`. The green sight uses the original `TARGET.BIN` model.
+Hits reduce placed objects' strength. Destroyed Arctic buildings (logic 9) switch
+to their original wreck model, which can be destroyed separately; fighters
+and tanks disappear at zero strength. Hits use the original `BLAST` frames
+at the impact point; aircraft use an airborne `BLAST` on destruction, while
+buildings and tanks use ground-anchored `BIGEX` and trees use `BILLOW`.
+Positioning, particle behavior and model bounding boxes remain approximate. Collision uses approximate
+model-based boxes; debris, pickups, weapon upgrades, other weapons and mission
+progression are not yet implemented. Player projectiles use the original `LASER3.BIN` geometry and
+`SQGLSR.RAW` texture, oriented along the firing direction.
+
+The viewer loads the original Plasma shot, projectile fly-by and
+hit WAVs from `STARTUP.POD`. An enemy projectile plays its fly-by once as it
 approaches within one tile; hits play an explosion sound. The Arctic tank and
 fighters specify no firing sound, so there is no separate sound at the muzzle.
 This follows the independent
 [sound analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9t-enemy-shots);
 the timing, hit-sound selection and stereo panning are approximations.
 Use `--no-sound` to disable audio or run without an audio device.
+The level's original tracker music is loaded from its `.LVL` descriptor and
+looped with libopenmpt. Use `--no-music` to keep sound effects without music;
+`--no-sound` disables both.
 
 The object loader also preserves the numeric definition records, including
 movement and weapon parameters, attack/retreat parameters, hit data, firing

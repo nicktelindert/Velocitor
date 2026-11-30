@@ -18,6 +18,8 @@ typedef struct {
 
 typedef struct {
     int32_t definition, strength, x, y, z, pitch, roll, yaw;
+    int32_t initial_strength;
+    int destroyed;
 } TvObject;
 
 typedef struct {

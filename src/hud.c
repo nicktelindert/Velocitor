@@ -142,7 +142,7 @@ static int pixel(SDL_Renderer *renderer, int width, int x, int y)
 
 static int text(SDL_Renderer *renderer, int width, int center, int y, const char *s)
 {
-    static const char *chars = "0123456789,-.TGCUNXIDOSHKB R";
+    static const char *chars = "0123456789,-.TGCUNXIDOSHKB RPAF";
     static const unsigned char glyphs[][5] = {
         {31,17,17,17,31},{0,18,31,16,0},{29,21,21,21,23},{17,21,21,21,31},
         {7,4,4,4,31},{23,21,21,21,29},{31,21,21,21,29},{1,1,1,1,31},
@@ -150,7 +150,8 @@ static int text(SDL_Renderer *renderer, int width, int center, int y, const char
         {0,16,16,0,0},{1,1,31,1,1},{31,17,21,21,29},{14,17,17,17,17},
         {31,16,16,16,31},{31,2,4,8,31},{17,10,4,10,17},{0,17,31,17,0},
         {31,17,17,10,4},        {31,17,17,17,31},{23,21,21,21,29},{31,4,4,4,31},{31,4,10,17,0},
-        {31,21,21,21,10},{0,0,0,0,0},{31,5,13,21,18}
+        {31,21,21,21,10},{0,0,0,0,0},{31,5,13,21,18},
+        {31,5,5,5,2},{30,5,5,5,30},{31,5,5,5,1}
     };
     int start = center - (int)strlen(s) * 6 / 2;
     size_t i;
@@ -220,7 +221,7 @@ static int target_position(const TvHudState *state, const TvWaypoint *waypoint,
         const TvObjectDefinition *def;
         if (id < 0 || (size_t)id >= state->objects->object_count) continue;
         obj = &state->objects->objects[id];
-        if (obj->strength <= 0) continue;
+        if (obj->strength <= 0 || obj->destroyed) continue;
         def = &state->objects->definitions[obj->definition];
         *x = tv_world_offset_to_map(obj->x, def->offset_x);
         *z = tv_world_offset_to_map(obj->z, def->offset_z);
@@ -285,13 +286,13 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         if (!text(renderer, width, 56, 17, "---") || !text(renderer, width, 52, 28, "---")) goto error;
     }
     if (!color(hud, renderer, 63)
-        || !text(renderer, width, 153, 6, "---") || !text(renderer, width, 131, 17, "---")) goto error;
+        || !text(renderer, width, 153, 6, "PAC") || !text(renderer, width, 131, 17, "INF")) goto error;
     for (i = 0; i < state->objects->object_count; ++i) {
         const TvObject *obj = &state->objects->objects[i];
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
         double dx, dz, dy, right, forward;
         int bx, by, j;
-        if (obj->strength <= 0 || (def->logic != 7 && def->logic != 10)) continue;
+        if (obj->strength <= 0 || obj->destroyed || (def->logic != 7 && def->logic != 10)) continue;
         dx = tv_world_offset_to_map(obj->x, def->offset_x);
         dz = tv_world_offset_to_map(obj->z, def->offset_z);
         dy = obj->y / 1048576.0;

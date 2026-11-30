@@ -11,14 +11,18 @@ enum { WIDTH = 1024, HEIGHT = 768 };
 typedef struct {
     char name[33];
     SDL_Texture *texture;
+    int masked;
 } ModelTexture;
 struct TvModelScene {
     TvModel *models;
+    TvModel *wrecks;
     size_t model_count;
     ModelTexture *textures;
     size_t texture_count;
     TvModel player;
+    TvModel plasma;
     int player_loaded;
+    int plasma_loaded;
 };
 
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
@@ -30,9 +34,18 @@ const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
     return &scene->models[index];
 }
 
+const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index)
+{
+    if (index >= scene->model_count || !scene->wrecks[index].vertex_count) {
+        fprintf(stderr, "Invalid wreck model index %zu\n", index);
+        return NULL;
+    }
+    return &scene->wrecks[index];
+}
+
 static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvPod *pod,
                                 SDL_Renderer *renderer, const TvTerrain *terrain,
-                                const char *name)
+                                const char *name, int masked)
 {
     char resource[33];
     const TvPodEntry *entry;
@@ -44,7 +57,8 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     int side, x, y;
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
     for (i = 0; i < scene->texture_count; ++i)
-        if (strcmp(scene->textures[i].name, resource) == 0) return scene->textures[i].texture;
+        if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
+            return scene->textures[i].texture;
     entry = tv_pod_find(pod, resource);
     if (!entry || (entry->size != 4096 && entry->size != 65536)) {
         fprintf(stderr, "Missing or unsupported model texture: %s\n", resource);
@@ -69,7 +83,7 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
         for (x = 0; x < side; ++x) {
             unsigned char index = pixels[y * side + x];
             memcpy(row + x * 4, terrain->palette + index * 3, 3);
-            row[x * 4 + 3] = 255;
+            row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
         }
     }
     free(pixels);
@@ -79,7 +93,8 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
         fprintf(stderr, "Cannot create model texture: %s\n", SDL_GetError());
         return NULL;
     }
-    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest) != 0) {
+    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest) != 0
+        || (masked && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
         fprintf(stderr, "Cannot configure model texture: %s\n", SDL_GetError());
         SDL_DestroyTexture(texture);
         return NULL;
@@ -92,6 +107,7 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     }
     scene->textures = new_textures;
     strcpy(scene->textures[scene->texture_count].name, resource);
+    scene->textures[scene->texture_count].masked = masked;
     scene->textures[scene->texture_count++].texture = texture;
     return texture;
 }
@@ -109,7 +125,8 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     }
     scene->model_count = objects->definition_count;
     scene->models = calloc(scene->model_count, sizeof(*scene->models));
-    if (scene->model_count && !scene->models) {
+    scene->wrecks = calloc(scene->model_count, sizeof(*scene->wrecks));
+    if (scene->model_count && (!scene->models || !scene->wrecks)) {
         fprintf(stderr, "Cannot allocate model list\n");
         goto fail;
     }
@@ -119,8 +136,16 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
         model->object_logic = objects->definitions[i].logic;
         for (j = 0; j < model->face_count; ++j) {
             if (model->faces[j].textured
-                && !get_texture(scene, path, &pod, renderer, terrain, model->faces[j].texture))
+                && !get_texture(scene, path, &pod, renderer, terrain, model->faces[j].texture, model->faces[j].masked))
                 goto fail;
+        }
+        if (objects->definitions[i].logic == 9) {
+            TvModel *wreck = &scene->wrecks[i];
+            if (!tv_model_load(path, &pod, objects->definitions[i].destroyed_model, wreck)) goto fail;
+            for (j = 0; j < wreck->face_count; ++j)
+                if (wreck->faces[j].textured
+                    && !get_texture(scene, path, &pod, renderer, terrain,
+                                    wreck->faces[j].texture, wreck->faces[j].masked)) goto fail;
         }
     }
     printf("Loaded %zu object models and %zu model textures\n", scene->model_count,
@@ -144,13 +169,14 @@ static int compare_depth(const void *a, const void *b)
     return (left->depth > right->depth) - (left->depth < right->depth);
 }
 
-static SDL_Texture *lookup_texture(TvModelScene *scene, const char *name)
+static SDL_Texture *lookup_texture(TvModelScene *scene, const char *name, int masked)
 {
     char resource[33];
     size_t i;
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
     for (i = 0; i < scene->texture_count; ++i)
-        if (strcmp(scene->textures[i].name, resource) == 0) return scene->textures[i].texture;
+        if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
+            return scene->textures[i].texture;
     fprintf(stderr, "Model texture was not loaded: %s\n", resource);
     return NULL;
 }
@@ -174,7 +200,7 @@ int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Render
     if (!tv_model_load(path, &pod, "ship.bin", &scene->player)) goto done;
     for (i = 0; i < scene->player.face_count; ++i) {
         const TvModelFace *face = &scene->player.faces[i];
-        if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture))
+        if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture, face->masked))
             goto done;
     }
     scene->player_loaded = 1;
@@ -199,7 +225,7 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
         SDL_Texture *texture = NULL;
         SDL_Color color = {255, 255, 255, 255};
         if (face->textured) {
-            texture = lookup_texture(scene, face->texture);
+            texture = lookup_texture(scene, face->texture, face->masked);
             if (!texture) return 0;
         } else {
             int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
@@ -239,6 +265,44 @@ int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                              player->yaw, player->pitch, player->roll);
 }
 
+int tv_model_scene_load_plasma(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                               const TvTerrain *terrain)
+{
+    TvPod pod = {0};
+    size_t i;
+    int ok = 0;
+    if (scene->plasma_loaded) return 1;
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open plasma model archive: %s\n", path);
+        return 0;
+    }
+    if (!tv_model_load(path, &pod, "LASER3.BIN", &scene->plasma)) goto done;
+    for (i = 0; i < scene->plasma.face_count; ++i) {
+        const TvModelFace *face = &scene->plasma.faces[i];
+        if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture, face->masked))
+            goto done;
+    }
+    scene->plasma_loaded = 1;
+    ok = 1;
+done:
+    if (!ok) tv_model_free(&scene->plasma);
+    tv_pod_free(&pod);
+    return ok;
+}
+
+int tv_model_scene_draw_plasma(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvFlightCamera *camera,
+                               double x, double y, double z, double yaw, double pitch, double roll)
+{
+    if (!scene->plasma_loaded) {
+        fprintf(stderr, "Plasma model has not been loaded\n");
+        return 0;
+    }
+    return draw_flight_model(scene, renderer, terrain, &scene->plasma, camera,
+                             camera->x + nearest_delta(x - camera->x), y,
+                             camera->z + nearest_delta(z - camera->z), yaw, pitch, roll);
+}
+
 int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
                                       const TvTerrain *terrain, const TvObjects *objects,
                                       size_t object_index, const TvFlightCamera *camera,
@@ -247,7 +311,8 @@ int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *rendere
     {
         const TvObject *obj = &objects->objects[object_index];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        const TvModel *model = &scene->models[obj->definition];
+        const TvModel *model = obj->destroyed ? &scene->wrecks[obj->definition]
+                                               : &scene->models[obj->definition];
         double mx = tv_world_offset_to_map(obj->x, def->offset_x);
         double mz = tv_world_offset_to_map(obj->z, def->offset_z);
         double x = camera->x + nearest_delta(mx - camera->x);
@@ -304,7 +369,7 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
             SDL_Color color = {255, 255, 255, 255};
             int n = 0;
             if (face->textured) {
-                texture = lookup_texture(scene, face->texture);
+                texture = lookup_texture(scene, face->texture, face->masked);
                 if (!texture) { free(order); return 0; }
             } else {
                 int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
@@ -352,10 +417,14 @@ void tv_model_scene_free(TvModelScene *scene)
     size_t i;
     if (!scene) return;
     tv_model_free(&scene->player);
+    tv_model_free(&scene->plasma);
     if (scene->models)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
+    if (scene->wrecks)
+        for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->wrecks[i]);
     for (i = 0; i < scene->texture_count; ++i) SDL_DestroyTexture(scene->textures[i].texture);
     free(scene->models);
+    free(scene->wrecks);
     free(scene->textures);
     free(scene);
 }

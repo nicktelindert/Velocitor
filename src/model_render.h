@@ -17,8 +17,14 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
                         float zoom, float pan_x, float pan_y);
 void tv_model_scene_free(TvModelScene *scene);
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
+const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
 int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
                                const TvTerrain *terrain);
+int tv_model_scene_load_plasma(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                               const TvTerrain *terrain);
+int tv_model_scene_draw_plasma(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvFlightCamera *camera,
+                               double x, double y, double z, double yaw, double pitch, double roll);
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                                const TvTerrain *terrain, const TvFlightCamera *player,
                                const TvFlightCamera *camera);

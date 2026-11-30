@@ -50,5 +50,24 @@ int main(void)
     u32(data + 80, 0x77);
     CHECK(!tv_model_parse(data, sizeof(data), &model));
     CHECK(model.vertices == NULL && model.faces == NULL);
+    {
+        unsigned char sprite[164] = {0};
+        u32(sprite, 0x14); u32(sprite + 4, 65536); u32(sprite + 8, 2);
+        u32(sprite + 12, 4); u32(sprite + 16, 3);
+        u32(sprite + 56, 4); u32(sprite + 60, 4); u32(sprite + 64, 3);
+        u32(sprite + 68, 0x40000); u32(sprite + 72, 0x80000);
+        u32(sprite + 76, 0xfc0000); u32(sprite + 80, 0x80000);
+        u32(sprite + 84, 0xfc0000); u32(sprite + 88, 0xfc0000);
+        u32(sprite + 92, 0x0d); memcpy(sprite + 100, "sprite.raw", 10);
+        u32(sprite + 116, 0x0f); u32(sprite + 120, 3);
+        u32(sprite + 140, 4); u32(sprite + 144, 5); u32(sprite + 148, 6);
+        CHECK(tv_model_parse(sprite, sizeof(sprite), &model));
+        CHECK(model.face_count == 1 && model.faces[0].masked);
+        CHECK(model.faces[0].corners[1].u == 0xfc0000);
+        CHECK(model.faces[0].corners[2].v == 0xfc0000);
+        tv_model_free(&model);
+        u32(sprite + 64, 2);
+        CHECK(!tv_model_parse(sprite, sizeof(sprite), &model));
+    }
     return 0;
 }

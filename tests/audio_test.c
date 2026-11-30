@@ -33,9 +33,39 @@ int main(int argc, char **argv)
         CHECK(real->voices[1].sound == &real->sounds[2] && real->voices[1].position > 0);
         SDL_UnlockAudioDevice(real->device);
         tv_audio_play_projectile(real, 17, 0, 0, &camera);
+        tv_audio_play_player_shot(real);
         SDL_LockAudioDevice(real->device);
         CHECK(real->voices[0].sound == &real->sounds[1]);
+        CHECK(real->voices[2].sound == &real->sounds[7]);
         SDL_UnlockAudioDevice(real->device);
+        if (argc > 2 && strcmp(argv[2], "--music") == 0) {
+            double position;
+            Sint16 music_buffer[44100 * 2];
+            size_t nonzero = 0, sample;
+            CHECK(tv_audio_start_music(real, "TV/CDROM.POD", "ARTIC.LVL"));
+            SDL_LockAudioDevice(real->device);
+            CHECK(real->music != NULL && openmpt_module_get_repeat_count(real->music) == -1);
+            position = openmpt_module_get_position_seconds(real->music);
+            real->voices[2] = (Voice){&real->sounds[7], 0, 32, 32};
+            mix_audio(real, (Uint8 *)music_buffer, sizeof(music_buffer));
+            CHECK(openmpt_module_get_position_seconds(real->music) > position);
+            CHECK(real->voices[2].position > 0);
+            CHECK(!real->music_failed);
+            for (sample = 0; sample < sizeof(music_buffer) / sizeof(*music_buffer); ++sample)
+                if (music_buffer[sample]) ++nonzero;
+            CHECK(nonzero > 1000);
+            CHECK(openmpt_module_get_duration_seconds(real->music) > 1);
+            position = openmpt_module_set_position_seconds(real->music,
+                openmpt_module_get_duration_seconds(real->music) - 0.1);
+            mix_audio(real, (Uint8 *)music_buffer, sizeof(music_buffer));
+            CHECK(!real->music_failed);
+            CHECK(openmpt_module_get_position_seconds(real->music) > position + 0.9);
+            nonzero = 0;
+            for (sample = 0; sample < sizeof(music_buffer) / sizeof(*music_buffer); ++sample)
+                if (music_buffer[sample]) ++nonzero;
+            CHECK(nonzero > 1000);
+            SDL_UnlockAudioDevice(real->device);
+        }
         tv_audio_free(real);
         SDL_Quit();
     }

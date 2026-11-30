@@ -145,6 +145,7 @@ int tv_objects_load(const char *path, const char *level_name, TvObjects *objects
             || values[0] < 0 || (size_t)values[0] >= objects->definition_count)
             goto invalid_object;
         object->definition = values[0]; object->strength = values[1];
+        object->initial_strength = values[1];
         object->x = values[2]; object->y = values[3]; object->z = values[4];
         object->pitch = values[5]; object->roll = values[6]; object->yaw = values[7];
     }
