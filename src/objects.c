@@ -26,11 +26,26 @@ static int read_count(TextFile *file, int32_t *count)
         && *count >= 0 && *count <= 16384;
 }
 
+static int read_ints(TextFile *file, int32_t *values, size_t count)
+{
+    char line[512], *cursor = line;
+    const char *p;
+    size_t commas = 0;
+    if (!tv_next_line(file, line, sizeof(line))) return 0;
+    for (p = line; *p; ++p) if (*p == ',') ++commas;
+    return commas == count - 1 && split_ints(&cursor, values, count) && !*cursor;
+}
+
+static int read_marker(TextFile *file, const char *marker)
+{
+    char line[512];
+    return tv_next_line(file, line, sizeof(line)) && strcmp(line, marker) == 0;
+}
+
 static int parse_definition(TextFile *file, TvObjectDefinition *definition)
 {
     char line[512], *cursor, *comma;
     int32_t values[6];
-    int i;
     if (!tv_next_line(file, line, sizeof(line))) return 0;
     cursor = line;
     if (!split_ints(&cursor, values, 6)) return 0;
@@ -45,18 +60,23 @@ static int parse_definition(TextFile *file, TvObjectDefinition *definition)
     strcpy(definition->model, cursor);
     strcpy(definition->destroyed_model, comma);
 
-    for (i = 0; i < 3; ++i)
-        if (!tv_next_line(file, line, sizeof(line))) return 0;
-    if (!tv_next_line(file, line, sizeof(line)) || strcmp(line, ";NewHit") != 0
-        || !tv_next_line(file, line, sizeof(line))
-        || !tv_next_line(file, line, sizeof(line)) || strcmp(line, "!NewAtakRet") != 0
-        || !tv_next_line(file, line, sizeof(line))
+    if (!read_ints(file, values, 5)) return 0;
+    definition->motion_weapon = (TvObjectMotionWeapon){
+        values[0], values[1], values[2], values[3], values[4]
+    };
+    if (!read_ints(file, definition->attributes, 4)
+        || !read_ints(file, definition->firing_vertices, 9)
+        || !read_marker(file, ";NewHit")
+        || !read_ints(file, definition->hit_parameters, 17)
+        || !read_marker(file, "!NewAtakRet")
+        || !read_ints(file, definition->attack_retreat, 4)
         || !tv_next_line(file, definition->description, sizeof(definition->description))
-        || !tv_next_line(file, line, sizeof(line)) || strcmp(line, "#New2ndweapon") != 0
-        || !tv_next_line(file, line, sizeof(line))
-        || !tv_next_line(file, line, sizeof(line)) || strcmp(line, "%SFX") != 0
-        || !tv_next_line(file, line, sizeof(line))
-        || !tv_next_line(file, line, sizeof(line))) return 0;
+        || !read_marker(file, "#New2ndweapon")
+        || !read_ints(file, definition->second_weapon, 4)
+        || !read_marker(file, "%SFX")
+        || !tv_next_line(file, definition->sound_effects[0], sizeof(definition->sound_effects[0]))
+        || !tv_next_line(file, definition->sound_effects[1], sizeof(definition->sound_effects[1])))
+        return 0;
     return 1;
 }
 

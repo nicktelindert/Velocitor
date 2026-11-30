@@ -19,6 +19,7 @@ add_library(tvdata
 )
 
 target_include_directories(tvdata PUBLIC src)
+target_link_libraries(tvdata PUBLIC m)
 
 enable_testing()
 
@@ -45,6 +46,7 @@ target_link_libraries(flight_viewer PRIVATE tvdata PkgConfig::SDL2 m)
 add_executable(flight_test tests/flight_test.c src/flight.c)
 target_link_libraries(flight_test PRIVATE tvdata PkgConfig::SDL2 m)
 add_test(NAME flight_test COMMAND flight_test)
+set_tests_properties(flight_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     add_test(NAME terrain_render COMMAND terrain_viewer --check)
     add_test(NAME terrain_render_objects COMMAND terrain_viewer --check --show-objects)

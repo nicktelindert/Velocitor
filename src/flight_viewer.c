@@ -13,8 +13,6 @@
 
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = 18 };
 
-typedef struct { int x, z; double depth; } Tile;
-
 static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char *data,
                                     int size, const unsigned char *palette)
 {
@@ -79,19 +77,14 @@ done:
     return ok;
 }
 
-static int tile_order(const void *a, const void *b)
-{
-    const Tile *left = a, *right = b;
-    return (left->depth < right->depth) - (left->depth > right->depth);
-}
-
 static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
                        SDL_Texture *const *textures, SDL_Texture *sky,
                        TvModelScene *models, const TvObjects *objects, const TvFlightCamera *camera)
 {
-    Tile tiles[(2 * RANGE + 1) * (2 * RANGE + 1)];
+    const size_t tile_count = (2 * RANGE + 1) * (2 * RANGE + 1);
+    TvFlightDrawItem *items;
     size_t count = 0, i;
-    int x, z;
+    int x, z, ok = 0;
     int sky_offset = (int)floor((camera->yaw / 6.283185307179586
                                   - floor(camera->yaw / 6.283185307179586)) * WIDTH);
     SDL_Rect sky_rect = {-sky_offset, 0, WIDTH, HEIGHT};
@@ -101,15 +94,45 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         || SDL_RenderCopy(renderer, sky, NULL, &sky_repeat) != 0) {
         fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
     }
+    if (objects->object_count > SIZE_MAX / sizeof(*items) - tile_count) {
+        fprintf(stderr, "Too many objects to render\n");
+        return 0;
+    }
+    items = malloc((tile_count + objects->object_count) * sizeof(*items));
+    if (!items) {
+        fprintf(stderr, "Cannot allocate flight draw order\n");
+        return 0;
+    }
     for (z = (int)floor(camera->z) - RANGE; z <= (int)floor(camera->z) + RANGE; ++z) {
         for (x = (int)floor(camera->x) - RANGE; x <= (int)floor(camera->x) + RANGE; ++x) {
             double dx = x + 0.5 - camera->x, dz = z + 0.5 - camera->z;
-            tiles[count++] = (Tile){x, z, dx * dx + dz * dz};
+            items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, x, z, 0, 0};
         }
     }
-    qsort(tiles, count, sizeof(*tiles), tile_order);
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObject *obj = &objects->objects[i];
+        const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        double dx = tv_world_offset_to_map(obj->x, def->offset_x) - camera->x;
+        double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
+        int tile_x, tile_z;
+        dx -= floor((dx + 128.0) / 256.0) * 256.0;
+        dz -= floor((dz + 128.0) / 256.0) * 256.0;
+        tile_x = (int)floor(camera->x + dx);
+        tile_z = (int)floor(camera->z + dz);
+        if (!obj->strength || abs(tile_x - (int)floor(camera->x)) > RANGE
+            || abs(tile_z - (int)floor(camera->z)) > RANGE) continue;
+        dx = tile_x + 0.5 - camera->x;
+        dz = tile_z + 0.5 - camera->z;
+        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 1};
+    }
+    tv_flight_sort_items(items, count);
     for (i = 0; i < count; ++i) {
-        int x0 = tiles[i].x, z0 = tiles[i].z;
+        int x0 = items[i].x, z0 = items[i].z;
+        if (items[i].is_object) {
+            if (!tv_model_scene_draw_flight_object(models, renderer, terrain, objects,
+                                                   items[i].object_index, camera)) goto done;
+            continue;
+        }
         unsigned tx = (unsigned)x0 & 255, tz = (unsigned)z0 & 255;
         unsigned tx1 = (tx + 1) & 255, tz1 = (tz + 1) & 255;
         double h00 = terrain->heights[tz * 256 + tx] / 32.0;
@@ -121,9 +144,12 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         SDL_Texture *tex = textures[terrain->tiles[tz * 256 + tx]];
         if (!tv_flight_polygon(renderer, tex, camera, t1, 3, white)
-            || !tv_flight_polygon(renderer, tex, camera, t2, 3, white)) return 0;
+            || !tv_flight_polygon(renderer, tex, camera, t2, 3, white)) goto done;
     }
-    return tv_model_scene_draw_flight(models, renderer, terrain, objects, camera);
+    ok = 1;
+done:
+    free(items);
+    return ok;
 }
 
 int main(int argc, char **argv)
@@ -155,7 +181,7 @@ int main(int argc, char **argv)
     }
     camera.x = tv_world_to_map(mission.waypoints[0].x);
     camera.z = tv_world_to_map(mission.waypoints[0].z);
-    camera.y = terrain->heights[(int)camera.z * 256 + (int)camera.x] / 32.0 + 1.5;
+    camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 1.5;
     camera.yaw = mission.waypoints[0].yaw * 6.283185307179586 / 65536.0;
     camera.pitch = -0.12;
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto done; }

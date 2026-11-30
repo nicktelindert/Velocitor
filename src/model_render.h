@@ -14,8 +14,8 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
                         const TvTerrain *terrain, const TvObjects *objects,
                         float zoom, float pan_x, float pan_y);
 void tv_model_scene_free(TvModelScene *scene);
-int tv_model_scene_draw_flight(TvModelScene *scene, SDL_Renderer *renderer,
-                               const TvTerrain *terrain, const TvObjects *objects,
-                               const TvFlightCamera *camera);
+int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
+                                      const TvTerrain *terrain, const TvObjects *objects,
+                                      size_t object_index, const TvFlightCamera *camera);
 
 #endif

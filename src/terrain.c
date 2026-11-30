@@ -3,8 +3,29 @@
 #include "text_resource.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+double tv_terrain_height(const TvTerrain *terrain, double x, double z)
+{
+    unsigned ix, iz, nx, nz;
+    double fx, fz, a, b, c, d;
+    x -= floor(x / TV_MAP_SIZE) * TV_MAP_SIZE;
+    z -= floor(z / TV_MAP_SIZE) * TV_MAP_SIZE;
+    ix = (unsigned)x;
+    iz = (unsigned)z;
+    nx = (ix + 1) % TV_MAP_SIZE;
+    nz = (iz + 1) % TV_MAP_SIZE;
+    fx = x - ix;
+    fz = z - iz;
+    a = terrain->heights[iz * TV_MAP_SIZE + ix] / 32.0;
+    b = terrain->heights[iz * TV_MAP_SIZE + nx] / 32.0;
+    c = terrain->heights[nz * TV_MAP_SIZE + ix] / 32.0;
+    d = terrain->heights[nz * TV_MAP_SIZE + nx] / 32.0;
+    if (fx + fz <= 1.0) return a + fx * (b - a) + fz * (c - a);
+    return d + (1.0 - fz) * (b - d) + (1.0 - fx) * (c - d);
+}
 
 static int read_resource(const char *path, const TvPod *pod, const char *name,
                          unsigned char *out, size_t size)

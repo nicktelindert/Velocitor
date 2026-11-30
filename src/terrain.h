@@ -14,6 +14,7 @@ typedef struct {
 } TvTerrain;
 
 int tv_terrain_load(const char *pod_path, TvTerrain *terrain);
+double tv_terrain_height(const TvTerrain *terrain, double x, double z);
 void tv_terrain_free(TvTerrain *terrain);
 
 #endif

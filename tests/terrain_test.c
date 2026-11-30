@@ -72,16 +72,30 @@ int main(void)
         "1\n4,5,6\ntunnel\nnext.lvl\n;extra\n"
         "3\n7,8,9\ngoal\n";
     static const unsigned char bad_nav[] = "1\n5\n0,0,0\nboss\n";
-    static const unsigned char def[] =
-        "1\n9,0,100,10,-20,30,base.bin,broke.bin\n"
-        "0,0,0\n0,0,0\n0,0,0\n;NewHit\n0\n!NewAtakRet\n0\n"
-        "Synthetic base\n#New2ndweapon\n0\n%SFX\nnull\nnull\n"
+#define DEF_PREFIX "1\n7,0,100,10,-20,30,base.bin,broke.bin\n"
+#define DEF_REST \
+        "1,2,-3,4\n2,10,11,0,0,0,0,0,0\n;NewHit\n" \
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17\n" \
+        "!NewAtakRet\n32,16,1,0\nSynthetic base\n" \
+        "#New2ndweapon\n0,2,10,2000000\n%SFX\nshot.wav\nnull\n"
+    static const unsigned char def[] = DEF_PREFIX
+        "1000000,65536,32768,8192,6\n" DEF_REST
         "2\n0,100,1000,2000,-3000,0,1,2\n0,0,0,0,0,0,0,0\n";
-    static const unsigned char bad_def[] =
-        "1\n9,0,100,10,-20,30,base.bin,broke.bin\n"
-        "0\n0\n0\n;NewHit\n0\n!NewAtakRet\n0\n"
-        "Synthetic base\n#New2ndweapon\n0\n%SFX\nnull\nnull\n"
+    static const unsigned char bad_def[] = DEF_PREFIX
+        "1000000,65536,32768,8192,6\n" DEF_REST
         "1\n7,100,1000,2000,-3000,0,1,2\n";
+    static const unsigned char bad_short[] = DEF_PREFIX
+        "1000000,65536,32768,8192\n" DEF_REST "0\n";
+    static const unsigned char bad_extra[] = DEF_PREFIX
+        "1000000,65536,32768,8192,6,7\n" DEF_REST "0\n";
+    static const unsigned char bad_trailing_comma[] = DEF_PREFIX
+        "1000000,65536,32768,8192,6,\n" DEF_REST "0\n";
+    static const unsigned char bad_value[] = DEF_PREFIX
+        "1000000,65536,not-a-number,8192,6\n" DEF_REST "0\n";
+    static const unsigned char bad_overflow[] = DEF_PREFIX
+        "2147483648,65536,32768,8192,6\n" DEF_REST "0\n";
+#undef DEF_PREFIX
+#undef DEF_REST
     Resource mission_resources[] = {
         {"LEVELS\\ARTIC.LVL", mission_level, sizeof(mission_level) - 1},
         {"DATA\\BRIEF.TXT", briefing, sizeof(briefing) - 1},
@@ -126,6 +140,22 @@ int main(void)
     CHECK(tv_objects_load(path, "ARTIC.LVL", &objects));
     CHECK(objects.definition_count == 1 && objects.object_count == 2);
     CHECK(objects.definitions[0].offset_y == -20);
+    CHECK(objects.definitions[0].logic == 7);
+    CHECK(objects.definitions[0].motion_weapon.speed == 1000000);
+    CHECK(objects.definitions[0].motion_weapon.turn == 65536);
+    CHECK(objects.definitions[0].motion_weapon.fire_interval == 32768);
+    CHECK(objects.definitions[0].motion_weapon.shot_damage == 8192);
+    CHECK(objects.definitions[0].motion_weapon.shot_type == 6);
+    CHECK(objects.definitions[0].attributes[2] == -3);
+    CHECK(objects.definitions[0].firing_vertices[0] == 2);
+    CHECK(objects.definitions[0].firing_vertices[2] == 11);
+    CHECK(objects.definitions[0].hit_parameters[16] == 17);
+    CHECK(objects.definitions[0].attack_retreat[0] == 32);
+    CHECK(objects.definitions[0].attack_retreat[2] == 1);
+    CHECK(objects.definitions[0].second_weapon[1] == 2);
+    CHECK(objects.definitions[0].second_weapon[3] == 2000000);
+    CHECK(strcmp(objects.definitions[0].sound_effects[0], "shot.wav") == 0);
+    CHECK(strcmp(objects.definitions[0].sound_effects[1], "null") == 0);
     CHECK(strcmp(objects.definitions[0].model, "base.bin") == 0);
     CHECK(strcmp(objects.definitions[0].description, "Synthetic base") == 0);
     CHECK(objects.objects[0].x == 1000 && objects.objects[0].z == -3000);
@@ -140,6 +170,41 @@ int main(void)
     CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));
     CHECK(!tv_objects_load(path, "ARTIC.LVL", &objects));
     CHECK(objects.objects == NULL && objects.definitions == NULL);
+    {
+        const Resource invalid[] = {
+            {"DATA\\OBJECTS.DEF", bad_short, sizeof(bad_short) - 1},
+            {"DATA\\OBJECTS.DEF", bad_extra, sizeof(bad_extra) - 1},
+            {"DATA\\OBJECTS.DEF", bad_trailing_comma, sizeof(bad_trailing_comma) - 1},
+            {"DATA\\OBJECTS.DEF", bad_value, sizeof(bad_value) - 1},
+            {"DATA\\OBJECTS.DEF", bad_overflow, sizeof(bad_overflow) - 1}
+        };
+        size_t i;
+        for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+            mission_resources[3] = invalid[i];
+            CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));
+            CHECK(!tv_objects_load(path, "ARTIC.LVL", &objects));
+            CHECK(objects.objects == NULL && objects.definitions == NULL);
+        }
+    }
+    {
+        const char *sections[] = {";NewHit\n", "!NewAtakRet\n", "#New2ndweapon\n"};
+        unsigned char invalid_def[sizeof(def)];
+        size_t i;
+        mission_resources[3].data = invalid_def;
+        mission_resources[3].size = sizeof(def) - 1;
+        for (i = 0; i < sizeof(sections) / sizeof(sections[0]); ++i) {
+            char *value;
+            memcpy(invalid_def, def, sizeof(def));
+            value = strstr((char *)invalid_def, sections[i]);
+            CHECK(value != NULL);
+            value[strlen(sections[i])] = 'x';
+            CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));
+            CHECK(!tv_objects_load(path, "ARTIC.LVL", &objects));
+            CHECK(objects.objects == NULL && objects.definitions == NULL);
+        }
+        mission_resources[3].data = def;
+        mission_resources[3].size = sizeof(def) - 1;
+    }
     mission_resources[2].data = bad_nav;
     mission_resources[2].size = sizeof(bad_nav) - 1;
     CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));

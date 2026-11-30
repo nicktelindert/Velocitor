@@ -149,34 +149,20 @@ static double nearest_delta(double value)
     return value - floor((value + 128.0) / 256.0) * 256.0;
 }
 
-int tv_model_scene_draw_flight(TvModelScene *scene, SDL_Renderer *renderer,
-                               const TvTerrain *terrain, const TvObjects *objects,
-                               const TvFlightCamera *camera)
+int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
+                                      const TvTerrain *terrain, const TvObjects *objects,
+                                      size_t object_index, const TvFlightCamera *camera)
 {
-    ObjectOrder *order = malloc(objects->object_count * sizeof(*order));
-    size_t i, j, k, count = 0;
-    if (objects->object_count && !order) {
-        fprintf(stderr, "Cannot allocate flight object order\n");
-        return 0;
-    }
-    for (i = 0; i < objects->object_count; ++i) {
-        const TvObject *obj = &objects->objects[i];
-        const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        double dx = nearest_delta(tv_world_offset_to_map(obj->x, def->offset_x) - camera->x);
-        double dz = nearest_delta(tv_world_offset_to_map(obj->z, def->offset_z) - camera->z);
-        if (!obj->strength || dx * dx + dz * dz > 20 * 20) continue;
-        order[count++] = (ObjectOrder){i, -(dx * dx + dz * dz)};
-    }
-    qsort(order, count, sizeof(*order), compare_depth);
-    for (i = 0; i < count; ++i) {
-        const TvObject *obj = &objects->objects[order[i].index];
+    size_t j, k;
+    {
+        const TvObject *obj = &objects->objects[object_index];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
         const TvModel *model = &scene->models[obj->definition];
         double mx = tv_world_offset_to_map(obj->x, def->offset_x);
         double mz = tv_world_offset_to_map(obj->z, def->offset_z);
         double x = camera->x + nearest_delta(mx - camera->x);
         double z = camera->z + nearest_delta(mz - camera->z);
-        double h = terrain->heights[(int)mz * TV_MAP_SIZE + (int)mx] / 32.0
+        double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
                  + def->offset_y / 1048576.0;
         double angle = obj->yaw * (6.283185307179586 / 65536.0);
         double cy = cos(angle), sy = sin(angle);
@@ -187,7 +173,7 @@ int tv_model_scene_draw_flight(TvModelScene *scene, SDL_Renderer *renderer,
             SDL_Color color = {255, 255, 255, 255};
             if (face->textured) {
                 texture = lookup_texture(scene, face->texture);
-                if (!texture) { free(order); return 0; }
+                if (!texture) return 0;
             } else {
                 int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
                 color.r = terrain->palette[index * 3];
@@ -204,12 +190,10 @@ int tv_model_scene_draw_flight(TvModelScene *scene, SDL_Renderer *renderer,
                     face->corners[k].v / 16777216.0f};
             }
             if (!tv_flight_polygon(renderer, texture, camera, points, face->corner_count, color)) {
-                free(order);
                 return 0;
             }
         }
     }
-    free(order);
     return 1;
 }
 
@@ -238,7 +222,7 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
         const TvModel *model = &scene->models[obj->definition];
         double x = tv_world_offset_to_map(obj->x, def->offset_x);
         double z = tv_world_offset_to_map(obj->z, def->offset_z);
-        double h = terrain->heights[(int)z * TV_MAP_SIZE + (int)x] / 32.0
+        double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
                  + def->offset_y / 1048576.0;
         double angle = obj->yaw * (6.283185307179586 / 65536.0);
         double cy = cos(angle), sy = sin(angle);

@@ -13,6 +13,14 @@ typedef struct {
     float u, v;
 } TvFlightVertex;
 
+typedef struct {
+    double distance_squared;
+    int x, z;
+    size_t object_index;
+    int is_object;
+} TvFlightDrawItem;
+
+void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color);

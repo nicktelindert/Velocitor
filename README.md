@@ -108,6 +108,18 @@ For a headless snapshot, run
 The original level's sky texture and palette are used for an approximate
 rotating background, not the original sky-plane renderer. Flight controls,
 terrain collision, object heights, rendering order, and the 18-tile view range
-are experimental. Objects are static; AI, combat and mission progression are
+are experimental. Terrain and objects are drawn approximately back-to-front;
+without a depth buffer some overlap artifacts remain. Objects are static; AI, combat and mission progression are
 not implemented. The raw `.DEF` logic value is stored with each loaded
 definition-specific model; it is not yet a verified enemy/friendly classification.
+
+The object loader also preserves the numeric definition records, including
+movement and weapon parameters, attack/retreat parameters, hit data, firing
+vertices, and secondary-weapon parameters, as well as both sound names. The
+movement/weapon field names follow the independent
+[enemy AI analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9-enemy-ai-srcaijs);
+the other records retain their original integer values and ordering without
+assuming every field's meaning. They are not yet used to simulate behavior.
+Tests check the SnowScout and IceRider definitions against the original Arctic
+data when available. The loader currently accepts the Arctic-style record
+layout only, and reports unsupported layouts rather than guessing.

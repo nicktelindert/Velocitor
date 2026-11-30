@@ -2,8 +2,22 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef struct { double x, y, z, u, v; } CameraVertex;
+
+static int compare_items(const void *a, const void *b)
+{
+    const TvFlightDrawItem *left = a, *right = b;
+    if (left->distance_squared > right->distance_squared) return -1;
+    if (left->distance_squared < right->distance_squared) return 1;
+    return left->is_object - right->is_object;
+}
+
+void tv_flight_sort_items(TvFlightDrawItem *items, size_t count)
+{
+    if (count > 1) qsort(items, count, sizeof(*items), compare_items);
+}
 
 void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
                        double dt, double turn, double pitch, double speed)
@@ -18,7 +32,7 @@ void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
     camera->y += sin(camera->pitch) * speed * dt;
     camera->x -= floor(camera->x / 256.0) * 256.0;
     camera->z -= floor(camera->z / 256.0) * 256.0;
-    ground = terrain->heights[(int)camera->z * 256 + (int)camera->x] / 32.0;
+    ground = tv_terrain_height(terrain, camera->x, camera->z);
     if (camera->y < ground + 0.4) camera->y = ground + 0.4;
 }
 
