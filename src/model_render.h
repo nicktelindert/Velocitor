@@ -4,6 +4,7 @@
 #include "objects.h"
 #include "terrain.h"
 #include "flight.h"
+#include "fighter.h"
 #include <SDL.h>
 
 typedef struct TvModelScene TvModelScene;
@@ -14,8 +15,14 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
                         const TvTerrain *terrain, const TvObjects *objects,
                         float zoom, float pan_x, float pan_y);
 void tv_model_scene_free(TvModelScene *scene);
+int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                               const TvTerrain *terrain);
+int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvFlightCamera *player,
+                               const TvFlightCamera *camera);
 int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
                                       const TvTerrain *terrain, const TvObjects *objects,
-                                      size_t object_index, const TvFlightCamera *camera);
+                                      size_t object_index, const TvFlightCamera *camera,
+                                      const TvFighter *fighter);
 
 #endif

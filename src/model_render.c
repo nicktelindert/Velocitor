@@ -17,6 +17,8 @@ struct TvModelScene {
     size_t model_count;
     ModelTexture *textures;
     size_t texture_count;
+    TvModel player;
+    int player_loaded;
 };
 
 static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvPod *pod,
@@ -149,11 +151,88 @@ static double nearest_delta(double value)
     return value - floor((value + 128.0) / 256.0) * 256.0;
 }
 
-int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
-                                      const TvTerrain *terrain, const TvObjects *objects,
-                                      size_t object_index, const TvFlightCamera *camera)
+int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                               const TvTerrain *terrain)
+{
+    TvPod pod = {0};
+    size_t i;
+    int ok = 0;
+    if (scene->player_loaded) return 1;
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open player model archive: %s\n", path);
+        return 0;
+    }
+    if (!tv_model_load(path, &pod, "ship.bin", &scene->player)) goto done;
+    for (i = 0; i < scene->player.face_count; ++i) {
+        const TvModelFace *face = &scene->player.faces[i];
+        if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture))
+            goto done;
+    }
+    scene->player_loaded = 1;
+    ok = 1;
+done:
+    if (!ok) tv_model_free(&scene->player);
+    tv_pod_free(&pod);
+    return ok;
+}
+
+static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
+                             const TvTerrain *terrain, const TvModel *model,
+                             const TvFlightCamera *camera, double x, double h, double z,
+                             double angle, double pitch)
 {
     size_t j, k;
+    double cy = cos(angle), sy = sin(angle), cp = cos(pitch), sp = sin(pitch);
+    for (j = 0; j < model->face_count; ++j) {
+        const TvModelFace *face = &model->faces[j];
+        TvFlightVertex points[8];
+        SDL_Texture *texture = NULL;
+        SDL_Color color = {255, 255, 255, 255};
+        if (face->textured) {
+            texture = lookup_texture(scene, face->texture);
+            if (!texture) return 0;
+        } else {
+            int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
+            color.r = terrain->palette[index * 3];
+            color.g = terrain->palette[index * 3 + 1];
+            color.b = terrain->palette[index * 3 + 2];
+        }
+        for (k = 0; k < face->corner_count; ++k) {
+            const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
+            double vx = (double)v->x / model->scale / 16.0;
+            double vy = (double)v->y / model->scale / 16.0;
+            double vz = (double)v->z / model->scale / 16.0;
+            double rotated_y = vy * cp + vz * sp;
+            double rotated_z = vz * cp - vy * sp;
+            points[k] = (TvFlightVertex){x + vx * cy + rotated_z * sy, h + rotated_y,
+                z - vx * sy + rotated_z * cy, face->corners[k].u / 16777216.0f,
+                face->corners[k].v / 16777216.0f};
+        }
+        if (!tv_flight_polygon(renderer, texture, camera, points, face->corner_count, color))
+            return 0;
+    }
+    return 1;
+}
+
+int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvFlightCamera *player,
+                               const TvFlightCamera *camera)
+{
+    if (!scene->player_loaded) {
+        fprintf(stderr, "Player model has not been loaded\n");
+        return 0;
+    }
+    return draw_flight_model(scene, renderer, terrain, &scene->player, camera,
+                             camera->x + nearest_delta(player->x - camera->x), player->y,
+                             camera->z + nearest_delta(player->z - camera->z),
+                             player->yaw, player->pitch);
+}
+
+int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
+                                      const TvTerrain *terrain, const TvObjects *objects,
+                                      size_t object_index, const TvFlightCamera *camera,
+                                      const TvFighter *fighter)
+{
     {
         const TvObject *obj = &objects->objects[object_index];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
@@ -165,36 +244,16 @@ int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *rendere
         double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
                  + def->offset_y / 1048576.0;
         double angle = obj->yaw * (6.283185307179586 / 65536.0);
-        double cy = cos(angle), sy = sin(angle);
-        for (j = 0; j < model->face_count; ++j) {
-            const TvModelFace *face = &model->faces[j];
-            TvFlightVertex points[8];
-            SDL_Texture *texture = NULL;
-            SDL_Color color = {255, 255, 255, 255};
-            if (face->textured) {
-                texture = lookup_texture(scene, face->texture);
-                if (!texture) return 0;
-            } else {
-                int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
-                color.r = terrain->palette[index * 3];
-                color.g = terrain->palette[index * 3 + 1];
-                color.b = terrain->palette[index * 3 + 2];
-            }
-            for (k = 0; k < face->corner_count; ++k) {
-                const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
-                double vx = (double)v->x / model->scale / 16.0;
-                double vy = (double)v->y / model->scale / 16.0;
-                double vz = (double)v->z / model->scale / 16.0;
-                points[k] = (TvFlightVertex){x + vx * cy + vz * sy, h + vy,
-                    z - vx * sy + vz * cy, face->corners[k].u / 16777216.0f,
-                    face->corners[k].v / 16777216.0f};
-            }
-            if (!tv_flight_polygon(renderer, texture, camera, points, face->corner_count, color)) {
-                return 0;
-            }
+        double pitch = 0;
+        if (fighter && fighter->enabled) {
+            x = camera->x + nearest_delta(fighter->x - camera->x);
+            z = camera->z + nearest_delta(fighter->z - camera->z);
+            h = fighter->y;
+            angle = fighter->yaw;
+            pitch = fighter->pitch;
         }
+        return draw_flight_model(scene, renderer, terrain, model, camera, x, h, z, angle, pitch);
     }
-    return 1;
 }
 
 int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
@@ -281,6 +340,7 @@ void tv_model_scene_free(TvModelScene *scene)
 {
     size_t i;
     if (!scene) return;
+    tv_model_free(&scene->player);
     if (scene->models)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
     for (i = 0; i < scene->texture_count; ++i) SDL_DestroyTexture(scene->textures[i].texture);

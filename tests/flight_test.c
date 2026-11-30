@@ -28,6 +28,15 @@ int main(void)
     };
     size_t i;
     CHECK(terrain != NULL);
+    {
+        TvFlightCamera player = {0, 5, 0, 0, 0};
+        TvFlightCamera view = tv_flight_chase_camera(&player);
+        CHECK(fabs(view.z + 0.24) < 1e-10 && fabs(view.y - 5.06) < 1e-10);
+        CHECK(player.z == 0 && player.y == 5);
+        player.yaw = 1.5707963267948966;
+        view = tv_flight_chase_camera(&player);
+        CHECK(fabs(view.x + 0.24) < 1e-10 && fabs(view.z) < 1e-10);
+    }
     tv_flight_advance(&camera, terrain, 1, 0, 0, 3);
     CHECK(fabs(camera.x) < 1e-8 && fabs(camera.z - 2) < 1e-8);
     tv_flight_advance(&camera, terrain, 1, 1.5707963267948966, 0, 1);

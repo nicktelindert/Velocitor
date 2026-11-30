@@ -19,6 +19,16 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count)
     if (count > 1) qsort(items, count, sizeof(*items), compare_items);
 }
 
+TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player)
+{
+    TvFlightCamera camera = *player;
+    camera.x -= 0.24 * sin(player->yaw) * cos(player->pitch);
+    camera.z -= 0.24 * cos(player->yaw) * cos(player->pitch);
+    camera.y -= 0.24 * sin(player->pitch);
+    camera.y += 0.06;
+    return camera;
+}
+
 void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
                        double dt, double turn, double pitch, double speed)
 {

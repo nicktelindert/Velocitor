@@ -13,6 +13,70 @@
 
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = 18 };
 
+typedef struct {
+    TvFighterShot *shots;
+    size_t count;
+} ShotList;
+
+static int add_shot(ShotList *list, const TvFighter *fighter, const TvObjectDefinition *def)
+{
+    size_t i;
+    TvFighterShot *next;
+    for (i = 0; i < list->count; ++i) {
+        if (!list->shots[i].active) {
+            tv_fighter_shot_init(&list->shots[i], fighter, def);
+            return 1;
+        }
+    }
+    if (list->count == SIZE_MAX / sizeof(*next)) {
+        fprintf(stderr, "Too many fighter projectiles\n");
+        return 0;
+    }
+    next = realloc(list->shots, (list->count + 1) * sizeof(*next));
+    if (!next) {
+        fprintf(stderr, "Cannot allocate fighter projectile\n");
+        return 0;
+    }
+    list->shots = next;
+    tv_fighter_shot_init(&list->shots[list->count++], fighter, def);
+    return 1;
+}
+
+static int step_fighters(TvFighter *fighters, const TvObjects *objects,
+                         const TvTerrain *terrain, const TvFlightCamera *camera,
+                         ShotList *shots, TvPlayerHealth *health, double dt)
+{
+    size_t i;
+    tv_player_health_step(health, dt);
+    for (i = 0; i < shots->count; ++i)
+        if (tv_fighter_shot_step_player(&shots->shots[i], terrain, camera, health, dt))
+            printf("Hit! Shields: %.1f%%\n", health->shields * 100.0 / 65535.0);
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObjectDefinition *def = &objects->definitions[objects->objects[i].definition];
+        if (tv_fighter_step(&fighters[i], def, i, terrain, camera, dt)
+            && !add_shot(shots, &fighters[i], def)) return 0;
+    }
+    return 1;
+}
+
+static int draw_shot(SDL_Renderer *renderer, const TvTerrain *terrain,
+                     const TvFlightCamera *camera, const TvFighterShot *shot)
+{
+    double dx = shot->x - camera->x, dz = shot->z - camera->z;
+    double x, z, right_x = cos(camera->yaw) * 0.035, right_z = -sin(camera->yaw) * 0.035;
+    SDL_Color color = {terrain->palette[148 * 3], terrain->palette[148 * 3 + 1],
+                       terrain->palette[148 * 3 + 2], 255};
+    TvFlightVertex points[4];
+    dx -= floor((dx + 128.0) / 256.0) * 256.0;
+    dz -= floor((dz + 128.0) / 256.0) * 256.0;
+    x = camera->x + dx; z = camera->z + dz;
+    points[0] = (TvFlightVertex){x - right_x, shot->y - 0.035, z - right_z, 0, 0};
+    points[1] = (TvFlightVertex){x + right_x, shot->y - 0.035, z + right_z, 0, 0};
+    points[2] = (TvFlightVertex){x + right_x, shot->y + 0.035, z + right_z, 0, 0};
+    points[3] = (TvFlightVertex){x - right_x, shot->y + 0.035, z - right_z, 0, 0};
+    return tv_flight_polygon(renderer, NULL, camera, points, 4, color);
+}
+
 static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char *data,
                                     int size, const unsigned char *palette)
 {
@@ -79,9 +143,12 @@ done:
 
 static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
                        SDL_Texture *const *textures, SDL_Texture *sky,
-                       TvModelScene *models, const TvObjects *objects, const TvFlightCamera *camera)
+                       TvModelScene *models, const TvObjects *objects, const TvFlightCamera *player,
+                       const TvFighter *fighters, const ShotList *shots, int third_person)
 {
     const size_t tile_count = (2 * RANGE + 1) * (2 * RANGE + 1);
+    TvFlightCamera view = third_person ? tv_flight_chase_camera(player) : *player;
+    const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items;
     size_t count = 0, i;
     int x, z, ok = 0;
@@ -94,11 +161,12 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         || SDL_RenderCopy(renderer, sky, NULL, &sky_repeat) != 0) {
         fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
     }
-    if (objects->object_count > SIZE_MAX / sizeof(*items) - tile_count) {
+    if (objects->object_count > SIZE_MAX / sizeof(*items) - tile_count - 1
+        || shots->count > SIZE_MAX / sizeof(*items) - tile_count - 1 - objects->object_count) {
         fprintf(stderr, "Too many objects to render\n");
         return 0;
     }
-    items = malloc((tile_count + objects->object_count) * sizeof(*items));
+    items = malloc((tile_count + objects->object_count + shots->count + 1) * sizeof(*items));
     if (!items) {
         fprintf(stderr, "Cannot allocate flight draw order\n");
         return 0;
@@ -115,6 +183,10 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         double dx = tv_world_offset_to_map(obj->x, def->offset_x) - camera->x;
         double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
         int tile_x, tile_z;
+        if (fighters && fighters[i].enabled) {
+            dx = fighters[i].x - camera->x;
+            dz = fighters[i].z - camera->z;
+        }
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
         tile_x = (int)floor(camera->x + dx);
@@ -125,12 +197,39 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         dz = tile_z + 0.5 - camera->z;
         items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 1};
     }
+    for (i = 0; i < shots->count; ++i) {
+        const TvFighterShot *shot = &shots->shots[i];
+        double dx, dz;
+        int tile_x, tile_z;
+        if (!shot->active) continue;
+        dx = shot->x - camera->x; dz = shot->z - camera->z;
+        dx -= floor((dx + 128.0) / 256.0) * 256.0;
+        dz -= floor((dz + 128.0) / 256.0) * 256.0;
+        tile_x = (int)floor(camera->x + dx); tile_z = (int)floor(camera->z + dz);
+        if (abs(tile_x - (int)floor(camera->x)) > RANGE
+            || abs(tile_z - (int)floor(camera->z)) > RANGE) continue;
+        dx = tile_x + 0.5 - camera->x; dz = tile_z + 0.5 - camera->z;
+        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 2};
+    }
+    if (third_person == 1) {
+        double dx = player->x - camera->x, dz = player->z - camera->z;
+        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, 0, 3};
+    }
     tv_flight_sort_items(items, count);
     for (i = 0; i < count; ++i) {
         int x0 = items[i].x, z0 = items[i].z;
-        if (items[i].is_object) {
+        if (items[i].is_object == 3) {
+            if (!tv_model_scene_draw_player(models, renderer, terrain, player, camera)) goto done;
+            continue;
+        }
+        if (items[i].is_object == 2) {
+            if (!draw_shot(renderer, terrain, camera, &shots->shots[items[i].object_index])) goto done;
+            continue;
+        }
+        if (items[i].is_object == 1) {
             if (!tv_model_scene_draw_flight_object(models, renderer, terrain, objects,
-                                                   items[i].object_index, camera)) goto done;
+                                                   items[i].object_index, camera,
+                                                   fighters ? &fighters[items[i].object_index] : NULL)) goto done;
             continue;
         }
         unsigned tx = (unsigned)x0 & 255, tz = (unsigned)z0 & 255;
@@ -152,10 +251,24 @@ done:
     return ok;
 }
 
+static int draw_shields(SDL_Renderer *renderer, const TvPlayerHealth *health)
+{
+    SDL_Rect background = {20, 20, 204, 16}, fill = {22, 22, 200 * health->shields / 65535, 12};
+    if (SDL_SetRenderDrawColor(renderer, 25, 25, 25, 255)
+        || SDL_RenderFillRect(renderer, &background)
+        || SDL_SetRenderDrawColor(renderer, 30, 200, 80, 255)
+        || SDL_RenderFillRect(renderer, &fill)) {
+        fprintf(stderr, "Cannot draw shields: %s\n", SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = "TV/CDROM.POD", *output = NULL;
-    int check = 0, i, running = 1, ok = 0;
+    char *startup_path = NULL;
+    int check = 0, fighter_ai = 0, third_person = 0, i, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
     TvObjects objects = {0};
@@ -164,15 +277,29 @@ int main(int argc, char **argv)
     SDL_Renderer *renderer = NULL;
     SDL_Texture *textures[TV_MAX_TEXTURES] = {0}, *sky = NULL;
     TvModelScene *models = NULL;
+    TvFighter *fighters = NULL;
+    ShotList shots = {0};
+    TvPlayerHealth health = {65535, 0};
+    size_t check_fighter = SIZE_MAX;
     unsigned char *before = NULL, *after = NULL;
-    double speed = 3.0;
+    double speed = 3.0, accumulator = 0;
     Uint64 last;
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check")) check = 1;
+        else if (!strcmp(argv[i], "--fighter-ai")) fighter_ai = 1;
+        else if (!strcmp(argv[i], "--third-person")) third_person = 1;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
-        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--output FILE.bmp]\n", argv[0]); goto done; }
+        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--output FILE.bmp] [--fighter-ai] [--third-person]\n", argv[0]); goto done; }
+    }
+    {
+        const char *slash = strrchr(path, '/');
+        size_t directory = slash ? (size_t)(slash - path + 1) : 0;
+        startup_path = malloc(directory + sizeof("STARTUP.POD"));
+        if (!startup_path) { fprintf(stderr, "Cannot allocate startup archive path\n"); goto done; }
+        memcpy(startup_path, path, directory);
+        memcpy(startup_path + directory, "STARTUP.POD", sizeof("STARTUP.POD"));
     }
     if (!tv_terrain_load(path, terrain) || !tv_mission_load(path, "ARTIC.LVL", &mission)
         || !tv_objects_load(path, "ARTIC.LVL", &objects)) goto done;
@@ -184,6 +311,34 @@ int main(int argc, char **argv)
     camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 1.5;
     camera.yaw = mission.waypoints[0].yaw * 6.283185307179586 / 65536.0;
     camera.pitch = -0.12;
+    if (fighter_ai && objects.object_count) {
+        size_t n;
+        fighters = calloc(objects.object_count, sizeof(*fighters));
+        if (!fighters) { fprintf(stderr, "Cannot allocate fighter simulation\n"); goto done; }
+        for (n = 0; n < objects.object_count; ++n) {
+            const TvObject *obj = &objects.objects[n];
+            tv_fighter_init(&fighters[n], obj, &objects.definitions[obj->definition], terrain);
+            if (check && fighters[n].enabled) {
+                if (check_fighter == SIZE_MAX) check_fighter = n;
+                else fighters[n].enabled = 0;
+            }
+        }
+        if (check) {
+            TvFighter *fighter;
+            if (check_fighter == SIZE_MAX) {
+                fprintf(stderr, "No active fighters available for rendering test\n"); goto done;
+            }
+            fighter = &fighters[check_fighter];
+            fighter->x = camera.x + 3 * sin(camera.yaw);
+            fighter->z = camera.z + 3 * cos(camera.yaw);
+            fighter->x -= floor(fighter->x / 256.0) * 256.0;
+            fighter->z -= floor(fighter->z / 256.0) * 256.0;
+            fighter->y = camera.y;
+            fighter->yaw = camera.yaw + 3.141592653589793;
+            fighter->pitch = 0;
+        }
+        puts("Experimental fighter movement and shields enabled.");
+    }
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto done; }
     window = SDL_CreateWindow("Velocitor - Arctic flight experiment", SDL_WINDOWPOS_CENTERED,
                               SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT,
@@ -197,7 +352,9 @@ int main(int argc, char **argv)
     }
     if (!sky_load(path, renderer, &sky)) goto done;
     models = tv_model_scene_create(path, renderer, terrain, &objects);
-    if (!models || !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera)) goto done;
+    if (!models || (third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain))
+        || !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, &shots, third_person)
+        || (fighters && !check && !draw_shields(renderer, &health))) goto done;
     if (output) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate screenshot: %s\n", SDL_GetError()); goto done; }
@@ -217,15 +374,57 @@ int main(int argc, char **argv)
         if (before[0] == 0 && before[1] == 0 && before[2] == 0) {
             fprintf(stderr, "Sky palette rendered black at the top of the frame\n"); goto done;
         }
-        tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, 3.0);
-        if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera)) goto done;
+        if (third_person) {
+            size_t ship_pixels = 0;
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, &shots, 2)) goto done;
+            if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot read ship comparison frame: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (memcmp(before + p * 4, after + p * 4, 4)) ++ship_pixels;
+            printf("Player model changed %zu pixels\n", ship_pixels);
+            if (ship_pixels < 20) {
+                fprintf(stderr, "Player model was not visibly rendered\n"); goto done;
+            }
+        }
+        if (fighters) {
+            size_t step;
+            TvFighter before_fighter = fighters[check_fighter];
+            for (step = 0; step < 60; ++step)
+                if (!step_fighters(fighters, &objects, terrain, &camera, &shots, &health, 1.0 / 60.0)) goto done;
+            if (fighters[check_fighter].x == before_fighter.x
+                && fighters[check_fighter].z == before_fighter.z) {
+                fprintf(stderr, "Fighter simulation did not move the test aircraft\n"); goto done;
+            }
+        } else tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, 3.0);
+        if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, &shots, third_person)) goto done;
         if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
             fprintf(stderr, "Cannot read second frame: %s\n", SDL_GetError()); goto done;
         }
         for (p = 0; p < WIDTH * HEIGHT; ++p)
             if (memcmp(before + p * 4, after + p * 4, 4)) ++changed;
-        printf("Flight movement changed %zu pixels\n", changed);
-        if (changed < 10000) { fprintf(stderr, "Flight movement did not update the scene\n"); goto done; }
+        printf("%s changed %zu pixels\n", fighters ? "Fighter movement" : "Flight movement", changed);
+        if (changed < (fighters ? 20u : 10000u)) {
+            fprintf(stderr, "Movement did not update the scene\n"); goto done;
+        }
+        if (fighters) {
+            ShotList no_shots = {0};
+            size_t active = 0, shot_pixels = 0;
+            for (p = 0; p < shots.count; ++p) active += shots.shots[p].active != 0;
+            if (!active) { fprintf(stderr, "Fighter did not fire an active projectile\n"); goto done; }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, &no_shots, third_person)) goto done;
+            if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                fprintf(stderr, "Cannot read projectile comparison frame: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (memcmp(before + p * 4, after + p * 4, 4)) ++shot_pixels;
+            printf("Fighter projectiles changed %zu pixels\n", shot_pixels);
+            if (shot_pixels < 4) {
+                fprintf(stderr, "Fighter projectiles were not visibly rendered\n"); goto done;
+            }
+        }
         ok = 1; goto done;
     }
     if (output) { ok = 1; goto done; }
@@ -240,6 +439,10 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN
                 && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_q))) running = 0;
+            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_c) {
+                if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
+                third_person = !third_person;
+            }
         }
         if (!running) break;
         keys = SDL_GetKeyboardState(NULL);
@@ -248,13 +451,21 @@ int main(int argc, char **argv)
         if (speed > 8) speed = 8;
         tv_flight_advance(&camera, terrain, dt, ((int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT]),
                 ((int)keys[SDL_SCANCODE_UP] - (int)keys[SDL_SCANCODE_DOWN]) * 0.8, speed);
-        if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera)) goto done;
+        if (fighters) {
+            accumulator += dt;
+            while (accumulator >= 1.0 / 60.0) {
+                if (!step_fighters(fighters, &objects, terrain, &camera, &shots, &health, 1.0 / 60.0)) goto done;
+                accumulator -= 1.0 / 60.0;
+            }
+        }
+        if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, &shots, third_person)
+            || (fighters && !draw_shields(renderer, &health))) goto done;
         SDL_RenderPresent(renderer);
         SDL_Delay(1);
     }
     ok = 1;
 done:
-    free(before); free(after);
+    free(before); free(after); free(fighters); free(shots.shots); free(startup_path);
     tv_model_scene_free(models);
     if (sky) SDL_DestroyTexture(sky);
     for (i = 0; i < TV_MAX_TEXTURES; ++i) if (textures[i]) SDL_DestroyTexture(textures[i]);

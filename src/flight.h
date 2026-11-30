@@ -26,5 +26,6 @@ int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       size_t count, SDL_Color color);
 void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
                        double dt, double turn, double pitch, double speed);
+TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player);
 
 #endif

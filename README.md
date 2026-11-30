@@ -101,7 +101,13 @@ mission's start location and moves forward automatically.
 - Left/right arrows: turn.
 - Up/down arrows: pitch up/down.
 - W/S: increase/decrease speed, down to a stop.
+- C: switch between cockpit and third-person view.
 - Escape or Q: quit.
+
+Start directly in third-person with `--third-person`. This loads the original
+`MODELS\SHIP.BIN` from `STARTUP.POD` next to the selected `CDROM.POD`.
+The camera is an approximation positioned behind and above the ship; it is
+farther back than the original chase camera to avoid this viewer's near clip.
 
 For a headless snapshot, run
 `SDL_VIDEODRIVER=dummy ./build/flight_viewer --output flight.bmp`.
@@ -109,9 +115,30 @@ The original level's sky texture and palette are used for an approximate
 rotating background, not the original sky-plane renderer. Flight controls,
 terrain collision, object heights, rendering order, and the 18-tile view range
 are experimental. Terrain and objects are drawn approximately back-to-front;
-without a depth buffer some overlap artifacts remain. Objects are static; AI, combat and mission progression are
-not implemented. The raw `.DEF` logic value is stored with each loaded
+without a depth buffer some overlap artifacts remain. By default objects are static;
+combat and mission progression are not implemented. The raw `.DEF` logic value is stored with each loaded
 definition-specific model; it is not yet a verified enemy/friendly classification.
+
+To try the experimental Arctic fighter movement, run
+`./build/flight_viewer --fighter-ai`. Live `logic = 7` aircraft approach a
+point ahead of the camera and break off using the two `.DEF` distance values.
+This optional prototype uses a fixed 60 Hz simulation and the definition's
+speed, turn and radius. It approximates the break-off heading, terrain clearance
+and starting height; the original uses the loaded model radius and additional
+per-object variation. Fighters fire visual projectiles in attack mode using
+their `.DEF` firing interval, projectile speed, and the 2.5-tile horizontal
+range described in the engine notes. Projectiles move along the aircraft's
+heading, expire after two game seconds, and disappear below the terrain.
+Their red billboard appearance is an approximation, not the original model.
+The experimental green shield bar starts full; projectile hits use the original
+1/16-tile per-axis hit box, the weapon's damage, and a one-second grace period.
+Shots pass through during grace. This currently uses normal-difficulty damage,
+and zero shields does not yet trigger death or disable controls. Moving-player
+collision and timing are approximations, and there is no hit sound, firing spread,
+secondary weapon, random manoeuvres, roll, spawning, or other object behavior.
+The normal viewer remains static.
+This is not yet a verified reproduction: compare it with observations from the
+original game, noting the difficulty and player movement.
 
 The object loader also preserves the numeric definition records, including
 movement and weapon parameters, attack/retreat parameters, hit data, firing
@@ -119,7 +146,8 @@ vertices, and secondary-weapon parameters, as well as both sound names. The
 movement/weapon field names follow the independent
 [enemy AI analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9-enemy-ai-srcaijs);
 the other records retain their original integer values and ordering without
-assuming every field's meaning. They are not yet used to simulate behavior.
+assuming every field's meaning. Only the optional fighter prototype uses a
+subset of them.
 Tests check the SnowScout and IceRider definitions against the original Arctic
 data when available. The loader currently accepts the Arctic-style record
 layout only, and reports unsupported layouts rather than guessing.
