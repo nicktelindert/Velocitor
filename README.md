@@ -132,13 +132,15 @@ There is no full stop or reverse in normal flight.
 
 For damage-free testing, run `./build/flight_viewer --test-mode`.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
-enemy damage and combat remain enabled. Omit the option for normal damage.
+enemy damage and combat remain enabled. Test mode also shows an FPS counter.
+Omit the option for normal damage and no FPS counter.
 
 - Left/right arrows: turn.
 - Up/down arrows: pitch down/up (pull back to climb).
 - W/S: increase/decrease speed within the normal flight range.
 - C: switch between cockpit and third-person view.
 - Space: fire the default Plasma weapon (unlimited ammunition).
+- 1/2: select Plasma or ION when ION ammunition has been collected.
 - X: toggle the original flight sight.
 - N: select the next navigation point (experimental).
 - Escape or Q: quit.
@@ -174,8 +176,10 @@ terrain enters the tunnel. This rectangular trigger is an approximation, as
 are the exterior exit view, lighting and wall collision.
 Tunnel fighters use their original placements, models and weapon parameters, with
 approximate movement. Several obstacles are animated using approximate geometry;
-their collisions affect the aircraft but not projectiles. Tunnel pickups remain
-unimplemented. Outside-world combat is paused inside the tunnel. Third-person view
+their collisions affect the aircraft but not projectiles. The two placed Arctic tunnel pickups restore shields or add ION ammunition;
+their original models, pickup sound and notifications are used. ION fires its
+original projectile with limited ammunition and reverts to Plasma when empty.
+Other pickup types and enemy drops are not implemented. Outside-world combat is paused inside the tunnel. Third-person view
 remains available, and N is disabled inside so navigation stays on the exit.
 
 The original level's sky texture and palette are used for an approximate
@@ -230,7 +234,7 @@ and tanks disappear at zero strength. Hits use the original `BLAST` frames
 at the impact point; aircraft use an airborne `BLAST` on destruction, while
 buildings and tanks use ground-anchored `BIGEX` and trees use `BILLOW`.
 Positioning, particle behavior and model bounding boxes remain approximate. Collision uses approximate
-model-based boxes; debris, pickups, weapon upgrades, other weapons and full mission
+model-based boxes; debris, enemy drops, other weapon upgrades and full mission
 completion are not yet implemented. Player projectiles use the original `LASER3.BIN` geometry and
 `SQGLSR.RAW` texture, oriented along the firing direction.
 

@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 8, AUDIO_CHANNELS = 3 };
+enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 10, AUDIO_CHANNELS = 3 };
 typedef struct {
     Uint8 *data;
     Uint32 length;
@@ -169,7 +169,7 @@ TvAudio *tv_audio_load(const char *path)
     static const char *names[SAMPLE_COUNT] = {
         "SOUND\\WHIZ3.WAV", "SOUND\\MISSILE.WAV", "SOUND\\EXP1.WAV",
         "SOUND\\EXP2.WAV", "SOUND\\EXP3.WAV", "SOUND\\EXP4.WAV", "SOUND\\EXP5.WAV",
-        "SOUND\\LASER2.WAV"
+        "SOUND\\LASER2.WAV", "SOUND\\LASER4.WAV", "SOUND\\POWER-1.WAV"
     };
     TvAudio *audio = calloc(1, sizeof(*audio));
     TvPod pod = {0};
@@ -207,6 +207,9 @@ static void play(TvAudio *audio, int voice, int sample, int left, int right)
     audio->voices[voice] = (Voice){&audio->sounds[sample], 0, left, right};
     SDL_UnlockAudioDevice(audio->device);
 }
+
+void tv_audio_play_ion_shot(TvAudio *audio) { play(audio, 0, 8, 63, 63); }
+void tv_audio_play_pickup(TvAudio *audio) { play(audio, 1, 9, 63, 63); }
 
 void tv_audio_play_projectile(TvAudio *audio, int type, double x, double z,
                               const TvFlightCamera *camera)

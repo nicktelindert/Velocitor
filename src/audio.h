@@ -11,6 +11,8 @@ void tv_audio_play_projectile(TvAudio *audio, int type, double x, double z,
                               const TvFlightCamera *camera);
 void tv_audio_play_hit(TvAudio *audio);
 void tv_audio_play_player_shot(TvAudio *audio);
+void tv_audio_play_ion_shot(TvAudio *audio);
+void tv_audio_play_pickup(TvAudio *audio);
 void tv_audio_free(TvAudio *audio);
 
 #endif

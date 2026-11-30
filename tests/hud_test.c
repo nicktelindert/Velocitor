@@ -63,6 +63,16 @@ int main(int argc, char **argv)
     CHECK(radar_changes >= 4);
     CHECK(throttle_changes == 73 * 3);
     CHECK(distance_changes > 0);
+    {
+        size_t changed = 0;
+        CHECK(tv_hud_draw_fps(renderer, 123));
+        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, a, 320 * 4) == 0);
+        CHECK(tv_hud_draw_fps(renderer, 456));
+        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, b, 320 * 4) == 0);
+        for (i = 0; i < 320 * 64; ++i)
+            if (memcmp(a + 4 * i, b + 4 * i, 4)) ++changed;
+        CHECK(changed > 5);
+    }
     CHECK(tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z) && z == 1);
     objects[0].strength = 0;
     CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));

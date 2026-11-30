@@ -24,6 +24,23 @@ int main(void)
     TvWeaponTarget bounds = {0};
     int shots = 0, i;
     CHECK(terrain != NULL);
+    {
+        TvPlayerWeapon ion_weapon = {.ion_ammo = 2, .selected_ion = 1};
+        TvFlightCamera ion_player = {0};
+        TvObject enemy = {.strength = 8192};
+        TvObjects enemy_list = {.definitions = &definition, .objects = &enemy, .object_count = 1};
+        TvWeaponTarget box = {.z = 1, .half_x = 1, .half_y = 1, .half_z = 0.1};
+        CHECK(tv_weapon_fire(&ion_weapon, &ion_player, 0.5, 1, 1, 1.0 / 60));
+        CHECK(ion_weapon.ion_ammo == 1 && ion_weapon.shots[0].ion);
+        CHECK(fabs(hypot(hypot(ion_weapon.shots[0].vx, ion_weapon.shots[0].vy),
+                         ion_weapon.shots[0].vz) - 2.0) < 1e-10);
+        CHECK(tv_weapon_step(&ion_weapon, &enemy_list, NULL, NULL, &box, NULL, 0.5) == 1);
+        CHECK(enemy.strength == 0);
+        tv_weapon_clear_projectiles(&ion_weapon);
+        CHECK(ion_weapon.ion_ammo == 1 && ion_weapon.selected_ion);
+        CHECK(tv_weapon_fire(&ion_weapon, &ion_player, 0.5, 1, 1, 0.2));
+        CHECK(ion_weapon.ion_ammo == 0 && !ion_weapon.selected_ion);
+    }
     tv_weapon_target_bounds(&bounds, &model, 0);
     CHECK(fabs(bounds.half_x - 1.0 / 16) < 1e-10);
     CHECK(fabs(bounds.half_y - 2.0 / 16) < 1e-10);

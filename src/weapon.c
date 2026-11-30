@@ -1,6 +1,14 @@
 #include "weapon.h"
 
 #include <math.h>
+#include <string.h>
+
+void tv_weapon_clear_projectiles(TvPlayerWeapon *weapon)
+{
+    memset(weapon->shots, 0, sizeof(weapon->shots));
+    weapon->fire_clock = 0;
+    weapon->impact_count = 0;
+}
 
 static double delta(double x)
 {
@@ -43,7 +51,8 @@ int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
                    double speed, int firing, int alive, double dt)
 {
     size_t i;
-    double sy, cy, sp, cp, sr, cr, side, velocity;
+    double sy, cy, sp, cp, sr, cr, side, velocity, shot_yaw, shot_pitch;
+    int ion;
     TvPlayerShot *shot;
     if (dt <= 0) return 0;
     if (!firing || !alive) {
@@ -61,7 +70,19 @@ int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
     sr = sin(player->roll); cr = cos(player->roll);
     side = weapon->next_muzzle ? -1.0 / 32.0 : 1.0 / 32.0;
     weapon->next_muzzle = !weapon->next_muzzle;
-    velocity = speed + 2.0;
+    ion = weapon->selected_ion && weapon->ion_ammo > 0;
+    velocity = speed + (ion ? 1.5 : 2.0);
+    shot_yaw = player->yaw;
+    shot_pitch = player->pitch;
+    if (ion) {
+        static const int offsets[5][2] = {{1,0},{0,-1},{0,0},{0,1},{-1,0}};
+        const double spread = 6.283185307179586 * 2048 / 65536.0;
+        shot_pitch += offsets[weapon->ion_spread][0] * spread;
+        shot_yaw += offsets[weapon->ion_spread][1] * spread;
+        weapon->ion_spread = (weapon->ion_spread + 1) % 5;
+        --weapon->ion_ammo;
+        if (!weapon->ion_ammo) weapon->selected_ion = 0;
+    }
     shot = &weapon->shots[i];
     *shot = (TvPlayerShot){
         player->x + sy * cp / 32 + side * (cy * cr - sy * sp * sr)
@@ -69,8 +90,9 @@ int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
         player->y + sp / 32 + side * cp * sr - cp * cr / 64,
         player->z + cy * cp / 32 + side * (-sy * cr - cy * sp * sr)
             + (-sy * sr + cy * sp * cr) / 64,
-        sy * cp * velocity, sp * velocity, cy * cp * velocity, 0, 1,
-        player->yaw, player->pitch, player->roll
+        sin(shot_yaw) * cos(shot_pitch) * velocity, sin(shot_pitch) * velocity,
+        cos(shot_yaw) * cos(shot_pitch) * velocity, 0, 1,
+        shot_yaw, shot_pitch, player->roll, ion
     };
     return 1;
 }
@@ -144,7 +166,8 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
             const TvWeaponTarget *target = &targets[closest_index];
             int destroyed;
             TvWeaponImpact impact;
-            obj->strength = obj->strength <= 4096 ? 0 : obj->strength - 4096;
+            int damage = shot->ion ? 8192 : 4096;
+            obj->strength = obj->strength <= damage ? 0 : obj->strength - damage;
             destroyed = obj->strength == 0;
             if (!obj->strength) {
                 if (def->logic == 9 && !obj->destroyed) {

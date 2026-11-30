@@ -21,8 +21,10 @@ struct TvModelScene {
     size_t texture_count;
     TvModel player;
     TvModel plasma;
+    TvModel ion;
     int player_loaded;
     int plasma_loaded;
+    int ion_loaded;
 };
 
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
@@ -307,6 +309,43 @@ int tv_model_scene_draw_plasma(TvModelScene *scene, SDL_Renderer *renderer,
                              camera->z + nearest_delta(z - camera->z), yaw, pitch, roll);
 }
 
+int tv_model_scene_load_ion(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                            const TvTerrain *terrain)
+{
+    TvPod pod = {0};
+    size_t i;
+    int ok = 0;
+    if (scene->ion_loaded) return 1;
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open ION model archive: %s\n", path);
+        return 0;
+    }
+    if (!tv_model_load(path, &pod, "LASER4.BIN", &scene->ion)) goto done;
+    for (i = 0; i < scene->ion.face_count; ++i) {
+        const TvModelFace *face = &scene->ion.faces[i];
+        if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture, face->masked))
+            goto done;
+    }
+    scene->ion_loaded = ok = 1;
+done:
+    if (!ok) tv_model_free(&scene->ion);
+    tv_pod_free(&pod);
+    return ok;
+}
+
+int tv_model_scene_draw_ion(TvModelScene *scene, SDL_Renderer *renderer,
+                            const TvTerrain *terrain, const TvFlightCamera *camera,
+                            double x, double y, double z)
+{
+    if (!scene->ion_loaded) {
+        fprintf(stderr, "ION model has not been loaded\n");
+        return 0;
+    }
+    return draw_flight_model(scene, renderer, terrain, &scene->ion, camera,
+                             camera->x + nearest_delta(x - camera->x), y,
+                             camera->z + nearest_delta(z - camera->z),
+                             camera->yaw, camera->pitch, 0);
+}
 int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
                                       const TvTerrain *terrain, const TvObjects *objects,
                                       size_t object_index, const TvFlightCamera *camera,
@@ -422,6 +461,7 @@ void tv_model_scene_free(TvModelScene *scene)
     if (!scene) return;
     tv_model_free(&scene->player);
     tv_model_free(&scene->plasma);
+    tv_model_free(&scene->ion);
     if (scene->models)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
     if (scene->wrecks)

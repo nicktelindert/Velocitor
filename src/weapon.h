@@ -11,6 +11,7 @@ typedef struct {
     double x, y, z, vx, vy, vz, age;
     int active;
     double yaw, pitch, roll;
+    int ion;
 } TvPlayerShot;
 
 typedef enum {
@@ -30,6 +31,7 @@ typedef struct {
     TvPlayerShot shots[TV_PLAYER_SHOT_LIMIT];
     double fire_clock;
     int next_muzzle;
+    int ion_ammo, selected_ion, ion_spread;
     TvWeaponImpact impacts[TV_PLAYER_SHOT_LIMIT];
     size_t impact_count;
 } TvPlayerWeapon;
@@ -42,6 +44,7 @@ typedef struct {
 void tv_weapon_target_bounds(TvWeaponTarget *target, const TvModel *model, int logic);
 int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
                    double speed, int firing, int alive, double dt);
+void tv_weapon_clear_projectiles(TvPlayerWeapon *weapon);
 int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
                    TvTank *tanks, const TvWeaponTarget *targets,
                    const TvTerrain *terrain, double dt);

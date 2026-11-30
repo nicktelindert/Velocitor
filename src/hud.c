@@ -173,6 +173,25 @@ static int color(const TvHud *hud, SDL_Renderer *renderer, unsigned index)
                                   hud->palette[index * 3 + 1], hud->palette[index * 3 + 2], 255) == 0;
 }
 
+int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps)
+{
+    int width, height;
+    char label[32];
+    SDL_Rect background;
+    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
+    snprintf(label, sizeof(label), "FPS %u", fps);
+    background = (SDL_Rect){width - 72 * width / HUD_WIDTH, height - 12 * width / HUD_WIDTH,
+                            70 * width / HUD_WIDTH, 10 * width / HUD_WIDTH};
+    if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+        || SDL_RenderFillRect(renderer, &background)
+        || SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)
+        || !text(renderer, width, 283, height * HUD_WIDTH / width - 10, label)) goto error;
+    return 1;
+error:
+    fprintf(stderr, "Cannot draw FPS counter: %s\n", SDL_GetError());
+    return 0;
+}
+
 static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, int width, double bearing)
 {
     size_t i, j;
@@ -266,8 +285,12 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     } else {
         if (!text(renderer, width, 56, 17, "---") || !text(renderer, width, 52, 28, "---")) goto error;
     }
-    if (!color(hud, renderer, 63)
-        || !text(renderer, width, 153, 6, "PAC") || !text(renderer, width, 131, 17, "INF")) goto error;
+    if (!color(hud, renderer, 63)) goto error;
+    if (state->weapon && state->weapon->selected_ion) {
+        snprintf(buf, sizeof(buf), "%d", state->weapon->ion_ammo);
+        if (!text(renderer, width, 153, 6, "ION") || !text(renderer, width, 131, 17, buf)) goto error;
+    } else if (!text(renderer, width, 153, 6, "PAC") || !text(renderer, width, 131, 17, "INF"))
+        goto error;
     for (i = 0; !state->tunnel_active && i < state->objects->object_count; ++i) {
         const TvObject *obj = &state->objects->objects[i];
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
