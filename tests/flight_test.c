@@ -29,6 +29,69 @@ int main(void)
     size_t i;
     CHECK(terrain != NULL);
     {
+        TvFlightCamera right = {0, 10, 0, 0, 0, 0}, left = right;
+        TvFlightControls rc = {0}, lc = {0};
+        size_t step;
+        tv_flight_controlled_advance(&right, &rc, terrain, 0.1, 1, 0, 0);
+        tv_flight_controlled_advance(&left, &lc, terrain, 0.1, -1, 0, 0);
+        CHECK(fabs(rc.turn_input - 0.2) < 1e-10);
+        CHECK(right.roll < 0 && left.roll > 0);
+        CHECK(fabs(right.roll + left.roll) < 1e-10);
+        CHECK(right.yaw > 0 && left.yaw < 0);
+        for (step = 0; step < 60; ++step)
+            tv_flight_controlled_advance(&right, &rc, terrain, 1.0 / 60, 1, 0, 0);
+        CHECK(rc.turn_input == 1 && right.roll < -0.5 && right.roll > -0.75);
+        for (step = 0; step < 240; ++step)
+            tv_flight_controlled_advance(&right, &rc, terrain, 1.0 / 60, 0, 0, 0);
+        CHECK(rc.turn_input == 0 && fabs(right.roll) < 0.001);
+        tv_flight_controlled_advance(&left, &lc, terrain, 0.1, 0, 1, 0);
+        CHECK(lc.pitch_input > 0 && left.pitch > 0);
+    }
+    {
+        const double pi = 3.141592653589793;
+        TvFlightCamera loop = {0, 100, 0, 0, 0, 0};
+        TvFlightCamera inverted, view;
+        TvFlightVertex ahead, above;
+        size_t step;
+        for (step = 0; step < 90; ++step)
+            tv_flight_advance(&loop, terrain, 1.0 / 90, 0, pi / 2, 1);
+        CHECK(fabs(loop.pitch - pi / 2) < 1e-10);
+        CHECK(loop.y > 100.6 && loop.z > 0.6);
+        for (step = 0; step < 90; ++step)
+            tv_flight_advance(&loop, terrain, 1.0 / 90, 0, pi / 2, 1);
+        CHECK(fabs(fabs(loop.pitch) - pi) < 1e-10);
+        inverted = loop;
+        view = tv_flight_chase_camera(&inverted);
+        CHECK(view.z > inverted.z && view.y < inverted.y);
+        ahead = (TvFlightVertex){loop.x, loop.y, loop.z - 1, 0, 0};
+        above = (TvFlightVertex){loop.x, loop.y - 1, loop.z, 0, 0};
+        CHECK(fabs(tv_flight_depth(&loop, &ahead) - 1) < 1e-10);
+        CHECK(fabs(tv_flight_depth(&loop, &above)) < 1e-10);
+        for (step = 0; step < 180; ++step)
+            tv_flight_advance(&loop, terrain, 1.0 / 90, 0, pi / 2, 1);
+        CHECK(fabs(loop.pitch) < 1e-10 && fabs(loop.y - 100) < 1e-10);
+        CHECK(fabs(loop.z) < 1e-10 || fabs(loop.z - 256) < 1e-10);
+        tv_flight_advance(&loop, terrain, 1, 0, -pi, 0);
+        CHECK(fabs(fabs(loop.pitch) - pi) < 1e-10);
+        tv_flight_advance(&loop, terrain, 1, 0, -pi, 0);
+        CHECK(fabs(loop.pitch) < 1e-10);
+    }
+    {
+        const double pi = 3.141592653589793;
+        TvFlightCamera loop = {0, 100, 0, 0, 0, 0};
+        TvFlightControls controls = {0};
+        size_t step;
+        for (step = 0; step < 120; ++step)
+            tv_flight_controlled_advance(&loop, &controls, terrain, 1.0 / 60, 0, 1, 0);
+        CHECK(loop.pitch < -pi / 2);
+        for (step = 0; step < 100; ++step)
+            tv_flight_controlled_advance(&loop, &controls, terrain, 1.0 / 60, 0, 1, 0);
+        CHECK(loop.pitch > -0.5 && loop.pitch < 0.5);
+        for (step = 0; step < 60; ++step)
+            tv_flight_controlled_advance(&loop, &controls, terrain, 1.0 / 60, 0, 0, 0);
+        CHECK(controls.pitch_input == 0 && fabs(loop.pitch) < 0.75);
+    }
+    {
         double speed = TV_FLIGHT_START_SPEED;
         CHECK(fabs(speed - 0.50575) < 1e-10);
         CHECK(fabs(tv_flight_adjust_speed(speed, 1, 0.1) - 0.6069) < 1e-10);
@@ -84,7 +147,7 @@ int main(void)
     tv_flight_advance(&camera, terrain, 1, 1.5707963267948966, 0, 1);
     CHECK(fabs(camera.x - 1) < 1e-8 && fabs(camera.z - 2) < 1e-8);
     tv_flight_advance(&camera, terrain, 1, 0, 2, 0);
-    CHECK(camera.pitch == 1);
+    CHECK(camera.pitch == 2);
     terrain->heights[2 * 256 + 1] = 160;
     camera.y = 0;
     tv_flight_advance(&camera, terrain, 1, 0, -3, 0);

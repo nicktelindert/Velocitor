@@ -20,6 +20,7 @@ typedef struct {
     double x, y, z, vx, vy, vz, age;
     int32_t type, damage;
     int active;
+    int proximity_played, proximity_pending;
 } TvFighterShot;
 
 typedef struct {

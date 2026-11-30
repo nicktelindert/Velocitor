@@ -111,6 +111,12 @@ independent engine analysis, but the viewer currently loads Arctic only.
 Terrain interpolation and angle conventions remain approximate. The player
 moves forward automatically.
 
+Turning and pitch inputs ramp up and down, and the aircraft banks into turns
+and gradually levels out on release. This is a frame-rate-independent
+approximation of the original flight dynamics, not yet its full body-axis
+rotation or damping; pitch is unrestricted, allowing full loops. The sky
+rendering during a loop remains approximate; compare the response in DOSBox.
+
 Normal speed starts at approximately 0.506 terrain tiles per real second and
 is limited to approximately 0.253–1.011 tiles per second. These steady-state
 values and the throttle adjustment rate follow the independent
@@ -119,9 +125,10 @@ the original's frame-dependent acceleration and afterburner are not simulated.
 There is no full stop or reverse in normal flight.
 
 - Left/right arrows: turn.
-- Up/down arrows: pitch up/down.
+- Up/down arrows: pitch down/up (pull back to climb).
 - W/S: increase/decrease speed within the normal flight range.
 - C: switch between cockpit and third-person view.
+- N: select the next navigation point when using `--original-hud` (experimental).
 - Escape or Q: quit.
 
 Start directly in third-person with `--third-person`. This loads the original
@@ -130,10 +137,16 @@ The camera is an approximation positioned behind and above the ship; it is
 farther back than the original chase camera to avoid this viewer's near clip.
 
 Add `--original-hud` to load the original status-bar image and VGA palette
-from `STARTUP.POD`. The shield gauge reflects current shields; the radar,
-coordinates, navigation, weapon, ammunition and throttle readouts are not yet
-implemented. The panel is an experimental overlay, not a complete HUD. Without
-this option the existing simple shield bar is unchanged.
+from `STARTUP.POD`. It shows shields, throttle, map coordinates, the current
+navigation point's type and distance, the original navigation marker model and texture,
+an on-target indicator, and nearby Arctic fighter
+and tank blips. Distance uses 16 units per terrain tile, with vertical distance
+included for tunnel entrances. The first target point tracks its first live
+object. Navigation cycling with N is manual and does not advance the mission.
+The bitmap text, marker projection and radar contacts are approximate; other enemy types,
+automatic route progression, weapon and ammunition are not implemented. Weapon
+and ammunition fields show dashes rather than pretending to be functional.
+Without this option the existing simple shield bar is unchanged.
 
 For a headless snapshot, run
 `SDL_VIDEODRIVER=dummy ./build/flight_viewer --output flight.bmp`.
@@ -166,11 +179,30 @@ The experimental green shield bar starts full; projectile hits use the original
 1/16-tile per-axis hit box, the weapon's damage, and a one-second grace period.
 Shots pass through during grace. This currently uses normal-difficulty damage,
 and zero shields does not yet trigger death or disable controls. Moving-player
-collision and timing are approximations, and there is no hit sound, firing spread,
+collision and timing are approximations, and there is no firing spread,
 secondary weapon, random manoeuvres, roll, spawning, or other object behavior.
 The normal viewer remains static.
 This is not yet a verified reproduction: compare it with observations from the
 original game, noting the difficulty and player movement.
+
+`--fighter-ai` also enables the experimental Arctic `logic = 10` tanks;
+`--tank-ai` enables tanks without aircraft. Tanks remain stationary, turn
+horizontally toward a predicted player position and fire along their body.
+They use the definition's turn rate, firing interval, projectile type, damage,
+speed and two model firing vertices. Their shots share the fighter collision
+and shield logic. The two muzzles alternate rather than being selected randomly;
+turn-rate variation, spread and the original projectile model are not
+implemented. Their purple billboards and player-velocity prediction are
+approximations, and tanks cannot yet be destroyed.
+
+With either AI option, the viewer loads the original projectile fly-by and
+shield-hit WAVs from `STARTUP.POD`. A projectile plays its fly-by once as it
+approaches within one tile; hits play an explosion sound. The Arctic tank and
+fighters specify no firing sound, so there is no separate sound at the muzzle.
+This follows the independent
+[sound analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9t-enemy-shots);
+the timing, hit-sound selection and stereo panning are approximations.
+Use `--no-sound` to disable audio or run without an audio device.
 
 The object loader also preserves the numeric definition records, including
 movement and weapon parameters, attack/retreat parameters, hit data, firing

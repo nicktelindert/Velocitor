@@ -42,7 +42,7 @@ set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_
 
 add_executable(terrain_viewer src/terrain_viewer.c src/model_render.c src/flight.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata PkgConfig::SDL2 m)
-add_executable(flight_viewer src/flight_viewer.c src/model_render.c src/flight.c src/fighter.c src/hud.c)
+add_executable(flight_viewer src/flight_viewer.c src/model_render.c src/flight.c src/fighter.c src/tank.c src/hud.c src/audio.c)
 target_link_libraries(flight_viewer PRIVATE tvdata PkgConfig::SDL2 m)
 add_executable(flight_test tests/flight_test.c src/flight.c)
 target_link_libraries(flight_test PRIVATE tvdata PkgConfig::SDL2 m)
@@ -51,15 +51,37 @@ set_tests_properties(flight_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 add_executable(fighter_test tests/fighter_test.c src/fighter.c)
 target_link_libraries(fighter_test PRIVATE tvdata PkgConfig::SDL2 m)
 add_test(NAME fighter_test COMMAND fighter_test)
+add_executable(tank_test tests/tank_test.c src/tank.c src/fighter.c)
+target_link_libraries(tank_test PRIVATE tvdata PkgConfig::SDL2 m)
+add_test(NAME tank_test COMMAND tank_test)
+add_executable(hud_test tests/hud_test.c)
+target_link_libraries(hud_test PRIVATE tvdata PkgConfig::SDL2 m)
+add_test(NAME hud_test COMMAND hud_test)
+set_tests_properties(hud_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+add_executable(audio_test tests/audio_test.c)
+target_link_libraries(audio_test PRIVATE tvdata PkgConfig::SDL2 m)
+add_test(NAME audio_test COMMAND audio_test)
+if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
+    add_test(NAME audio_real_data COMMAND audio_test --real-data)
+    add_test(NAME hud_marker_real_data COMMAND hud_test --real-data)
+    set_tests_properties(hud_marker_real_data PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+    set_tests_properties(audio_real_data PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     add_test(NAME terrain_render COMMAND terrain_viewer --check)
     add_test(NAME terrain_render_objects COMMAND terrain_viewer --check --show-objects)
     add_test(NAME flight_render COMMAND flight_viewer --check)
     add_test(NAME flight_render_no_fog COMMAND flight_viewer --check --no-fog)
     add_test(NAME fighter_render COMMAND flight_viewer --check --fighter-ai)
+    add_test(NAME tank_render COMMAND flight_viewer --check --tank-ai)
     if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
         add_test(NAME chase_render COMMAND flight_viewer --check --third-person)
         add_test(NAME hud_render COMMAND flight_viewer --check --fighter-ai --third-person --original-hud)
+        add_test(NAME tank_audio_render COMMAND flight_viewer --check --check-audio --tank-ai)
+        set_tests_properties(tank_audio_render PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         set_tests_properties(chase_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
         set_tests_properties(hud_render PROPERTIES
@@ -70,6 +92,8 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     set_tests_properties(flight_render_no_fog PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     set_tests_properties(fighter_render PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+    set_tests_properties(tank_render PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     set_tests_properties(terrain_render PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

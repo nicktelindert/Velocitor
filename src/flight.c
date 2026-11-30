@@ -128,9 +128,7 @@ void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
 {
     double ground;
     camera->yaw += turn * dt;
-    camera->pitch += pitch * dt;
-    if (camera->pitch > 1.0) camera->pitch = 1.0;
-    if (camera->pitch < -1.0) camera->pitch = -1.0;
+    camera->pitch = remainder(camera->pitch + pitch * dt, 6.283185307179586);
     camera->x += sin(camera->yaw) * cos(camera->pitch) * speed * dt;
     camera->z += cos(camera->yaw) * cos(camera->pitch) * speed * dt;
     camera->y += sin(camera->pitch) * speed * dt;
@@ -138,6 +136,31 @@ void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
     camera->z -= floor(camera->z / 256.0) * 256.0;
     ground = tv_terrain_height(terrain, camera->x, camera->z);
     if (camera->y < ground + 0.4) camera->y = ground + 0.4;
+}
+
+static double approach_input(double value, double input, double dt)
+{
+    double rate = input == 0 || value * input < 0 ? 4.0 : 2.0;
+    double change = rate * dt;
+    if (value < input) return fmin(input, value + change);
+    return fmax(input, value - change);
+}
+
+void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *controls,
+                                  const TvTerrain *terrain, double dt,
+                                  double turn, double pitch, double speed)
+{
+    double target_roll, blend;
+    if (dt <= 0) return;
+    turn = fmax(-1.0, fmin(1.0, turn));
+    pitch = fmax(-1.0, fmin(1.0, pitch));
+    controls->turn_input = approach_input(controls->turn_input, turn, dt);
+    controls->pitch_input = approach_input(controls->pitch_input, pitch, dt);
+    target_roll = -controls->turn_input * 0.75;
+    blend = 1.0 - exp(-2.0 * dt);
+    camera->roll += remainder(target_roll - camera->roll, 6.283185307179586) * blend;
+    tv_flight_advance(camera, terrain, dt, controls->turn_input * 1.8,
+                      controls->pitch_input * 1.8, speed);
 }
 
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,

@@ -110,25 +110,25 @@ int main(void)
         fighter.z = 6;
         CHECK(!tv_fighter_step(&fighter, &def, 0, terrain, &player, 1));
         CHECK(fighter.fire_clock == 0);
-        shot = (TvFighterShot){255.9, 1, 0, 2, 0, 0, 0, 6, 8192, 1};
+        shot = (TvFighterShot){255.9, 1, 0, 2, 0, 0, 0, 6, 8192, 1, 0, 0};
         tv_fighter_shot_step(&shot, terrain, 0.1);
         CHECK(shot.active && fabs(shot.x - 0.1) < 1e-10);
-        shot = (TvFighterShot){0, 0.1, 0, 0, -2, 0, 0, 6, 8192, 1};
+        shot = (TvFighterShot){0, 0.1, 0, 0, -2, 0, 0, 6, 8192, 1, 0, 0};
         tv_fighter_shot_step(&shot, terrain, 0.1);
         CHECK(!shot.active);
         {
             TvPlayerHealth health = {65535, 0};
-            shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1};
+            shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1, 0, 0};
             CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
             CHECK(!shot.active && health.shields == 57343 && health.grace == 1);
-            shot = (TvFighterShot){0, 4, 0, 0, 0, 0, 0, 6, 8192, 1};
+            shot = (TvFighterShot){0, 4, 0, 0, 0, 0, 0, 6, 8192, 1, 0, 0};
             CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.01));
             CHECK(shot.active && health.shields == 57343);
             tv_player_health_step(&health, 1);
             CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.01));
             CHECK(health.shields == 49151);
             tv_player_health_step(&health, 1);
-            shot = (TvFighterShot){0.0625, 4, 0, 0, 0, 0, 0, 6, 8192, 1};
+            shot = (TvFighterShot){0.0625, 4, 0, 0, 0, 0, 0, 6, 8192, 1, 0, 0};
             CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.01));
             CHECK(shot.active && health.shields == 49151);
             player.x = 255.99;
@@ -139,6 +139,22 @@ int main(void)
             shot.active = 1;
             CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.01));
             CHECK(health.shields == 0 && shot.active);
+        }
+        {
+            TvPlayerHealth health = {65535, 0};
+            player = (TvFlightCamera){255.9, 4, 0, 0, 0, 0};
+            TvFighterShot shot = {1.1, 4, 0, -2, 0, 0, 0, 6, 8192, 1, 0, 0};
+            CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.15));
+            CHECK(shot.proximity_played && shot.proximity_pending);
+            shot.proximity_pending = 0;
+            CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
+            CHECK(!shot.proximity_pending);
+            shot = (TvFighterShot){0.1, 4, 0, 1, 0, 0, 0, 6, 8192, 1, 0, 0};
+            CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
+            CHECK(!shot.proximity_played && !shot.proximity_pending);
+            shot = (TvFighterShot){0.1, 0.01, 0, 0, -1, 0, 0, 6, 8192, 1, 0, 0};
+            CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
+            CHECK(!shot.active && !shot.proximity_pending);
         }
     }
     free(terrain);

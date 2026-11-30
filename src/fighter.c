@@ -97,7 +97,7 @@ void tv_fighter_shot_init(TvFighterShot *shot, const TvFighter *fighter,
         sin(fighter->yaw) * cos(fighter->pitch) * speed,
         sin(fighter->pitch) * speed,
         cos(fighter->yaw) * cos(fighter->pitch) * speed,
-        0, definition->motion_weapon.shot_type, definition->motion_weapon.shot_damage, 1
+        0, definition->motion_weapon.shot_type, definition->motion_weapon.shot_damage, 1, 0, 0
     };
 }
 
@@ -114,12 +114,24 @@ int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
     if (!shot->active || dt <= 0) return 0;
     step = fmin(dt, 2.0 - shot->age) / 8.0;
     for (i = 0; i < 8; ++i) {
+        double before = 0;
+        if (player && !shot->proximity_played)
+            before = hypot(hypot(delta(shot->x - player->x), delta(shot->z - player->z)),
+                           shot->y - player->y);
         shot->x = wrap(shot->x + shot->vx * step);
         shot->y += shot->vy * step;
         shot->z = wrap(shot->z + shot->vz * step);
         if (shot->y < tv_terrain_height(terrain, shot->x, shot->z)) {
             shot->active = 0;
             return 0;
+        }
+        if (player && !shot->proximity_played) {
+            double after = hypot(hypot(delta(shot->x - player->x), delta(shot->z - player->z)),
+                                 shot->y - player->y);
+            if (after < 1.0 && after < before) {
+                shot->proximity_played = 1;
+                shot->proximity_pending = 1;
+            }
         }
         if (player && health && health->shields > 0 && health->grace <= 0
             && fabs(delta(shot->x - player->x)) < 1.0 / 16.0

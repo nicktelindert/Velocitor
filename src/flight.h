@@ -10,6 +10,10 @@ typedef struct {
 } TvFlightCamera;
 
 typedef struct {
+    double turn_input, pitch_input;
+} TvFlightControls;
+
+typedef struct {
     double x, y, z;
     float u, v;
 } TvFlightVertex;
@@ -39,6 +43,9 @@ int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       size_t count, SDL_Color color);
 void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
                        double dt, double turn, double pitch, double speed);
+void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *controls,
+                                  const TvTerrain *terrain, double dt,
+                                  double turn, double pitch, double speed);
 TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player);
 
 #endif

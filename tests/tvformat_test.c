@@ -122,6 +122,12 @@ static int real_data(void)
     CHECK(tv_model_load("TV/CDROM.POD", &pod, "commlowa.bin", &model));
     CHECK(model.vertex_count == 91 && model.face_count == 147);
     tv_model_free(&model);
+    CHECK(tv_model_load("TV/CDROM.POD", &pod, "tank2.bin", &model));
+    CHECK(model.vertex_count > 55 && model.scale > 0);
+    CHECK(model.vertices[54].x != model.vertices[55].x
+          || model.vertices[54].y != model.vertices[55].y
+          || model.vertices[54].z != model.vertices[55].z);
+    tv_model_free(&model);
     tv_pod_free(&pod);
     CHECK(tv_mission_load("TV/CDROM.POD", "artic.lvl", &mission));
     CHECK(tv_terrain_load_fog("TV/CDROM.POD", "artic.lvl", terrain));
@@ -183,6 +189,15 @@ static int real_data(void)
     CHECK(objects.definitions[1].motion_weapon.shot_type == 6);
     CHECK(objects.definitions[1].second_weapon[3] == 2400000);
     CHECK(objects.definitions[14].logic == 10);
+    CHECK(strcmp(objects.definitions[14].model, "tank2.bin") == 0);
+    CHECK(objects.definitions[14].motion_weapon.turn == 32768);
+    CHECK(objects.definitions[14].motion_weapon.fire_interval == 65536);
+    CHECK(objects.definitions[14].motion_weapon.shot_damage == 4096);
+    CHECK(objects.definitions[14].motion_weapon.shot_type == 0);
+    CHECK(objects.definitions[14].firing_vertices[0] == 2);
+    CHECK(objects.definitions[14].firing_vertices[1] == 54);
+    CHECK(objects.definitions[14].firing_vertices[2] == 55);
+    CHECK(objects.definitions[14].second_weapon[3] == 2000000);
     CHECK(objects.definitions[14].second_weapon[1] == 2);
     CHECK(objects.definitions[14].second_weapon[2] == 10);
     CHECK(tv_objects_validate_targets(&objects, &mission));

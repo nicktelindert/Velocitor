@@ -26,6 +26,6 @@ Daarnaast heb je .VOX en .POD, en .TVI bestanden. Wat is de rol van deze bestand
 De volledige game staat in de TV folder van het project. De TVI bestanden staan in een subdirectory van de TV map.
 
 
-## Optionele extra doelen
+### Optionele extra doelen
 - Kunnen we textures vervangen voor high resolution packs?
 - Kunnen we raytracing implementeren?

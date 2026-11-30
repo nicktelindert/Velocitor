@@ -21,6 +21,15 @@ struct TvModelScene {
     int player_loaded;
 };
 
+const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
+{
+    if (index >= scene->model_count) {
+        fprintf(stderr, "Invalid model index %zu\n", index);
+        return NULL;
+    }
+    return &scene->models[index];
+}
+
 static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvPod *pod,
                                 SDL_Renderer *renderer, const TvTerrain *terrain,
                                 const char *name)
