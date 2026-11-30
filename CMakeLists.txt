@@ -15,6 +15,7 @@ add_library(tvdata
     src/objects.c
     src/terrain.c
     src/text_resource.c
+    src/tunnel.c
     src/vox.c
 )
 
@@ -41,7 +42,7 @@ set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_
 
 add_executable(terrain_viewer src/terrain_viewer.c src/model_render.c src/flight.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata PkgConfig::SDL2 m)
-add_executable(flight_viewer src/flight_viewer.c src/model_render.c src/flight.c src/fighter.c)
+add_executable(flight_viewer src/flight_viewer.c src/model_render.c src/flight.c src/fighter.c src/hud.c)
 target_link_libraries(flight_viewer PRIVATE tvdata PkgConfig::SDL2 m)
 add_executable(flight_test tests/flight_test.c src/flight.c)
 target_link_libraries(flight_test PRIVATE tvdata PkgConfig::SDL2 m)
@@ -54,13 +55,19 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     add_test(NAME terrain_render COMMAND terrain_viewer --check)
     add_test(NAME terrain_render_objects COMMAND terrain_viewer --check --show-objects)
     add_test(NAME flight_render COMMAND flight_viewer --check)
+    add_test(NAME flight_render_no_fog COMMAND flight_viewer --check --no-fog)
     add_test(NAME fighter_render COMMAND flight_viewer --check --fighter-ai)
     if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
         add_test(NAME chase_render COMMAND flight_viewer --check --third-person)
+        add_test(NAME hud_render COMMAND flight_viewer --check --fighter-ai --third-person --original-hud)
         set_tests_properties(chase_render PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+        set_tests_properties(hud_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     endif()
     set_tests_properties(flight_render PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+    set_tests_properties(flight_render_no_fog PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     set_tests_properties(fighter_render PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")

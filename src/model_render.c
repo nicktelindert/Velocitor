@@ -179,10 +179,11 @@ done:
 static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
                              const TvTerrain *terrain, const TvModel *model,
                              const TvFlightCamera *camera, double x, double h, double z,
-                             double angle, double pitch)
+                             double angle, double pitch, double roll)
 {
     size_t j, k;
     double cy = cos(angle), sy = sin(angle), cp = cos(pitch), sp = sin(pitch);
+    double cr = cos(roll), sr = sin(roll);
     for (j = 0; j < model->face_count; ++j) {
         const TvModelFace *face = &model->faces[j];
         TvFlightVertex points[8];
@@ -202,10 +203,11 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
             double vx = (double)v->x / model->scale / 16.0;
             double vy = (double)v->y / model->scale / 16.0;
             double vz = (double)v->z / model->scale / 16.0;
-            double rotated_y = vy * cp + vz * sp;
-            double rotated_z = vz * cp - vy * sp;
-            points[k] = (TvFlightVertex){x + vx * cy + rotated_z * sy, h + rotated_y,
-                z - vx * sy + rotated_z * cy, face->corners[k].u / 16777216.0f,
+            double rx = vx * cr - vy * sr, ry = vx * sr + vy * cr;
+            double rotated_y = ry * cp + vz * sp;
+            double rotated_z = vz * cp - ry * sp;
+            points[k] = (TvFlightVertex){x + rx * cy + rotated_z * sy, h + rotated_y,
+                z - rx * sy + rotated_z * cy, face->corners[k].u / 16777216.0f,
                 face->corners[k].v / 16777216.0f};
         }
         if (!tv_flight_polygon(renderer, texture, camera, points, face->corner_count, color))
@@ -225,7 +227,7 @@ int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
     return draw_flight_model(scene, renderer, terrain, &scene->player, camera,
                              camera->x + nearest_delta(player->x - camera->x), player->y,
                              camera->z + nearest_delta(player->z - camera->z),
-                             player->yaw, player->pitch);
+                             player->yaw, player->pitch, player->roll);
 }
 
 int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
@@ -252,7 +254,7 @@ int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *rendere
             angle = fighter->yaw;
             pitch = fighter->pitch;
         }
-        return draw_flight_model(scene, renderer, terrain, model, camera, x, h, z, angle, pitch);
+        return draw_flight_model(scene, renderer, terrain, model, camera, x, h, z, angle, pitch, 0);
     }
 }
 

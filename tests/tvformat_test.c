@@ -2,6 +2,8 @@
 #include "mission.h"
 #include "objects.h"
 #include "model.h"
+#include "tunnel.h"
+#include "terrain.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,9 +81,15 @@ static int real_data(void)
     const TvPodEntry *entry;
     unsigned char level[291];
     unsigned char heightmap[256 * 256];
+    unsigned char sky_palette[256 * 3];
     TvMission mission = {0};
     TvObjects objects = {0};
     TvModel model = {0};
+    TvTunnelPortals portals = {0};
+    TvTunnel tunnel = {0};
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    size_t i;
+    CHECK(terrain != NULL);
     CHECK(tv_vox_read("TV/GEIGER.VOX", &vox));
     CHECK(vox.entry_count == 1 && strcmp(vox.title, "Hidden Mission") == 0);
     CHECK(strcmp(vox.entries[0].level_name, "geiger.lvl") == 0);
@@ -104,6 +112,9 @@ static int real_data(void)
     CHECK(tv_pod_read_entry("TV/CDROM.POD", entry, heightmap, sizeof(heightmap)));
     CHECK(heightmap[0] == 0x55 && heightmap[1] == 0x54);
     CHECK(heightmap[113 * 256 + 113] == 255);
+    entry = tv_pod_find(&pod, "ART\\SUNSET.ACT");
+    CHECK(entry && entry->size == sizeof(sky_palette));
+    CHECK(tv_pod_read_entry("TV/CDROM.POD", entry, sky_palette, sizeof(sky_palette)));
     CHECK(tv_model_load("TV/CDROM.POD", &pod, "icebasee.bin", &model));
     CHECK(model.vertex_count == 134 && model.face_count == 200 && model.scale == 2867);
     CHECK(strcmp(model.faces[0].texture, "GRATE2.RAW") == 0);
@@ -113,6 +124,15 @@ static int real_data(void)
     tv_model_free(&model);
     tv_pod_free(&pod);
     CHECK(tv_mission_load("TV/CDROM.POD", "artic.lvl", &mission));
+    CHECK(tv_terrain_load_fog("TV/CDROM.POD", "artic.lvl", terrain));
+    tv_terrain_apply_sky_palette(terrain, sky_palette);
+    CHECK(terrain->palette[255 * 3] == 164 && terrain->palette[255 * 3 + 1] == 161
+          && terrain->palette[255 * 3 + 2] == 160);
+    for (i = 0; i < 256; ++i) {
+        CHECK(terrain->fog[i] == i);
+        CHECK(terrain->fog[15 * 256 + i] == 255);
+    }
+    free(terrain);
     CHECK(strstr(mission.briefing, "OBJECTIVE: Ymir") != NULL);
     CHECK(mission.waypoint_count == 9);
     CHECK(mission.waypoints[0].type == 6 && mission.waypoints[0].x == 6815744);
@@ -122,6 +142,25 @@ static int real_data(void)
           && strcmp(mission.waypoints[3].destination, "artic-t1.lvl") == 0);
     CHECK(mission.waypoints[8].type == 3);
     CHECK(tv_objects_load("TV/CDROM.POD", "artic.lvl", &objects));
+    CHECK(tv_tunnel_portals_load("TV/CDROM.POD", "artic.lvl", &portals));
+    CHECK(portals.count == 1);
+    CHECK(strcmp(portals.portals[0].level, "artic-t1.lvl") == 0);
+    CHECK(portals.portals[0].entrance[0] == 28830976);
+    CHECK(portals.portals[0].entrance[1] == 1486686);
+    CHECK(portals.portals[0].exit[2] == 2659752);
+    CHECK(portals.portals[0].entrance_mode == 1 && portals.portals[0].exit_mode == 1);
+    CHECK(portals.portals[0].cave_flag == 0);
+    CHECK(strcmp(portals.portals[0].entrance_mouth, "icehole.raw") == 0);
+    CHECK(tv_tunnel_load("TV/CDROM.POD", portals.portals[0].level, &tunnel));
+    CHECK(tunnel.count == 32);
+    CHECK(tunnel.segments[0].x0 == 8192 && tunnel.segments[0].y0 == 4096);
+    CHECK(tunnel.segments[0].x1 == 8448 && tunnel.segments[0].face_count == 6);
+    CHECK(tunnel.segments[0].start_rx == 3072 && tunnel.segments[0].end_ry == 2368);
+    CHECK(tunnel.segments[0].faces[0] == 3 && tunnel.segments[0].faces[3] == 2);
+    CHECK(tunnel.segments[0].light_mode == 3 && tunnel.segments[0].ambient == 40960);
+    CHECK(tunnel.segments[1].x0 == tunnel.segments[0].x1);
+    tv_tunnel_free(&tunnel);
+    tv_tunnel_portals_free(&portals);
     CHECK(objects.definition_count == 16 && objects.object_count == 476);
     CHECK(strcmp(objects.definitions[0].model, "snowftr.bin") == 0);
     CHECK(objects.definitions[0].logic == 7);

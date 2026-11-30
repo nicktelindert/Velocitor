@@ -1,4 +1,5 @@
 #include "flight.h"
+#include "hud.h"
 #include "mission.h"
 #include "model_render.h"
 #include "objects.h"
@@ -11,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { WIDTH = 1024, HEIGHT = 768, RANGE = 18 };
+enum { WIDTH = 1024, HEIGHT = 768, RANGE = 36 };
 
 typedef struct {
     TvFighterShot *shots;
@@ -78,7 +79,8 @@ static int draw_shot(SDL_Renderer *renderer, const TvTerrain *terrain,
 }
 
 static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char *data,
-                                    int size, const unsigned char *palette)
+                                    int size, const unsigned char *palette,
+                                    const unsigned char *remap)
 {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_RGBA32);
     SDL_Texture *texture;
@@ -88,6 +90,7 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
         unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
         for (x = 0; x < size; ++x) {
             unsigned index = data[y * size + x];
+            if (remap) index = remap[index];
             memcpy(row + 4 * x, palette + index * 3, 3);
             row[4 * x + 3] = 255;
         }
@@ -103,7 +106,7 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
     return texture;
 }
 
-static int sky_load(const char *path, SDL_Renderer *renderer, SDL_Texture **sky)
+static int sky_load(const char *path, SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture **sky)
 {
     TvPod pod = {0};
     TextFile level = {0};
@@ -132,8 +135,9 @@ static int sky_load(const char *path, SDL_Renderer *renderer, SDL_Texture **sky)
         || !tv_pod_read_entry(path, entry, palette, sizeof(palette))) {
         fprintf(stderr, "Cannot load sky palette: %s\n", palette_name); goto done;
     }
+    tv_terrain_apply_sky_palette(terrain, palette);
     memcpy(palette + 240 * 3, palette + 192 * 3, 16 * 3);
-    *sky = indexed_texture(renderer, pixels, 64, palette);
+    *sky = indexed_texture(renderer, pixels, 64, palette, NULL);
     ok = *sky != NULL;
 done:
     free(level.data);
@@ -142,7 +146,7 @@ done:
 }
 
 static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
-                       SDL_Texture *const *textures, SDL_Texture *sky,
+                       SDL_Texture *textures[TV_MAX_TEXTURES][TV_FOG_LEVELS], SDL_Texture *sky,
                        TvModelScene *models, const TvObjects *objects, const TvFlightCamera *player,
                        const TvFighter *fighters, const ShotList *shots, int third_person)
 {
@@ -156,7 +160,6 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
                                   - floor(camera->yaw / 6.283185307179586)) * WIDTH);
     SDL_Rect sky_rect = {-sky_offset, 0, WIDTH, HEIGHT};
     SDL_Rect sky_repeat = {WIDTH - sky_offset, 0, WIDTH, HEIGHT};
-    SDL_Color white = {255,255,255,255};
     if (SDL_RenderCopy(renderer, sky, NULL, &sky_rect) != 0
         || SDL_RenderCopy(renderer, sky, NULL, &sky_repeat) != 0) {
         fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
@@ -241,9 +244,9 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex a = {x0,h00,z0,0,0}, b = {x0+1,h10,z0,0,1};
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
-        SDL_Texture *tex = textures[terrain->tiles[tz * 256 + tx]];
-        if (!tv_flight_polygon(renderer, tex, camera, t1, 3, white)
-            || !tv_flight_polygon(renderer, tex, camera, t2, 3, white)) goto done;
+        SDL_Texture **tex = textures[terrain->tiles[tz * 256 + tx]];
+        if (!tv_flight_fog_polygon(renderer, tex, camera, t1)
+            || !tv_flight_fog_polygon(renderer, tex, camera, t2)) goto done;
     }
     ok = 1;
 done:
@@ -268,30 +271,34 @@ int main(int argc, char **argv)
 {
     const char *path = "TV/CDROM.POD", *output = NULL;
     char *startup_path = NULL;
-    int check = 0, fighter_ai = 0, third_person = 0, i, running = 1, ok = 0;
+    int check = 0, fighter_ai = 0, third_person = 0, original_hud = 0;
+    int fog_enabled = 1, i, j, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
     TvObjects objects = {0};
     TvFlightCamera camera;
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
-    SDL_Texture *textures[TV_MAX_TEXTURES] = {0}, *sky = NULL;
+    SDL_Texture *textures[TV_MAX_TEXTURES][TV_FOG_LEVELS] = {{0}}, *sky = NULL;
     TvModelScene *models = NULL;
+    TvHud *hud = NULL;
     TvFighter *fighters = NULL;
     ShotList shots = {0};
     TvPlayerHealth health = {65535, 0};
     size_t check_fighter = SIZE_MAX;
     unsigned char *before = NULL, *after = NULL;
-    double speed = 3.0, accumulator = 0;
+    double speed = TV_FLIGHT_START_SPEED, accumulator = 0;
     Uint64 last;
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check")) check = 1;
         else if (!strcmp(argv[i], "--fighter-ai")) fighter_ai = 1;
         else if (!strcmp(argv[i], "--third-person")) third_person = 1;
+        else if (!strcmp(argv[i], "--original-hud")) original_hud = 1;
+        else if (!strcmp(argv[i], "--no-fog")) fog_enabled = 0;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
-        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--output FILE.bmp] [--fighter-ai] [--third-person]\n", argv[0]); goto done; }
+        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--output FILE.bmp] [--fighter-ai] [--third-person] [--original-hud] [--no-fog]\n", argv[0]); goto done; }
     }
     {
         const char *slash = strrchr(path, '/');
@@ -303,14 +310,10 @@ int main(int argc, char **argv)
     }
     if (!tv_terrain_load(path, terrain) || !tv_mission_load(path, "ARTIC.LVL", &mission)
         || !tv_objects_load(path, "ARTIC.LVL", &objects)) goto done;
-    if (!mission.waypoint_count || mission.waypoints[0].type != 6) {
-        fprintf(stderr, "Missing level spawn position\n"); goto done;
-    }
-    camera.x = tv_world_to_map(mission.waypoints[0].x);
-    camera.z = tv_world_to_map(mission.waypoints[0].z);
-    camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 1.5;
-    camera.yaw = mission.waypoints[0].yaw * 6.283185307179586 / 65536.0;
-    camera.pitch = -0.12;
+    if (fog_enabled && !tv_terrain_load_fog(path, "ARTIC.LVL", terrain)) goto done;
+    camera = tv_flight_spawn(&mission, terrain);
+    if (!mission.waypoint_count || mission.waypoints[0].type != 6)
+        fprintf(stderr, "No first-point spawn; using terrain origin\n");
     if (fighter_ai && objects.object_count) {
         size_t n;
         fighters = calloc(objects.object_count, sizeof(*fighters));
@@ -346,15 +349,24 @@ int main(int argc, char **argv)
     if (!window) { fprintf(stderr, "Cannot create window: %s\n", SDL_GetError()); goto done; }
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     if (!renderer) { fprintf(stderr, "Cannot create renderer: %s\n", SDL_GetError()); goto done; }
+    if (!sky_load(path, renderer, terrain, &sky)) goto done;
     for (i = 0; (size_t)i < terrain->texture_count; ++i) {
-        textures[i] = indexed_texture(renderer, terrain->textures + i * 4096, 64, terrain->palette);
-        if (!textures[i]) goto done;
+        for (j = 0; j < TV_FOG_LEVELS; ++j) {
+            textures[i][j] = indexed_texture(renderer, terrain->textures + i * 4096, 64,
+                                             terrain->palette,
+                                             fog_enabled ? terrain->fog + j * 256 : NULL);
+            if (!textures[i][j]) goto done;
+        }
     }
-    if (!sky_load(path, renderer, &sky)) goto done;
     models = tv_model_scene_create(path, renderer, terrain, &objects);
+    if (original_hud) {
+        hud = tv_hud_load(startup_path, renderer);
+        if (!hud) goto done;
+    }
     if (!models || (third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain))
         || !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, &shots, third_person)
-        || (fighters && !check && !draw_shields(renderer, &health))) goto done;
+        || (!check && (hud ? !tv_hud_draw(hud, renderer, &health)
+                           : fighters && !draw_shields(renderer, &health)))) goto done;
     if (output) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate screenshot: %s\n", SDL_GetError()); goto done; }
@@ -373,6 +385,33 @@ int main(int argc, char **argv)
         }
         if (before[0] == 0 && before[1] == 0 && before[2] == 0) {
             fprintf(stderr, "Sky palette rendered black at the top of the frame\n"); goto done;
+        }
+        if (hud) {
+            size_t hud_pixels = 0, shield_pixels = 0;
+            TvPlayerHealth empty = {0, 0};
+            if (!tv_hud_draw(hud, renderer, &health)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot read HUD test frame: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (memcmp(before + p * 4, after + p * 4, 4)) ++hud_pixels;
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, &shots, third_person)
+                || !tv_hud_draw(hud, renderer, &empty)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                fprintf(stderr, "Cannot read empty-shield test frame: %s\n", SDL_GetError()); goto done;
+            }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (memcmp(before + p * 4, after + p * 4, 4)) ++shield_pixels;
+            printf("HUD changed %zu pixels; shield gauge changed %zu pixels\n", hud_pixels, shield_pixels);
+            if (hud_pixels < 1000 || shield_pixels < 100) {
+                fprintf(stderr, "HUD or shield gauge was not visibly rendered\n"); goto done;
+            }
+            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera,
+                             fighters, &shots, third_person)
+                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                fprintf(stderr, "Cannot restore HUD test frame: %s\n", SDL_GetError()); goto done;
+            }
         }
         if (third_person) {
             size_t ship_pixels = 0;
@@ -397,7 +436,7 @@ int main(int argc, char **argv)
                 && fighters[check_fighter].z == before_fighter.z) {
                 fprintf(stderr, "Fighter simulation did not move the test aircraft\n"); goto done;
             }
-        } else tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, 3.0);
+        } else tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, TV_FLIGHT_START_SPEED);
         if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, &shots, third_person)) goto done;
         if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
             fprintf(stderr, "Cannot read second frame: %s\n", SDL_GetError()); goto done;
@@ -446,9 +485,8 @@ int main(int argc, char **argv)
         }
         if (!running) break;
         keys = SDL_GetKeyboardState(NULL);
-        speed += ((int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S]) * dt * 3.0;
-        if (speed < 0) speed = 0;
-        if (speed > 8) speed = 8;
+        speed = tv_flight_adjust_speed(speed,
+                (int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S], dt);
         tv_flight_advance(&camera, terrain, dt, ((int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT]),
                 ((int)keys[SDL_SCANCODE_UP] - (int)keys[SDL_SCANCODE_DOWN]) * 0.8, speed);
         if (fighters) {
@@ -459,16 +497,20 @@ int main(int argc, char **argv)
             }
         }
         if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, &shots, third_person)
-            || (fighters && !draw_shields(renderer, &health))) goto done;
+            || (hud ? !tv_hud_draw(hud, renderer, &health)
+                    : fighters && !draw_shields(renderer, &health))) goto done;
         SDL_RenderPresent(renderer);
         SDL_Delay(1);
     }
     ok = 1;
 done:
     free(before); free(after); free(fighters); free(shots.shots); free(startup_path);
+    tv_hud_free(hud);
     tv_model_scene_free(models);
     if (sky) SDL_DestroyTexture(sky);
-    for (i = 0; i < TV_MAX_TEXTURES; ++i) if (textures[i]) SDL_DestroyTexture(textures[i]);
+    for (i = 0; i < TV_MAX_TEXTURES; ++i)
+        for (j = 0; j < TV_FOG_LEVELS; ++j)
+            if (textures[i][j]) SDL_DestroyTexture(textures[i][j]);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();

@@ -11,7 +11,7 @@
 int main(void)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
-    TvFlightCamera camera = {0, 5, 255, 0, 0};
+    TvFlightCamera camera = {0, 5, 255, 0, 0, 0};
     TvFlightDrawItem items[] = {
         {4, 0, 0, 0, 0}, {16, 0, 0, 0, 1}
     };
@@ -29,7 +29,49 @@ int main(void)
     size_t i;
     CHECK(terrain != NULL);
     {
-        TvFlightCamera player = {0, 5, 0, 0, 0};
+        double speed = TV_FLIGHT_START_SPEED;
+        CHECK(fabs(speed - 0.50575) < 1e-10);
+        CHECK(fabs(tv_flight_adjust_speed(speed, 1, 0.1) - 0.6069) < 1e-10);
+        CHECK(tv_flight_adjust_speed(speed, -1, 10) == TV_FLIGHT_MIN_SPEED);
+        CHECK(tv_flight_adjust_speed(speed, 1, 10) == TV_FLIGHT_MAX_SPEED);
+        CHECK(tv_flight_adjust_speed(speed, 0, 1) == speed);
+        {
+            TvFlightCamera start = {0, 10, 0, 0, 0, 0};
+            tv_flight_advance(&start, terrain, 10, 0, 0, speed);
+            CHECK(fabs(start.z - 5.0575) < 1e-10);
+        }
+    }
+    {
+        TvWaypoint points[] = {{.type = 6, .x = -1048576, .y = 123456,
+                                .z = 2097152, .pitch = 8192, .roll = -8192, .yaw = 16384},
+                               {.type = 6, .x = 1048576}};
+        TvMission mission = {.waypoints = points, .waypoint_count = 2};
+        TvFlightCamera start;
+        terrain->heights[2 * 256 + 255] = 64;
+        terrain->heights[0] = 96;
+        start = tv_flight_spawn(&mission, terrain);
+        CHECK(start.x == 255 && start.z == 2 && start.y == 2.5);
+        CHECK(fabs(start.pitch - 0.7853981633974483) < 1e-10);
+        CHECK(fabs(start.roll + 0.7853981633974483) < 1e-10);
+        CHECK(fabs(start.yaw - 1.5707963267948966) < 1e-10);
+        points[0].type = 2;
+        start = tv_flight_spawn(&mission, terrain);
+        CHECK(start.x == 0 && start.z == 0 && start.y == 3.5);
+        CHECK(start.yaw == 0 && start.pitch == 0 && start.roll == 0);
+        mission.waypoint_count = 0;
+        CHECK(tv_flight_spawn(&mission, terrain).y == 3.5);
+        terrain->heights[2 * 256 + 255] = 0;
+        terrain->heights[0] = 0;
+    }
+    for (i = 1; i < TV_FOG_LEVELS; ++i) {
+        double boundary = 64.0 / (32.0 - i);
+        CHECK(tv_flight_fog_level(boundary - 1e-8) == (int)i - 1);
+        CHECK(tv_flight_fog_level(boundary + 1e-8) == (int)i);
+    }
+    CHECK(tv_flight_fog_level(-1) == 0);
+    CHECK(tv_flight_fog_level(100) == 15);
+    {
+        TvFlightCamera player = {0, 5, 0, 0, 0, 0};
         TvFlightCamera view = tv_flight_chase_camera(&player);
         CHECK(fabs(view.z + 0.24) < 1e-10 && fabs(view.y - 5.06) < 1e-10);
         CHECK(player.z == 0 && player.y == 5);
@@ -66,7 +108,28 @@ int main(void)
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
-    camera = (TvFlightCamera){0, 0, 0, 0, 0};
+    camera = (TvFlightCamera){0, 0, 0, 0, 0, 0};
+    {
+        SDL_Texture *fog_textures[TV_FOG_LEVELS];
+        SDL_Surface *color_surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        TvFlightVertex triangle[] = {{-2, -2, 2, 0, 0}, {4, -4, 4, 0, 0}, {0, 4, 4, 0, 0}};
+        unsigned char near_pixel[4], far_pixel[4];
+        CHECK(color_surface != NULL);
+        for (i = 0; i < TV_FOG_LEVELS; ++i) {
+            CHECK(SDL_FillRect(color_surface, NULL,
+                               SDL_MapRGBA(color_surface->format, (Uint8)(i * 16), 0, 0, 255)) == 0);
+            fog_textures[i] = SDL_CreateTextureFromSurface(renderer, color_surface);
+            CHECK(fog_textures[i] != NULL);
+        }
+        CHECK(tv_flight_fog_polygon(renderer, fog_textures, &camera, triangle));
+        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){250, 500, 1, 1},
+                                   SDL_PIXELFORMAT_RGBA32, near_pixel, 4) == 0);
+        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){700, 500, 1, 1},
+                                   SDL_PIXELFORMAT_RGBA32, far_pixel, 4) == 0);
+        CHECK(far_pixel[0] > near_pixel[0]);
+        for (i = 0; i < TV_FOG_LEVELS; ++i) SDL_DestroyTexture(fog_textures[i]);
+        SDL_FreeSurface(color_surface);
+    }
     for (i = 0; i < 2; ++i) {
         SDL_Color color = items[i].is_object
             ? (SDL_Color){255, 0, 0, 255} : (SDL_Color){0, 255, 0, 255};

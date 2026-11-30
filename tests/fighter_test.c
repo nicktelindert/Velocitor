@@ -14,7 +14,7 @@ int main(void)
     TvObjectDefinition def = {0};
     TvObject object = {0};
     TvFighter fighter;
-    TvFlightCamera player = {0, 4, 0, 0, 0};
+    TvFlightCamera player = {0, 4, 0, 0, 0, 0};
     CHECK(terrain != NULL);
     def.logic = 7;
     def.radius = 524288;
@@ -78,7 +78,7 @@ int main(void)
     CHECK(fabs(fighter.y - 0.5) < 1e-10);
     {
         TvFighterShot shot;
-        player = (TvFlightCamera){0, 4, 0, 0, 0};
+        player = (TvFlightCamera){0, 4, 0, 0, 0, 0};
         def.motion_weapon.speed = 0;
         def.motion_weapon.turn = 0;
         def.motion_weapon.fire_interval = 32768;

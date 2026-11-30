@@ -19,13 +19,107 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count)
     if (count > 1) qsort(items, count, sizeof(*items), compare_items);
 }
 
+double tv_flight_adjust_speed(double speed, double input, double dt)
+{
+    speed += input * TV_FLIGHT_SPEED_CHANGE_RATE * dt;
+    if (speed < TV_FLIGHT_MIN_SPEED) return TV_FLIGHT_MIN_SPEED;
+    if (speed > TV_FLIGHT_MAX_SPEED) return TV_FLIGHT_MAX_SPEED;
+    return speed;
+}
+
+TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain)
+{
+    TvFlightCamera camera = {0};
+    if (mission->waypoint_count && mission->waypoints[0].type == 6) {
+        const TvWaypoint *start = &mission->waypoints[0];
+        const double angle = 6.283185307179586 / 65536.0;
+        camera.x = tv_world_to_map(start->x);
+        camera.z = tv_world_to_map(start->z);
+        camera.yaw = start->yaw * angle;
+        camera.pitch = start->pitch * angle;
+        camera.roll = start->roll * angle;
+    }
+    camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 0.5;
+    return camera;
+}
+
+double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point)
+{
+    double dx = point->x - camera->x, dy = point->y - camera->y;
+    double dz = point->z - camera->z;
+    return dy * sin(camera->pitch)
+         + (dx * sin(camera->yaw) + dz * cos(camera->yaw)) * cos(camera->pitch);
+}
+
+int tv_flight_fog_level(double depth)
+{
+    if (depth <= 64.0 / 31.0) return 0;
+    if (depth >= 64.0 / 17.0) return TV_FOG_LEVELS - 1;
+    return (int)floor(32.0 - 64.0 / depth);
+}
+
+static size_t clip_depth(const TvFlightCamera *camera, const TvFlightVertex *in, size_t count,
+                         TvFlightVertex *out, double boundary, int keep_above)
+{
+    size_t i, n = 0;
+    for (i = 0; i < count; ++i) {
+        TvFlightVertex a = in[i], b = in[(i + 1) % count];
+        double da = tv_flight_depth(camera, &a), db = tv_flight_depth(camera, &b);
+        int ia = keep_above ? da >= boundary : da <= boundary;
+        int ib = keep_above ? db >= boundary : db <= boundary;
+        if (ia) out[n++] = a;
+        if (ia != ib) {
+            double f = (boundary - da) / (db - da);
+            out[n++] = (TvFlightVertex){a.x + f * (b.x - a.x), a.y + f * (b.y - a.y),
+                a.z + f * (b.z - a.z), (float)(a.u + f * (b.u - a.u)),
+                (float)(a.v + f * (b.v - a.v))};
+        }
+    }
+    return n;
+}
+
+int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
+                          const TvFlightCamera *camera, const TvFlightVertex points[3])
+{
+    double min_depth = tv_flight_depth(camera, &points[0]), max_depth = min_depth;
+    int first, last, level, i;
+    for (i = 1; i < 3; ++i) {
+        double depth = tv_flight_depth(camera, &points[i]);
+        if (depth < min_depth) min_depth = depth;
+        if (depth > max_depth) max_depth = depth;
+    }
+    if (max_depth < 0.15) return 1;
+    first = tv_flight_fog_level(min_depth);
+    last = tv_flight_fog_level(max_depth);
+    for (level = first; level <= last; ++level) {
+        TvFlightVertex a[8], b[8];
+        size_t n = 3;
+        for (i = 0; i < 3; ++i) a[i] = points[i];
+        if (level > 0) {
+            n = clip_depth(camera, a, n, b, 64.0 / (32 - level), 1);
+            for (i = 0; (size_t)i < n; ++i) a[i] = b[i];
+        }
+        if (level < TV_FOG_LEVELS - 1 && n)
+            n = clip_depth(camera, a, n, b, 64.0 / (31 - level), 0);
+        else
+            for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
+        if (n >= 3 && !tv_flight_polygon(renderer, textures[level], camera, b, n,
+                                          (SDL_Color){255, 255, 255, 255})) return 0;
+    }
+    return 1;
+}
+
 TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player)
 {
     TvFlightCamera camera = *player;
     camera.x -= 0.24 * sin(player->yaw) * cos(player->pitch);
     camera.z -= 0.24 * cos(player->yaw) * cos(player->pitch);
     camera.y -= 0.24 * sin(player->pitch);
-    camera.y += 0.06;
+    camera.x -= 0.06 * (cos(player->yaw) * sin(player->roll)
+                     + sin(player->yaw) * sin(player->pitch) * cos(player->roll));
+    camera.z += 0.06 * (sin(player->yaw) * sin(player->roll)
+                     - cos(player->yaw) * sin(player->pitch) * cos(player->roll));
+    camera.y += 0.06 * cos(player->pitch) * cos(player->roll);
     return camera;
 }
 
@@ -56,12 +150,14 @@ int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
     const double near_plane = 0.15, focal = 330.0;
     double sy = sin(camera->yaw), cy = cos(camera->yaw);
     double sp = sin(camera->pitch), cp = cos(camera->pitch);
+    double sr = sin(camera->roll), cr = cos(camera->roll);
     if (count < 3 || count > 8) return 0;
     for (i = 0; i < count; ++i) {
         double dx = points[i].x - camera->x, dy = points[i].y - camera->y;
         double dz = points[i].z - camera->z;
         double forward = dx * sy + dz * cy;
-        input[i] = (CameraVertex){dx * cy - dz * sy, dy * cp - forward * sp,
+        double right = dx * cy - dz * sy, up = dy * cp - forward * sp;
+        input[i] = (CameraVertex){right * cr + up * sr, up * cr - right * sr,
                                   dy * sp + forward * cp, points[i].u, points[i].v};
     }
     for (i = 0; i < count; ++i) {

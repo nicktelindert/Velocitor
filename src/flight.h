@@ -2,10 +2,11 @@
 #define TV_FLIGHT_H
 
 #include <SDL.h>
+#include "mission.h"
 #include "terrain.h"
 
 typedef struct {
-    double x, y, z, yaw, pitch;
+    double x, y, z, yaw, pitch, roll;
 } TvFlightCamera;
 
 typedef struct {
@@ -20,7 +21,19 @@ typedef struct {
     int is_object;
 } TvFlightDrawItem;
 
+/* Approximate steady-state speeds in terrain tiles per real second. */
+#define TV_FLIGHT_START_SPEED (0.5 * 1.0115)
+#define TV_FLIGHT_MIN_SPEED (0.25 * 1.0115)
+#define TV_FLIGHT_MAX_SPEED (1.0115 * 65535.0 / 65536.0)
+#define TV_FLIGHT_SPEED_CHANGE_RATE 1.0115
+
 void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
+double tv_flight_adjust_speed(double speed, double input, double dt);
+TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain);
+double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point);
+int tv_flight_fog_level(double depth);
+int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
+                          const TvFlightCamera *camera, const TvFlightVertex points[3]);
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color);

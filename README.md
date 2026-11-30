@@ -93,14 +93,34 @@ other types, including boss objectives, are reported as unsupported. The
 object parser supports the definition record layout observed in Arctic and
 rejects other layouts. The viewer currently loads Arctic only.
 
+Arctic's `.tdf` references the tunnel level `artic-t1.lvl`, with entrance and
+exit coordinates and textures. The referenced `.tnl` contains 32 segments.
+The experimental tunnel loader preserves portal and segment data for later use;
+the viewer cannot yet render or enter tunnels, and mission progression is not
+implemented. Portal orientation, collision and transitions still need verification
+against the original game. See the [original-engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#6-tunnels)
+for the independent analysis of tunnel geometry and entry/exit behavior.
+
 ## Experimental flight view
 
-Run `./build/flight_viewer` inside Distrobox. The camera starts near the Arctic
-mission's start location and moves forward automatically.
+Run `./build/flight_viewer` inside Distrobox. The player starts at the first
+type-6 navigation point, half a tile above the terrain, with its stored
+orientation. If the first point is not a start point, the fallback is the
+terrain origin with zero orientation. This generic mechanism follows the
+independent engine analysis, but the viewer currently loads Arctic only.
+Terrain interpolation and angle conventions remain approximate. The player
+moves forward automatically.
+
+Normal speed starts at approximately 0.506 terrain tiles per real second and
+is limited to approximately 0.253–1.011 tiles per second. These steady-state
+values and the throttle adjustment rate follow the independent
+[flight-model analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#23-speed-and-steering-o);
+the original's frame-dependent acceleration and afterburner are not simulated.
+There is no full stop or reverse in normal flight.
 
 - Left/right arrows: turn.
 - Up/down arrows: pitch up/down.
-- W/S: increase/decrease speed, down to a stop.
+- W/S: increase/decrease speed within the normal flight range.
 - C: switch between cockpit and third-person view.
 - Escape or Q: quit.
 
@@ -109,11 +129,23 @@ Start directly in third-person with `--third-person`. This loads the original
 The camera is an approximation positioned behind and above the ship; it is
 farther back than the original chase camera to avoid this viewer's near clip.
 
+Add `--original-hud` to load the original status-bar image and VGA palette
+from `STARTUP.POD`. The shield gauge reflects current shields; the radar,
+coordinates, navigation, weapon, ammunition and throttle readouts are not yet
+implemented. The panel is an experimental overlay, not a complete HUD. Without
+this option the existing simple shield bar is unchanged.
+
 For a headless snapshot, run
 `SDL_VIDEODRIVER=dummy ./build/flight_viewer --output flight.bmp`.
 The original level's sky texture and palette are used for an approximate
-rotating background, not the original sky-plane renderer. Flight controls,
-terrain collision, object heights, rendering order, and the 18-tile view range
+rotating background, not the original sky-plane renderer. Terrain fog is enabled
+by default, using the level's original 16-by-256 `.FOG` palette-index table
+and sky palette band.
+The experimental depth thresholds follow the independent
+[engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#32-terrain-draw-view-distance-fog-o)
+and need DOSBox comparison; models and sky are not fogged. Use `--no-fog`
+to compare with the previous unfogged terrain. Flight controls,
+terrain collision, object heights, rendering order, and the 36-tile view range
 are experimental. Terrain and objects are drawn approximately back-to-front;
 without a depth buffer some overlap artifacts remain. By default objects are static;
 combat and mission progression are not implemented. The raw `.DEF` logic value is stored with each loaded

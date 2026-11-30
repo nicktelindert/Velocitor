@@ -3,17 +3,21 @@
 
 #include <stddef.h>
 
-enum { TV_MAP_SIZE = 256, TV_TILE_SIZE = 64, TV_MAX_TEXTURES = 256 };
+enum { TV_MAP_SIZE = 256, TV_TILE_SIZE = 64, TV_MAX_TEXTURES = 256,
+       TV_FOG_LEVELS = 16, TV_PALETTE_SIZE = 256 };
 
 typedef struct {
     unsigned char heights[TV_MAP_SIZE * TV_MAP_SIZE];
     unsigned char tiles[TV_MAP_SIZE * TV_MAP_SIZE];
     unsigned char palette[256 * 3];
+    unsigned char fog[TV_FOG_LEVELS * TV_PALETTE_SIZE];
     unsigned char *textures;
     size_t texture_count;
 } TvTerrain;
 
 int tv_terrain_load(const char *pod_path, TvTerrain *terrain);
+int tv_terrain_load_fog(const char *pod_path, const char *level, TvTerrain *terrain);
+void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_palette[256 * 3]);
 double tv_terrain_height(const TvTerrain *terrain, double x, double z);
 void tv_terrain_free(TvTerrain *terrain);
 

@@ -7,6 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_palette[256 * 3])
+{
+    memcpy(terrain->palette + 240 * 3, sky_palette + 192 * 3, 16 * 3);
+}
+
 double tv_terrain_height(const TvTerrain *terrain, double x, double z)
 {
     unsigned ix, iz, nx, nz;
@@ -68,6 +73,38 @@ static int read_texture(const char *path, const TvPod *pod, const char *name,
             out[y * TV_TILE_SIZE + x] = source[(y * 4) * 256 + x * 4];
     free(source);
     return 1;
+}
+
+int tv_terrain_load_fog(const char *path, const char *level_name, TvTerrain *terrain)
+{
+    TvPod pod = {0};
+    TextFile level = {0};
+    char name[33], line[128];
+    size_t i;
+    int ok = 0;
+    if (!path || !level_name || !terrain) {
+        fprintf(stderr, "Invalid fog load arguments\n");
+        return 0;
+    }
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot read POD index: %s\n", path);
+        goto done;
+    }
+    if (!tv_resource_name(name, "LEVELS\\", level_name)
+        || !tv_read_text(path, &pod, name, &level)) goto done;
+    for (i = 0; i <= 15; ++i) {
+        if (!tv_next_line(&level, line, sizeof(line))) {
+            fprintf(stderr, "Invalid level descriptor at line %zu\n", i + 1);
+            goto done;
+        }
+    }
+    if (!tv_resource_name(name, "FOG\\", line)
+        || !read_resource(path, &pod, name, terrain->fog, sizeof(terrain->fog))) goto done;
+    ok = 1;
+done:
+    free(level.data);
+    tv_pod_free(&pod);
+    return ok;
 }
 
 int tv_terrain_load(const char *path, TvTerrain *terrain)

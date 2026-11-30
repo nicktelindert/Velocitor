@@ -1,6 +1,7 @@
 #include "terrain.h"
 #include "mission.h"
 #include "objects.h"
+#include "tunnel.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,13 @@ int main(void)
     static const unsigned char mission_level[] =
         "4\nbrief.txt\nmap.raw\nmap.clr\npal.act\nmap.tex\nqke\npup\nani\ntdf\n"
         "sky\nsky.act\nobjects.def\nroute.nav\n";
+    static const unsigned char fog_level[] =
+        "4\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\ncustom.fog\n";
+    unsigned char fog[TV_FOG_LEVELS * TV_PALETTE_SIZE] = {0};
+    Resource fog_resources[] = {
+        {"LEVELS\\OTHER.LVL", fog_level, sizeof(fog_level) - 1},
+        {"FOG\\CUSTOM.FOG", fog, sizeof(fog)}
+    };
     static const unsigned char briefing[] = "globe.bin\r\npic.raw\r\nSynthetic briefing\r\n\x1a";
     static const unsigned char nav[] =
         "4\n6\n-1048576,0,2097152\nspawn\n0,0,8192\n"
@@ -72,6 +80,23 @@ int main(void)
         "1\n4,5,6\ntunnel\nnext.lvl\n;extra\n"
         "3\n7,8,9\ngoal\n";
     static const unsigned char bad_nav[] = "1\n5\n0,0,0\nboss\n";
+    static const unsigned char portal_level[] = "4\nx\nx\nx\nx\nx\nx\nx\nx\nlinks.tdf\n";
+    static const unsigned char tunnel_level[] = "1\nx\nhall.tnl\n";
+    static const unsigned char links[] =
+        "1\nhall.lvl\n1,2,-3\n4,5,6\n1\nwall.raw\nhole.raw\n"
+        "0\nwall.raw\nhole.raw\n1\n";
+    static const unsigned char hall[] =
+        "1\n0,0,10,20,4\n0,65536,0\n8,9\n0,65536\n10,11\n"
+        "100\n-1\n0\n2\n3\n1\n2\n3\n4\n5\n6\n7\n";
+    static const unsigned char bad_hall[] =
+        "1\n0,0,10,20,9\n";
+    static const unsigned char bad_links[] = "1\nhall.lvl\n1,2,3,4\n";
+    Resource tunnel_resources[] = {
+        {"LEVELS\\ARTIC.LVL", portal_level, sizeof(portal_level) - 1},
+        {"DATA\\LINKS.TDF", links, sizeof(links) - 1},
+        {"LEVELS\\HALL.LVL", tunnel_level, sizeof(tunnel_level) - 1},
+        {"DATA\\HALL.TNL", hall, sizeof(hall) - 1}
+    };
 #define DEF_PREFIX "1\n7,0,100,10,-20,30,base.bin,broke.bin\n"
 #define DEF_REST \
         "1,2,-3,4\n2,10,11,0,0,0,0,0,0\n;NewHit\n" \
@@ -104,6 +129,8 @@ int main(void)
     };
     TvMission mission = {0};
     TvObjects objects = {0};
+    TvTunnelPortals portals = {0};
+    TvTunnel tunnel = {0};
     char path[] = "/tmp/velocitor-terrain-test-XXXXXX";
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     int fd = mkstemp(path);
@@ -120,7 +147,24 @@ int main(void)
     CHECK(terrain->tiles[123] == 1 && terrain->palette[3] == 137);
     CHECK(terrain->textures[5] == 1);
     CHECK(terrain->textures[4096 + 64 + 2] == 42);
+    {
+        unsigned char sky_palette[768] = {0};
+        size_t index;
+        for (index = 0; index < 48; ++index) sky_palette[192 * 3 + index] = (unsigned char)(index + 1);
+        tv_terrain_apply_sky_palette(terrain, sky_palette);
+        CHECK(terrain->palette[3] == 137);
+        CHECK(memcmp(terrain->palette + 240 * 3, sky_palette + 192 * 3, 48) == 0);
+    }
     tv_terrain_free(terrain);
+
+    fog[256 + 42] = 123;
+    CHECK(write_pod(path, fog_resources, sizeof(fog_resources) / sizeof(fog_resources[0])));
+    CHECK(tv_terrain_load_fog(path, "other.lvl", terrain));
+    CHECK(terrain->fog[256 + 42] == 123);
+    fog_resources[1].size--;
+    CHECK(write_pod(path, fog_resources, sizeof(fog_resources) / sizeof(fog_resources[0])));
+    CHECK(!tv_terrain_load_fog(path, "other.lvl", terrain));
+    fog_resources[1].size++;
 
     tiles[123] = 2;
     CHECK(write_pod(path, resources, sizeof(resources) / sizeof(resources[0])));
@@ -215,6 +259,22 @@ int main(void)
     CHECK(write_pod(path, resources, sizeof(resources) / sizeof(resources[0])));
     CHECK(!tv_terrain_load(path, terrain));
     CHECK(terrain->textures == NULL);
+    CHECK(write_pod(path, tunnel_resources, sizeof(tunnel_resources) / sizeof(tunnel_resources[0])));
+    CHECK(tv_tunnel_portals_load(path, "artic.lvl", &portals));
+    CHECK(portals.count == 1 && portals.portals[0].entrance[2] == -3);
+    CHECK(portals.portals[0].cave_flag == 1 && portals.portals[0].exit_mode == 0);
+    CHECK(strcmp(portals.portals[0].level, "hall.lvl") == 0);
+    CHECK(tv_tunnel_load(path, portals.portals[0].level, &tunnel));
+    CHECK(tunnel.count == 1 && tunnel.segments[0].face_count == 4);
+    CHECK(tunnel.segments[0].faces[3] == 4 && tunnel.segments[0].ambient == 7);
+    tv_tunnel_free(&tunnel);
+    tv_tunnel_portals_free(&portals);
+    tunnel_resources[3].data = bad_hall; tunnel_resources[3].size = sizeof(bad_hall) - 1;
+    CHECK(write_pod(path, tunnel_resources, sizeof(tunnel_resources) / sizeof(tunnel_resources[0])));
+    CHECK(!tv_tunnel_load(path, "hall.lvl", &tunnel) && tunnel.segments == NULL);
+    tunnel_resources[1].data = bad_links; tunnel_resources[1].size = sizeof(bad_links) - 1;
+    CHECK(write_pod(path, tunnel_resources, sizeof(tunnel_resources) / sizeof(tunnel_resources[0])));
+    CHECK(!tv_tunnel_portals_load(path, "artic.lvl", &portals) && portals.portals == NULL);
     CHECK(unlink(path) == 0);
     free(terrain);
     return 0;
