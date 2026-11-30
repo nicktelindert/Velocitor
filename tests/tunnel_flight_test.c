@@ -216,6 +216,19 @@ static int real_data(SDL_Renderer *renderer)
     CHECK(terrain != NULL && tv_terrain_load("TV/CDROM.POD", terrain));
     CHECK(tv_tunnel_flight_load(&tunnel, "TV/CDROM.POD", renderer, terrain));
     CHECK(tunnel.tunnel.count == 32 && tunnel.texture_count == 8);
+    {
+        TvFlightCamera pickups[] = {
+            {.x = 2476246.0 / 1048576, .y = 921536.0 / 1048576, .z = 31323274.0 / 1048576},
+            {.x = 2488229.0 / 1048576, .y = 814248.0 / 1048576, .z = 14383297.0 / 1048576}
+        };
+        size_t n;
+        for (n = 0; n < 2; ++n) {
+            TvFlightCamera constrained = pickups[n];
+            tv_tunnel_constrain_position(&tunnel, &constrained);
+            CHECK(fabs(constrained.x - pickups[n].x) < 0.162);
+            CHECK(fabs(constrained.y - pickups[n].y) < 0.162);
+        }
+    }
     CHECK(check_mouth_sprite(&tunnel, terrain, renderer) == 0);
     CHECK(check_mouth_opening(&tunnel, terrain, renderer) == 0);
     {

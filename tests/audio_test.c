@@ -12,12 +12,16 @@ int main(int argc, char **argv)
     Sint16 output[4] = {0};
     Sound sound = {(Uint8 *)input, sizeof(input)};
     TvAudio audio = {0};
-    audio.voices[0] = (Voice){&sound, 0, 64, 32};
-    audio.voices[1] = (Voice){&sound, 0, 64, 32};
+    audio.voices[0] = (Voice){&sound, 0, 64, 32, 0};
+    audio.voices[1] = (Voice){&sound, 0, 64, 32, 0};
     mix_audio(&audio, (Uint8 *)output, sizeof(output));
     CHECK(output[0] == 20000 && output[1] == -10000);
     CHECK(output[2] == 32767 && output[3] == -20000);
     CHECK(audio.voices[0].position == sizeof(input));
+    audio.voices[0] = (Voice){&sound, sizeof(input), 64, 64, 1};
+    audio.voices[1] = (Voice){0};
+    mix_audio(&audio, (Uint8 *)output, sizeof(output));
+    CHECK(output[0] == 10000 && output[2] == 20000);
     if (argc > 1 && strcmp(argv[1], "--real-data") == 0) {
         TvAudio *real = tv_audio_load("TV/STARTUP.POD");
         TvFlightCamera camera = {0};
@@ -38,6 +42,15 @@ int main(int argc, char **argv)
         CHECK(real->voices[0].sound == &real->sounds[1]);
         CHECK(real->voices[2].sound == &real->sounds[7]);
         SDL_UnlockAudioDevice(real->device);
+        tv_audio_afterburner(real, 1);
+        SDL_LockAudioDevice(real->device);
+        CHECK(real->voices[3].sound == &real->sounds[11] && real->voices[3].loop);
+        CHECK(real->voices[1].sound == &real->sounds[10]);
+        SDL_UnlockAudioDevice(real->device);
+        tv_audio_afterburner(real, 0);
+        SDL_LockAudioDevice(real->device);
+        CHECK(!real->voices[3].sound && real->voices[1].sound == &real->sounds[12]);
+        SDL_UnlockAudioDevice(real->device);
         if (argc > 2 && strcmp(argv[2], "--music") == 0) {
             double position;
             Sint16 music_buffer[44100 * 2];
@@ -46,7 +59,7 @@ int main(int argc, char **argv)
             SDL_LockAudioDevice(real->device);
             CHECK(real->music != NULL && openmpt_module_get_repeat_count(real->music) == -1);
             position = openmpt_module_get_position_seconds(real->music);
-            real->voices[2] = (Voice){&real->sounds[7], 0, 32, 32};
+            real->voices[2] = (Voice){&real->sounds[7], 0, 32, 32, 0};
             mix_audio(real, (Uint8 *)music_buffer, sizeof(music_buffer));
             CHECK(openmpt_module_get_position_seconds(real->music) > position);
             CHECK(real->voices[2].position > 0);

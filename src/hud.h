@@ -17,6 +17,7 @@ typedef struct {
     const TvFighter *fighters;
     const TvTank *tanks;
     const TvPlayerWeapon *weapon;
+    const TvAfterburner *afterburner;
     size_t waypoint;
     double speed;
     int tunnel_active;

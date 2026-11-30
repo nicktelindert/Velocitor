@@ -15,14 +15,56 @@ int main(int argc, char **argv)
     TvFlightCamera player = {.x = 1, .y = 2, .z = 3};
     TvPlayerHealth health = {.shields = 60000};
     TvPlayerWeapon weapon = {0};
-    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon) == 0 && items[0].active);
+    TvAfterburner burner = {0};
+    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 0 && items[0].active);
     health.shields = 59999;
-    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon) == 7);
+    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 7);
     CHECK(health.shields == 65535 && !items[0].active);
     player.x = 2;
-    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon) == 3);
+    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 3);
     CHECK(weapon.ion_ammo == 100 && !weapon.selected_ion && !items[1].active);
-    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon) == 0);
+    CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 0);
+    {
+        TvPickup fuel = {.x = 0, .y = 2, .z = 3, .radius = 0.1, .type = 10, .active = 1};
+        TvPickups dropped = {&fuel, 1};
+        TvFlightCamera start = {.x = 255.8, .y = 2, .z = 3};
+        TvFlightCamera end = {.x = 0.2, .y = 2, .z = 3};
+        CHECK(tv_pickups_collect_path(&dropped, &start, &end, 1, &health, &weapon, &burner) == 11);
+        CHECK(burner.fuel == 120 && !fuel.active);
+    }
+    {
+        TvPickups dropped = {0};
+        TvTerrain terrain = {0};
+        TvObjectDefinition def = {.attributes = {0, 0, 100, 10}};
+        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, 0.2, 1, &terrain, 32767));
+        CHECK(dropped.count == 1 && dropped.items[0].type == 10);
+        CHECK(fabs(dropped.items[0].y - 0.5) < 1e-10);
+        def.attributes[2] = 20;
+        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, 0.2, 1, &terrain, 32767));
+        CHECK(dropped.count == 1);
+        tv_pickups_free(&dropped);
+    }
+    {
+        TvPickups dropped = {0};
+        TvTerrain terrain = {0};
+        TvObjectDefinition def = {.attributes = {0, 0, 100, 10}};
+        TvFlightCamera start = {.x = 5.5, .z = 5.0}, end = {.x = 5.5, .z = 6.0};
+        TvAfterburner fuel = {0};
+        double ground;
+        terrain.heights[6 * TV_MAP_SIZE + 5] = 1;
+        terrain.heights[6 * TV_MAP_SIZE + 6] = 1;
+        ground = tv_terrain_height(&terrain, 5.5, 5.5);
+        CHECK(tv_pickups_drop(&dropped, &def, 5.5, ground, 5.5, 0.162495, 1, &terrain, 0));
+        CHECK(fabs(dropped.items[0].y - ground
+                   - (TV_FLIGHT_SURFACE_CLEARANCE + 0.162495 * 0.5)) < 1e-10);
+        start.y = tv_terrain_height(&terrain, start.x, start.z) + 0.5;
+        end.y = tv_terrain_height(&terrain, end.x, end.z) + 0.5;
+        CHECK(tv_pickups_collect_path(&dropped, &start, &end, 1, &health, &weapon, &fuel) == 11);
+        CHECK(fuel.fuel == 120 && !dropped.items[0].active);
+        CHECK(tv_pickups_drop(&dropped, &def, 5.5, ground + 2, 5.5, 0.162495, 1, &terrain, 0));
+        CHECK(dropped.items[0].y == ground + 2);
+        tv_pickups_free(&dropped);
+    }
     if (argc > 1 && !strcmp(argv[1], "--real-data")) {
         TvPickups real = {0}, surface = {0};
         CHECK(tv_pickups_load("TV/CDROM.POD", "ARTIC-T1.LVL", &real));

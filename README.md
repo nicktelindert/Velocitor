@@ -138,7 +138,10 @@ Normal speed starts at approximately 0.506 terrain tiles per real second and
 is limited to approximately 0.253–1.011 tiles per second. These steady-state
 values and the throttle adjustment rate follow the independent
 [flight-model analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#23-speed-and-steering-o);
-the original's frame-dependent acceleration and afterburner are not simulated.
+the original's frame-dependent acceleration is not simulated. Holding Alt with
+afterburner fuel overrides the throttle at approximately 3.03 tiles per second,
+consuming six fuel units per second; its engine sound currently plays at a fixed
+pitch rather than accelerating.
 There is no full stop or reverse in normal flight.
 
 For damage-free testing, run `./build/flight_viewer --test-mode`.
@@ -149,6 +152,7 @@ Omit the option for normal damage and no FPS counter.
 - Left/right arrows: turn.
 - Up/down arrows: pitch down/up (pull back to climb).
 - W/S: increase/decrease speed within the normal flight range.
+- Left or right Alt: use afterburner while fuel is available.
 - C: switch between cockpit and third-person view.
 - Space: fire the default Plasma weapon (unlimited ammunition).
 - 1/2: select Plasma or ION when ION ammunition has been collected.
@@ -188,9 +192,14 @@ are the exterior exit view, lighting and wall collision.
 Tunnel fighters use their original placements, models and weapon parameters, with
 approximate movement. Several obstacles are animated using approximate geometry;
 their collisions affect the aircraft but not projectiles. The two placed Arctic tunnel pickups restore shields or add ION ammunition;
-their original models, pickup sound and notifications are used. ION fires its
+their original models, pickup sound and notifications are used. Shield Restore
+is not collected when shields are already at least 60000; this includes normal
+test-mode play with full shields. ION fires its
 original projectile with limited ammunition and reverts to Plasma when empty.
-Other pickup types and enemy drops are not implemented. Outside-world combat is paused inside the tunnel. Third-person view
+Objects can also drop ION, shields or afterburner fuel according to their original
+drop chances and types. Surface drops are raised slightly above the original
+minimum to remain reachable with this viewer's higher terrain clearance.
+Other drop types are not implemented. Outside-world combat is paused inside the tunnel. Third-person view
 remains available, and N is disabled inside so navigation stays on the exit.
 
 The original level's sky texture and palette are used for an approximate
@@ -199,9 +208,11 @@ by default, using the level's original 16-by-256 `.FOG` palette-index table
 and sky palette band.
 The experimental depth thresholds follow the independent
 [engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#32-terrain-draw-view-distance-fog-o)
-and need DOSBox comparison; models and sky are not fogged. Flight controls,
-terrain collision, object heights, rendering order, and the 36-tile view range
-are experimental. Terrain and objects are drawn approximately back-to-front;
+and need DOSBox comparison; models and sky are not fogged. The surface draw window
+is 11 by 11 tiles around the camera, matching the original terrain radius;
+object, pickup and projectile culling use the same window as an approximation.
+Flight controls, terrain collision, object heights and rendering order remain
+experimental. Terrain and objects are drawn approximately back-to-front;
 terrain triangles are subdivided to approximate perspective-correct texture
 mapping, reducing close-range warping without changing the model renderer.
 without a depth buffer some overlap artifacts remain.

@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 10, AUDIO_CHANNELS = 3 };
+enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 13, AUDIO_CHANNELS = 4 };
 typedef struct {
     Uint8 *data;
     Uint32 length;
@@ -18,6 +18,7 @@ typedef struct {
     const Sound *sound;
     Uint32 position;
     int left, right;
+    int loop;
 } Voice;
 struct TvAudio {
     SDL_AudioDeviceID device;
@@ -51,7 +52,11 @@ static void mix_audio(void *userdata, Uint8 *stream, int length)
             for (ch = 0; ch < AUDIO_CHANNELS; ++ch) {
                 Voice *voice = &audio->voices[ch];
                 const Sint16 *samples;
-                if (!voice->sound || voice->position + 4 > voice->sound->length) continue;
+                if (!voice->sound) continue;
+                if (voice->position + 4 > voice->sound->length) {
+                    if (!voice->loop) continue;
+                    voice->position = 0;
+                }
                 samples = (const Sint16 *)(voice->sound->data + voice->position);
                 left += samples[0] * voice->left / 64;
                 right += samples[1] * voice->right / 64;
@@ -169,7 +174,8 @@ TvAudio *tv_audio_load(const char *path)
     static const char *names[SAMPLE_COUNT] = {
         "SOUND\\WHIZ3.WAV", "SOUND\\MISSILE.WAV", "SOUND\\EXP1.WAV",
         "SOUND\\EXP2.WAV", "SOUND\\EXP3.WAV", "SOUND\\EXP4.WAV", "SOUND\\EXP5.WAV",
-        "SOUND\\LASER2.WAV", "SOUND\\LASER4.WAV", "SOUND\\POWER-1.WAV"
+        "SOUND\\LASER2.WAV", "SOUND\\LASER4.WAV", "SOUND\\POWER-1.WAV",
+        "SOUND\\BLAST7.WAV", "SOUND\\ENGINE4.WAV", "SOUND\\SHUT-DN7.WAV"
     };
     TvAudio *audio = calloc(1, sizeof(*audio));
     TvPod pod = {0};
@@ -204,12 +210,24 @@ fail:
 static void play(TvAudio *audio, int voice, int sample, int left, int right)
 {
     SDL_LockAudioDevice(audio->device);
-    audio->voices[voice] = (Voice){&audio->sounds[sample], 0, left, right};
+    audio->voices[voice] = (Voice){&audio->sounds[sample], 0, left, right, 0};
     SDL_UnlockAudioDevice(audio->device);
 }
 
 void tv_audio_play_ion_shot(TvAudio *audio) { play(audio, 0, 8, 63, 63); }
 void tv_audio_play_pickup(TvAudio *audio) { play(audio, 1, 9, 63, 63); }
+void tv_audio_afterburner(TvAudio *audio, int active)
+{
+    SDL_LockAudioDevice(audio->device);
+    if (active) {
+        audio->voices[3] = (Voice){&audio->sounds[11], 0, 63, 63, 1};
+        audio->voices[1] = (Voice){&audio->sounds[10], 0, 63, 63, 0};
+    } else {
+        audio->voices[3] = (Voice){0};
+        audio->voices[1] = (Voice){&audio->sounds[12], 0, 63, 63, 0};
+    }
+    SDL_UnlockAudioDevice(audio->device);
+}
 
 void tv_audio_play_projectile(TvAudio *audio, int type, double x, double z,
                               const TvFlightCamera *camera)

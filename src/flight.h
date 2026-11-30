@@ -14,6 +14,11 @@ typedef struct {
 } TvFlightControls;
 
 typedef struct {
+    int fuel, active;
+    double burn_clock;
+} TvAfterburner;
+
+typedef struct {
     double x, y, z;
     float u, v;
 } TvFlightVertex;
@@ -40,9 +45,13 @@ typedef struct {
 #define TV_FLIGHT_MIN_SPEED (0.25 * 1.0115)
 #define TV_FLIGHT_MAX_SPEED (1.0115 * 65535.0 / 65536.0)
 #define TV_FLIGHT_SPEED_CHANGE_RATE 1.0115
+#define TV_FLIGHT_SURFACE_CLEARANCE 0.4
+#define TV_FLIGHT_TERRAIN_RADIUS 5
 
 void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
+int tv_flight_tile_in_window(const TvFlightCamera *camera, int x, int z);
 double tv_flight_adjust_speed(double speed, double input, double dt);
+double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int alive, double dt);
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain);
 double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point);
 int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, double z, double radius);

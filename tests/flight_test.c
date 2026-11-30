@@ -30,6 +30,15 @@ int main(void)
     size_t i;
     CHECK(terrain != NULL);
     {
+        TvFlightCamera window = {.x = 0.25, .z = 255.75};
+        CHECK(tv_flight_tile_in_window(&window, -5, 250));
+        CHECK(tv_flight_tile_in_window(&window, 5, 260));
+        CHECK(!tv_flight_tile_in_window(&window, -6, 255));
+        CHECK(!tv_flight_tile_in_window(&window, 6, 255));
+        CHECK(!tv_flight_tile_in_window(&window, 0, 249));
+        CHECK(!tv_flight_tile_in_window(&window, 0, 261));
+    }
+    {
         TvFlightCamera right = {0, 10, 0, 0, 0, 0}, left = right;
         TvFlightControls rc = {0}, lc = {0};
         size_t step;
@@ -94,11 +103,19 @@ int main(void)
     }
     {
         double speed = TV_FLIGHT_START_SPEED;
+        TvAfterburner burner = {.fuel = 120};
         CHECK(fabs(speed - 0.50575) < 1e-10);
         CHECK(fabs(tv_flight_adjust_speed(speed, 1, 0.1) - 0.6069) < 1e-10);
         CHECK(tv_flight_adjust_speed(speed, -1, 10) == TV_FLIGHT_MIN_SPEED);
         CHECK(tv_flight_adjust_speed(speed, 1, 10) == TV_FLIGHT_MAX_SPEED);
         CHECK(tv_flight_adjust_speed(speed, 0, 1) == speed);
+        CHECK(fabs(tv_afterburner_step(&burner, speed, 1, 1, 0.01) - 3.0345) < 1e-10);
+        CHECK(burner.active && burner.fuel == 119);
+        CHECK(tv_afterburner_step(&burner, speed, 0, 1, 0.01) == speed && !burner.active);
+        CHECK(tv_afterburner_step(&burner, speed, 1, 0, 0.01) == speed && burner.fuel == 119);
+        burner.fuel = 1;
+        CHECK(tv_afterburner_step(&burner, speed, 1, 1, 0.01) > 3 && burner.active && !burner.fuel);
+        CHECK(tv_afterburner_step(&burner, speed, 1, 1, 0.01) == speed && !burner.active);
         {
             TvFlightCamera start = {0, 10, 0, 0, 0, 0};
             tv_flight_advance(&start, terrain, 10, 0, 0, speed);

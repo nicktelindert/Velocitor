@@ -199,7 +199,7 @@ double tv_tunnel_surface_clearance(const TvTunnelFlight *flight, const TvTerrain
     if (fabs(dot(p, right)) <= s->start_rx / 4096.0
         && fabs(dot(p, up)) <= s->start_ry / 4096.0 && dot(direction, forward) > 0)
         return -0.1;
-    return 0.4;
+    return TV_FLIGHT_SURFACE_CLEARANCE;
 }
 
 int tv_tunnel_try_enter(TvTunnelFlight *flight, const TvTerrain *terrain,
@@ -351,7 +351,7 @@ int tv_tunnel_advance(TvTunnelFlight *flight, const TvTerrain *terrain, TvFlight
     camera->z = origin.z + right.z * lx + up.z * ly + forward.z * 0.45;
     camera->x -= floor(camera->x / 256.0) * 256.0;
     camera->z -= floor(camera->z / 256.0) * 256.0;
-    camera->y = fmax(camera->y, tv_terrain_height(terrain, camera->x, camera->z) + 0.4);
+    camera->y = fmax(camera->y, tv_terrain_height(terrain, camera->x, camera->z) + TV_FLIGHT_SURFACE_CLEARANCE);
     camera->yaw = atan2(dir.x, dir.z);
     camera->pitch = atan2(dir.y, hypot(dir.x, dir.z));
     flight->active = 0;

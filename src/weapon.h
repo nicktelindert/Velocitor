@@ -25,6 +25,8 @@ typedef struct {
     double x, y, z, size;
     int destroyed;
     TvImpactType type;
+    size_t object_index;
+    int destroyed_wreck;
 } TvWeaponImpact;
 
 typedef struct {

@@ -24,12 +24,37 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count)
     if (count > 1) qsort(items, count, sizeof(*items), compare_items);
 }
 
+int tv_flight_tile_in_window(const TvFlightCamera *camera, int x, int z)
+{
+    return abs(x - (int)floor(camera->x)) <= TV_FLIGHT_TERRAIN_RADIUS
+        && abs(z - (int)floor(camera->z)) <= TV_FLIGHT_TERRAIN_RADIUS;
+}
+
 double tv_flight_adjust_speed(double speed, double input, double dt)
 {
     speed += input * TV_FLIGHT_SPEED_CHANGE_RATE * dt;
     if (speed < TV_FLIGHT_MIN_SPEED) return TV_FLIGHT_MIN_SPEED;
     if (speed > TV_FLIGHT_MAX_SPEED) return TV_FLIGHT_MAX_SPEED;
     return speed;
+}
+
+double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int alive, double dt)
+{
+    if (!held || !alive || burner->fuel <= 0) {
+        burner->active = 0;
+        burner->burn_clock = 0;
+        return throttle;
+    }
+    if (!burner->active) {
+        burner->active = 1;
+        burner->burn_clock = 0;
+    }
+    burner->burn_clock -= fmax(0, dt);
+    while (burner->burn_clock <= 0 && burner->fuel > 0) {
+        --burner->fuel;
+        burner->burn_clock += 1.0 / 6.0;
+    }
+    return 3.0 * 1.0115;
 }
 
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain)
@@ -169,7 +194,7 @@ void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
     camera->x -= floor(camera->x / 256.0) * 256.0;
     camera->z -= floor(camera->z / 256.0) * 256.0;
     ground = tv_terrain_height(terrain, camera->x, camera->z);
-    if (camera->y < ground + 0.4) camera->y = ground + 0.4;
+    if (camera->y < ground + TV_FLIGHT_SURFACE_CLEARANCE) camera->y = ground + TV_FLIGHT_SURFACE_CLEARANCE;
 }
 
 void tv_flight_controlled_advance_tunnel(TvFlightCamera *camera, TvFlightControls *controls,
@@ -201,7 +226,7 @@ void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *cont
                                   const TvTerrain *terrain, double dt,
                                   double turn, double pitch, double speed)
 {
-    tv_flight_controlled_advance_surface(camera, controls, terrain, 0.4, dt, turn, pitch, speed);
+    tv_flight_controlled_advance_surface(camera, controls, terrain, TV_FLIGHT_SURFACE_CLEARANCE, dt, turn, pitch, speed);
 }
 
 void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightControls *controls,

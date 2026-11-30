@@ -142,7 +142,7 @@ static int pixel(SDL_Renderer *renderer, int width, int x, int y)
 
 static int text(SDL_Renderer *renderer, int width, int center, int y, const char *s)
 {
-    static const char *chars = "0123456789,-.TGCUNXIDOSHKB RPAF";
+    static const char *chars = "0123456789,-.TGCUNXIDOSHKB RPAFLY";
     static const unsigned char glyphs[][5] = {
         {31,17,17,17,31},{0,18,31,16,0},{29,21,21,21,23},{17,21,21,21,31},
         {7,4,4,4,31},{23,21,21,21,29},{31,21,21,21,29},{1,1,1,1,31},
@@ -151,7 +151,7 @@ static int text(SDL_Renderer *renderer, int width, int center, int y, const char
         {31,16,16,16,31},{31,2,4,8,31},{17,10,4,10,17},{0,17,31,17,0},
         {31,17,17,10,4},        {31,17,17,17,31},{23,21,21,21,29},{31,4,4,4,31},{31,4,10,17,0},
         {31,21,21,21,10},{0,0,0,0,0},{31,5,13,21,18},
-        {31,5,5,5,2},{30,5,5,5,30},{31,5,5,5,1}
+        {31,5,5,5,2},{30,5,5,5,30},{31,5,5,5,1},{31,16,16,16,16},{3,4,24,4,3}
     };
     int start = center - (int)strlen(s) * 6 / 2;
     size_t i;
@@ -301,7 +301,10 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         if (!text(renderer, width, 56, 17, "---") || !text(renderer, width, 52, 28, "---")) goto error;
     }
     if (!color(hud, renderer, 63)) goto error;
-    if (state->weapon && state->weapon->selected_ion) {
+    if (state->afterburner && state->afterburner->active) {
+        snprintf(buf, sizeof(buf), "%d", state->afterburner->fuel);
+        if (!text(renderer, width, 153, 6, "FLY") || !text(renderer, width, 131, 17, buf)) goto error;
+    } else if (state->weapon && state->weapon->selected_ion) {
         snprintf(buf, sizeof(buf), "%d", state->weapon->ion_ammo);
         if (!text(renderer, width, 153, 6, "ION") || !text(renderer, width, 131, 17, buf)) goto error;
     } else if (!text(renderer, width, 153, 6, "PAC") || !text(renderer, width, 131, 17, "INF"))

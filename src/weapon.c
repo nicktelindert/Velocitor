@@ -180,7 +180,9 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
             }
             impact = (TvWeaponImpact){.x = shot->x + dx * closest,
                 .y = shot->y + dy * closest, .z = shot->z + dz * closest,
-                .size = 60000.0 / 1048576.0, .destroyed = destroyed, .type = TV_IMPACT_HIT};
+                .size = 60000.0 / 1048576.0, .destroyed = destroyed, .type = TV_IMPACT_HIT,
+                .object_index = closest_index,
+                .destroyed_wreck = destroyed && def->logic == 9 && obj->strength == 0};
             if (destroyed) {
                 double cy = cos(target->yaw), sy = sin(target->yaw);
                 double cp = cos(target->pitch), sp = sin(target->pitch);
