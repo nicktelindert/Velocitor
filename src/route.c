@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 
 static double delta(double x)
 {
@@ -96,4 +97,24 @@ void tv_route_next(TvRoute *route, const TvMission *mission)
         route->waypoint = (route->waypoint + 1) % mission->waypoint_count;
         if (mission->waypoints[route->waypoint].type != 6) break;
     }
+}
+
+int tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char *level)
+{
+    size_t i;
+    for (i = 0; i < mission->waypoint_count; ++i) {
+        if (mission->waypoints[i].type == 1
+            && strcasecmp(mission->waypoints[i].destination, level) == 0) {
+            route->waypoint = i + 1;
+            return 1;
+        }
+    }
+    fprintf(stderr, "No navigation entrance for tunnel %s\n", level);
+    return 0;
+}
+
+void tv_route_exit_tunnel(TvRoute *route, const TvMission *mission)
+{
+    if (route->waypoint < mission->waypoint_count && mission->waypoints[route->waypoint].type == 4)
+        ++route->waypoint;
 }

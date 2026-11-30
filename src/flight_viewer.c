@@ -10,6 +10,7 @@
 #include "text_resource.h"
 #include "weapon.h"
 #include "effects.h"
+#include "tunnel_flight.h"
 
 #include <SDL.h>
 #include <math.h>
@@ -377,8 +378,9 @@ int main(int argc, char **argv)
 {
     const char *path = "TV/CDROM.POD", *output = NULL;
     char *startup_path = NULL;
-    int check = 0, check_audio = 0, fighter_ai = 0, tank_ai = 0;
-    int third_person = 0, original_hud = 0, no_sound = 0, no_music = 0;
+    int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
+    int fighter_ai = 1, tank_ai = 1, original_hud = 1;
+    int third_person = 0, no_sound = 0, no_music = 0;
     int fog_enabled = 1, i, j, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
@@ -389,6 +391,10 @@ int main(int argc, char **argv)
     SDL_Renderer *renderer = NULL;
     SDL_Texture *textures[TV_MAX_TEXTURES][TV_FOG_LEVELS] = {{0}}, *sky = NULL;
     TvModelScene *models = NULL;
+    TvModelScene *tunnel_models = NULL;
+    TvObjects tunnel_objects = {0};
+    TvFighter *tunnel_fighters = NULL;
+    TvWeaponTarget *tunnel_targets = NULL;
     TvHud *hud = NULL;
     TvNotice *notice = NULL;
     TvAudio *audio = NULL;
@@ -396,15 +402,17 @@ int main(int argc, char **argv)
     TvFighter *fighters = NULL;
     TvTank *tanks = NULL;
     ShotList shots = {0};
-    TvPlayerHealth health = {65535, 0};
+    TvPlayerHealth health = {.shields = 65535};
     TvRoute route = {0};
+    TvTunnelFlight tunnel = {0};
     TvPlayerWeapon weapon = {0};
     TvWeaponTarget *weapon_targets = NULL;
     TvModel sight = {0};
     unsigned char sight_palette[768];
     int sight_enabled = 1;
     double sight_time = 0;
-    TvHudState hud_state = {&health, &camera, &mission, &objects, NULL, NULL, 0, TV_FLIGHT_START_SPEED};
+    TvHudState hud_state = {.health = &health, .player = &camera, .mission = &mission,
+                            .objects = &objects, .speed = TV_FLIGHT_START_SPEED};
     size_t check_fighter = SIZE_MAX;
     size_t check_tank = SIZE_MAX;
     unsigned char *before = NULL, *after = NULL;
@@ -412,8 +420,17 @@ int main(int argc, char **argv)
     Uint64 last;
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "--check")) check = 1;
+        if (!strcmp(argv[i], "--test-mode")) health.invulnerable = 1;
+#ifdef TV_FLIGHT_CHECK
+        else if (!strcmp(argv[i], "--check")) {
+            check = 1;
+            fighter_ai = tank_ai = original_hud = 0;
+        }
+        else if (!strcmp(argv[i], "--check-defaults")) {
+            check = check_audio = 1;
+        }
         else if (!strcmp(argv[i], "--check-audio")) check_audio = 1;
+        else if (!strcmp(argv[i], "--check-tunnel")) check_tunnel = 1;
         else if (!strcmp(argv[i], "--fighter-ai")) fighter_ai = 1;
         else if (!strcmp(argv[i], "--tank-ai")) tank_ai = 1;
         else if (!strcmp(argv[i], "--third-person")) third_person = 1;
@@ -423,12 +440,14 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-music")) no_music = 1;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
-        else { fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--check-audio] [--output FILE.bmp] [--fighter-ai] [--tank-ai] [--third-person] [--original-hud] [--no-fog] [--no-sound] [--no-music]\n", argv[0]); goto done; }
+#endif
+        else { fprintf(stderr, "Usage: %s [--test-mode]\n", argv[0]); goto done; }
     }
     if (check_audio && (!check || no_sound || (!fighter_ai && !tank_ai))) {
         fprintf(stderr, "--check-audio requires --check, an AI option and sound enabled\n");
         goto done;
     }
+    if (health.invulnerable) puts("Test mode enabled: player damage disabled.");
     {
         const char *slash = strrchr(path, '/');
         size_t directory = slash ? (size_t)(slash - path + 1) : 0;
@@ -482,11 +501,35 @@ int main(int argc, char **argv)
     }
     window = SDL_CreateWindow("Velocitor - Arctic flight experiment", SDL_WINDOWPOS_CENTERED,
                               SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT,
-                              (check || output) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
+                              (check || check_tunnel || output) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
     if (!window) { fprintf(stderr, "Cannot create window: %s\n", SDL_GetError()); goto done; }
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     if (!renderer) { fprintf(stderr, "Cannot create renderer: %s\n", SDL_GetError()); goto done; }
     if (!sky_load(path, renderer, terrain, &sky)) goto done;
+    if (!tv_tunnel_flight_load(&tunnel, path, renderer, terrain)) goto done;
+    if (!tv_objects_load(path, tunnel.portals.portals[0].level, &tunnel_objects)) goto done;
+    tunnel_models = tv_model_scene_create(path, renderer, terrain, &tunnel_objects);
+    if (!tunnel_models) goto done;
+    if (tunnel_objects.object_count) {
+        size_t n;
+        tunnel_fighters = calloc(tunnel_objects.object_count, sizeof(*tunnel_fighters));
+        tunnel_targets = calloc(tunnel_objects.object_count, sizeof(*tunnel_targets));
+        if (!tunnel_fighters || !tunnel_targets) {
+            fprintf(stderr, "Cannot allocate tunnel enemy state\n");
+            goto done;
+        }
+        for (n = 0; n < tunnel_objects.object_count; ++n) {
+            const TvObject *obj = &tunnel_objects.objects[n];
+            const TvObjectDefinition *def = &tunnel_objects.definitions[obj->definition];
+            const TvModel *model = tv_model_scene_model(tunnel_models, obj->definition);
+            if (!model || model->scale <= 0) {
+                fprintf(stderr, "Missing tunnel object model %zu\n", n);
+                goto done;
+            }
+            tv_fighter_init_tunnel(&tunnel_fighters[n], obj, def);
+            tv_weapon_target_bounds(&tunnel_targets[n], model, def->logic);
+        }
+    }
     effects = tv_effects_load(startup_path, renderer, terrain);
     if (!effects) goto done;
     for (i = 0; (size_t)i < terrain->texture_count; ++i) {
@@ -775,7 +818,7 @@ int main(int argc, char **argv)
         }
         if (hud) {
             size_t hud_pixels = 0, shield_pixels = 0;
-            TvPlayerHealth empty = {0, 0};
+            TvPlayerHealth empty = {0};
             TvHudState empty_state = hud_state;
             empty_state.health = &empty;
             if (!tv_hud_draw(hud, renderer, &hud_state)
@@ -865,6 +908,14 @@ int main(int argc, char **argv)
         ok = 1; goto done;
     }
     if (output) { ok = 1; goto done; }
+    if (check_tunnel) {
+        camera.x = tv_world_to_map(tunnel.portals.portals[0].entrance[0]);
+        camera.z = tv_world_to_map(tunnel.portals.portals[0].entrance[2]);
+        camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 0.6;
+        camera.yaw = camera.roll = 0;
+        camera.pitch = -1.5707963267948966;
+        speed = 0.5;
+    }
     last = SDL_GetPerformanceCounter();
     while (running) {
         SDL_Event event;
@@ -872,6 +923,7 @@ int main(int argc, char **argv)
         Uint64 now = SDL_GetPerformanceCounter();
         double dt = (double)(now - last) / SDL_GetPerformanceFrequency();
         last = now;
+        if (check_tunnel) dt = 1.0 / 60.0;
         if (dt > 0.1) dt = 0.1;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN
@@ -882,7 +934,7 @@ int main(int argc, char **argv)
             }
             if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_x)
                 sight_enabled = !sight_enabled;
-            if (hud && event.type == SDL_KEYDOWN && !event.key.repeat
+            if (hud && !tunnel.active && event.type == SDL_KEYDOWN && !event.key.repeat
                 && event.key.keysym.sym == SDLK_n && mission.waypoint_count > 1) {
                 tv_route_next(&route, &mission);
             }
@@ -892,13 +944,81 @@ int main(int argc, char **argv)
         speed = tv_flight_adjust_speed(speed,
                 (int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S], dt);
         hud_state.speed = speed;
-        tv_flight_controlled_advance(&camera, &flight_controls, terrain, dt,
-                (int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT],
-                (int)keys[SDL_SCANCODE_DOWN] - (int)keys[SDL_SCANCODE_UP], speed);
+        {
+            double turn = (int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT];
+            double pitch = (int)keys[SDL_SCANCODE_DOWN] - (int)keys[SDL_SCANCODE_UP];
+            if (tunnel.active) {
+                if (tv_tunnel_advance(&tunnel, terrain, &camera, &flight_controls, dt, turn, pitch, speed)) {
+                    tv_route_exit_tunnel(&route, &mission);
+                    memset(&weapon, 0, sizeof(weapon));
+                    shots.count = 0;
+                    tv_effects_clear(effects);
+                }
+            } else {
+                TvFlightCamera previous = camera;
+                double clearance = tv_tunnel_surface_clearance(&tunnel, terrain, &camera);
+                tv_flight_controlled_advance_surface(&camera, &flight_controls, terrain, clearance,
+                                                     dt, turn, pitch, speed);
+                if (tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera)) {
+                    if (!tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[0].level)) goto done;
+                    memset(&weapon, 0, sizeof(weapon));
+                    shots.count = 0;
+                    tv_effects_clear(effects);
+                    flight_controls = (TvFlightControls){0};
+                }
+            }
+        }
         sight_time += dt;
         accumulator += dt;
         while (accumulator >= 1.0 / 60.0) {
             size_t impact;
+            if (tunnel.active) {
+                size_t n;
+                tv_player_health_step(&health, 1.0 / 60.0);
+                if (tv_weapon_fire(&weapon, &camera, speed, check_tunnel || keys[SDL_SCANCODE_SPACE],
+                                   health.shields > 0, 1.0 / 60.0) && audio)
+                    tv_audio_play_player_shot(audio);
+                for (n = 0; n < tunnel_objects.object_count; ++n) {
+                    TvFighter *fighter = &tunnel_fighters[n];
+                    const TvObject *obj = &tunnel_objects.objects[n];
+                    const TvObjectDefinition *def = &tunnel_objects.definitions[obj->definition];
+                    if (fighter->enabled && tv_fighter_step_tunnel(fighter, def, &camera, 1.0 / 60.0)
+                        && !add_shot(&shots, fighter, NULL, def)) goto done;
+                    if (fighter->enabled) {
+                        TvFlightCamera pose = {.x = fighter->x, .y = fighter->y, .z = fighter->z};
+                        tv_tunnel_constrain_position(&tunnel, &pose);
+                        fighter->x = pose.x; fighter->y = pose.y; fighter->z = pose.z;
+                    }
+                    tunnel_targets[n].x = fighter->x;
+                    tunnel_targets[n].y = fighter->y;
+                    tunnel_targets[n].z = fighter->z;
+                    tunnel_targets[n].yaw = fighter->yaw;
+                    tunnel_targets[n].pitch = fighter->pitch;
+                }
+                for (n = 0; n < shots.count; ++n) {
+                    TvFighterShot *shot = &shots.shots[n];
+                    if (tv_fighter_shot_step_player(shot, NULL, &camera, &health, 1.0 / 60.0) && audio)
+                        tv_audio_play_hit(audio);
+                    if (shot->active && !tv_tunnel_contains(&tunnel, shot->x, shot->y, shot->z))
+                        shot->active = 0;
+                    if (shot->proximity_pending) {
+                        if (audio) tv_audio_play_projectile(audio, shot->type, shot->x, shot->z, &camera);
+                        shot->proximity_pending = 0;
+                    }
+                }
+                if (tv_weapon_step(&weapon, &tunnel_objects, tunnel_fighters, NULL, tunnel_targets,
+                                   NULL, 1.0 / 60.0) && audio) tv_audio_play_hit(audio);
+                for (n = 0; n < TV_PLAYER_SHOT_LIMIT; ++n)
+                    if (weapon.shots[n].active
+                        && !tv_tunnel_contains(&tunnel, weapon.shots[n].x, weapon.shots[n].y, weapon.shots[n].z))
+                        weapon.shots[n].active = 0;
+                tv_effects_step(effects, 1.0 / 60.0);
+                for (n = 0; n < weapon.impact_count; ++n)
+                    tv_effects_add(effects, &weapon.impacts[n]);
+                tv_route_step(&route, &mission, &objects, &camera, 1.0 / 60.0);
+                accumulator -= 1.0 / 60.0;
+                continue;
+            }
             if (tv_weapon_fire(&weapon, &camera, speed, keys[SDL_SCANCODE_SPACE],
                                health.shields > 0, 1.0 / 60.0) && audio)
                 tv_audio_play_player_shot(audio);
@@ -915,10 +1035,32 @@ int main(int argc, char **argv)
             accumulator -= 1.0 / 60.0;
         }
         hud_state.waypoint = route.waypoint;
+        hud_state.tunnel_active = tunnel.active;
+        if (tunnel.active) {
+            const TvTunnelSegment *last_segment = &tunnel.tunnel.segments[tunnel.tunnel.count - 1];
+            hud_state.tunnel_exit_x = last_segment->x1 / 4096.0;
+            hud_state.tunnel_exit_y = last_segment->y1 / 4096.0;
+            hud_state.tunnel_exit_z = (double)tunnel.tunnel.count;
+        }
         {
         TvFlightCamera effect_camera = third_person ? tv_flight_chase_camera(&camera) : camera;
-        if (!draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person)
-            || !tv_effects_draw(effects, renderer, &effect_camera)
+        size_t n;
+        if (tunnel.active && third_person) tv_tunnel_constrain_position(&tunnel, &effect_camera);
+        if ((tunnel.active ? !tv_tunnel_draw(&tunnel, renderer, &effect_camera)
+                           : !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person))
+            || (!tunnel.active && !tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &effect_camera))
+            ) goto done;
+        if (tunnel.active) {
+            for (n = 0; n < tunnel_objects.object_count; ++n)
+                if (tunnel_fighters[n].enabled && fabs(tunnel_fighters[n].z - camera.z) < 5
+                    && !tv_model_scene_draw_flight_object(tunnel_models, renderer, terrain, &tunnel_objects,
+                                                          n, &effect_camera, &tunnel_fighters[n])) goto done;
+            for (n = 0; n < shots.count; ++n)
+                if (shots.shots[n].active && !draw_shot(renderer, terrain, &effect_camera, &shots.shots[n])) goto done;
+        }
+        if (!tv_effects_draw(effects, renderer, &effect_camera)
+            || (tunnel.active && third_person
+                && !tv_model_scene_draw_player(models, renderer, terrain, &camera, &effect_camera))
             || !draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                    &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time)
             || (hud ? !tv_hud_draw(hud, renderer, &hud_state)
@@ -926,12 +1068,22 @@ int main(int argc, char **argv)
             || !tv_notice_draw(notice, renderer, route.notice)) goto done;
         }
         SDL_RenderPresent(renderer);
+        if (check_tunnel && tunnel.active && ++tunnel_frames == 120) {
+            puts("Tunnel entry and firing completed.");
+            running = 0;
+        }
+        if (check_tunnel && !tunnel.active && ++entry_frames > 300) {
+            fprintf(stderr, "Tunnel entry check timed out\n");
+            goto done;
+        }
         SDL_Delay(1);
     }
     ok = 1;
 done:
     free(before); free(after); free(fighters); free(tanks); free(shots.shots); free(startup_path);
     free(weapon_targets);
+    free(tunnel_targets);
+    free(tunnel_fighters);
     tv_route_free(&route);
     tv_model_free(&sight);
     tv_hud_free(hud);
@@ -939,6 +1091,8 @@ done:
     tv_effects_free(effects);
     tv_audio_free(audio);
     tv_model_scene_free(models);
+    tv_model_scene_free(tunnel_models);
+    tv_tunnel_flight_free(&tunnel);
     if (sky) SDL_DestroyTexture(sky);
     for (i = 0; i < TV_MAX_TEXTURES; ++i)
         for (j = 0; j < TV_FOG_LEVELS; ++j)
@@ -947,6 +1101,7 @@ done:
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();
     tv_objects_free(&objects);
+    tv_objects_free(&tunnel_objects);
     tv_mission_free(&mission);
     tv_terrain_free(terrain);
     free(terrain);

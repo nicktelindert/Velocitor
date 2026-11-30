@@ -26,6 +26,7 @@ typedef struct {
 typedef struct {
     int32_t shields;
     double grace;
+    int invulnerable;
 } TvPlayerHealth;
 
 void tv_fighter_init(TvFighter *fighter, const TvObject *object,
@@ -33,6 +34,10 @@ void tv_fighter_init(TvFighter *fighter, const TvObject *object,
 int tv_fighter_step(TvFighter *fighter, const TvObjectDefinition *definition,
                     size_t object_index, const TvTerrain *terrain,
                     const TvFlightCamera *player, double dt);
+void tv_fighter_init_tunnel(TvFighter *fighter, const TvObject *object,
+                            const TvObjectDefinition *definition);
+int tv_fighter_step_tunnel(TvFighter *fighter, const TvObjectDefinition *definition,
+                           const TvFlightCamera *player, double dt);
 void tv_fighter_shot_init(TvFighterShot *shot, const TvFighter *fighter,
                           const TvObjectDefinition *definition);
 void tv_fighter_shot_step(TvFighterShot *shot, const TvTerrain *terrain, double dt);

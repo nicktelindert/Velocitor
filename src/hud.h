@@ -17,6 +17,8 @@ typedef struct {
     const TvTank *tanks;
     size_t waypoint;
     double speed;
+    int tunnel_active;
+    double tunnel_exit_x, tunnel_exit_y, tunnel_exit_z;
 } TvHudState;
 
 TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer);

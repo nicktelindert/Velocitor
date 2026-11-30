@@ -18,6 +18,11 @@ struct TvEffects {
     Explosion explosions[EFFECT_LIMIT];
 };
 
+void tv_effects_clear(TvEffects *effects)
+{
+    memset(effects->explosions, 0, sizeof(effects->explosions));
+}
+
 TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTerrain *terrain)
 {
     TvEffects *effects = calloc(1, sizeof(*effects));

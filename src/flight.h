@@ -41,11 +41,22 @@ int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color);
+int tv_flight_perspective_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
+                                  const TvFlightCamera *camera, const TvFlightVertex *points,
+                                  size_t count, SDL_Color color);
+int tv_flight_tunnel_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
+                             const TvFlightCamera *camera, const TvFlightVertex *points,
+                             size_t count, SDL_Color color);
 void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
                        double dt, double turn, double pitch, double speed);
 void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *controls,
                                   const TvTerrain *terrain, double dt,
                                   double turn, double pitch, double speed);
+void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightControls *controls,
+                                          const TvTerrain *terrain, double clearance, double dt,
+                                          double turn, double pitch, double speed);
+void tv_flight_controlled_advance_tunnel(TvFlightCamera *camera, TvFlightControls *controls,
+                                         double dt, double turn, double pitch, double speed);
 TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player);
 
 #endif

@@ -8,7 +8,7 @@ typedef struct { double x, y, z, u, v; } CameraVertex;
 
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
-                          size_t count, SDL_Color color, int perspective);
+                          size_t count, SDL_Color color, int perspective, double near_plane);
 
 static int compare_items(const void *a, const void *b)
 {
@@ -108,7 +108,7 @@ int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV
         else
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
         if (n >= 3 && !flight_polygon(renderer, textures[level], camera, b, n,
-                                       (SDL_Color){255, 255, 255, 255}, 1)) return 0;
+                                       (SDL_Color){255, 255, 255, 255}, 1, 0.15)) return 0;
     }
     return 1;
 }
@@ -127,19 +127,43 @@ TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player)
     return camera;
 }
 
-void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
-                       double dt, double turn, double pitch, double speed)
+static void advance_unbounded(TvFlightCamera *camera, double dt, double turn, double pitch, double speed)
 {
-    double ground;
     camera->yaw += turn * dt;
     camera->pitch = remainder(camera->pitch + pitch * dt, 6.283185307179586);
     camera->x += sin(camera->yaw) * cos(camera->pitch) * speed * dt;
     camera->z += cos(camera->yaw) * cos(camera->pitch) * speed * dt;
     camera->y += sin(camera->pitch) * speed * dt;
+}
+
+static double approach_input(double value, double input, double dt);
+
+void tv_flight_advance(TvFlightCamera *camera, const TvTerrain *terrain,
+                       double dt, double turn, double pitch, double speed)
+{
+    double ground;
+    advance_unbounded(camera, dt, turn, pitch, speed);
     camera->x -= floor(camera->x / 256.0) * 256.0;
     camera->z -= floor(camera->z / 256.0) * 256.0;
     ground = tv_terrain_height(terrain, camera->x, camera->z);
     if (camera->y < ground + 0.4) camera->y = ground + 0.4;
+}
+
+void tv_flight_controlled_advance_tunnel(TvFlightCamera *camera, TvFlightControls *controls,
+                                         double dt, double turn, double pitch, double speed)
+{
+    double target_roll, blend;
+    if (dt <= 0) return;
+    turn = fmax(-1.0, fmin(1.0, turn));
+    pitch = fmax(-1.0, fmin(1.0, pitch));
+    controls->turn_input = approach_input(controls->turn_input, turn, dt);
+    controls->pitch_input = approach_input(controls->pitch_input, pitch, dt);
+    target_roll = -controls->turn_input * 0.75;
+    blend = 1.0 - exp(-2.0 * dt);
+    camera->roll += remainder(target_roll - camera->roll, 6.283185307179586) * blend;
+    camera->yaw = fmax(-0.96, fmin(0.96, camera->yaw + controls->turn_input * 1.8 * dt));
+    camera->pitch = fmax(-0.96, fmin(0.96, camera->pitch + controls->pitch_input * 1.8 * dt));
+    advance_unbounded(camera, dt, 0, 0, speed);
 }
 
 static double approach_input(double value, double input, double dt)
@@ -154,7 +178,14 @@ void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *cont
                                   const TvTerrain *terrain, double dt,
                                   double turn, double pitch, double speed)
 {
-    double target_roll, blend;
+    tv_flight_controlled_advance_surface(camera, controls, terrain, 0.4, dt, turn, pitch, speed);
+}
+
+void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightControls *controls,
+                                          const TvTerrain *terrain, double clearance, double dt,
+                                          double turn, double pitch, double speed)
+{
+    double target_roll, blend, ground;
     if (dt <= 0) return;
     turn = fmax(-1.0, fmin(1.0, turn));
     pitch = fmax(-1.0, fmin(1.0, pitch));
@@ -163,8 +194,12 @@ void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *cont
     target_roll = -controls->turn_input * 0.75;
     blend = 1.0 - exp(-2.0 * dt);
     camera->roll += remainder(target_roll - camera->roll, 6.283185307179586) * blend;
-    tv_flight_advance(camera, terrain, dt, controls->turn_input * 1.8,
+    advance_unbounded(camera, dt, controls->turn_input * 1.8,
                       controls->pitch_input * 1.8, speed);
+    camera->x -= floor(camera->x / 256.0) * 256.0;
+    camera->z -= floor(camera->z / 256.0) * 256.0;
+    ground = tv_terrain_height(terrain, camera->x, camera->z);
+    if (camera->y < ground + clearance) camera->y = ground + clearance;
 }
 
 enum { TERRAIN_BATCH_VERTICES = 3072 };
@@ -172,6 +207,7 @@ typedef struct {
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     SDL_Color color;
+    int texture_width, texture_height;
     SDL_Vertex vertices[TERRAIN_BATCH_VERTICES];
     int count;
 } TerrainBatch;
@@ -198,14 +234,15 @@ static int terrain_triangle(TerrainBatch *batch, CameraVertex a, CameraVertex b,
     for (i = 0; i < 3; ++i) {
         CameraVertex p = vertices[i], q = vertices[(i + 1) % 3];
         double sx = 512 + 330 * p.x / p.z, sy = 384 - 330 * p.y / p.z;
-        double error = 32.0 * fabs(p.z - q.z) / (p.z + q.z)
-                     * fmax(fabs(p.u - q.u), fabs(p.v - q.v));
+        double error = 0.5 * fabs(p.z - q.z) / (p.z + q.z)
+                     * fmax(batch->texture_width * fabs(p.u - q.u),
+                            batch->texture_height * fabs(p.v - q.v));
         left &= sx < 0; right &= sx >= 1024;
         top &= sy < 0; bottom &= sy >= 768;
         if (error > best) { best = error; edge = i; }
     }
     if (left || right || top || bottom) return 1;
-    if (best > 0.5 && depth < 10) {
+    if (best > 0.5 && depth < 14) {
         CameraVertex p = vertices[edge], q = vertices[(edge + 1) % 3];
         CameraVertex r = vertices[(edge + 2) % 3];
         CameraVertex m = {(p.x + q.x) * 0.5, (p.y + q.y) * 0.5,
@@ -224,14 +261,40 @@ static int terrain_triangle(TerrainBatch *batch, CameraVertex a, CameraVertex b,
     return 1;
 }
 
+static double viewport_distance(CameraVertex p, int side)
+{
+    switch (side) {
+    case 0: return p.x + p.z * (512.0 / 330.0);
+    case 1: return p.z * (512.0 / 330.0) - p.x;
+    case 2: return p.y + p.z * (384.0 / 330.0);
+    default: return p.z * (384.0 / 330.0) - p.y;
+    }
+}
+
+static size_t clip_viewport(const CameraVertex *in, size_t count, CameraVertex *out, int side)
+{
+    size_t i, n = 0;
+    for (i = 0; i < count; ++i) {
+        CameraVertex a = in[i], b = in[(i + 1) % count];
+        double da = viewport_distance(a, side), db = viewport_distance(b, side);
+        if (da >= 0) out[n++] = a;
+        if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+            double t = da / (da - db);
+            out[n++] = (CameraVertex){a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
+                a.z + t * (b.z - a.z), a.u + t * (b.u - a.u), a.v + t * (b.v - a.v)};
+        }
+    }
+    return n;
+}
+
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
-                          size_t count, SDL_Color color, int perspective)
+                          size_t count, SDL_Color color, int perspective, double near_plane)
 {
-    CameraVertex input[8], clipped[16];
-    SDL_Vertex triangles[42];
+    CameraVertex input[8], clipped[32], viewport[32];
+    SDL_Vertex triangles[90];
     size_t i, n = 0, t = 0;
-    const double near_plane = 0.15, focal = 330.0;
+    const double focal = 330.0;
     double sy = sin(camera->yaw), cy = cos(camera->yaw);
     double sp = sin(camera->pitch), cp = cos(camera->pitch);
     double sr = sin(camera->roll), cr = cos(camera->roll);
@@ -255,8 +318,20 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         }
     }
     if (n < 3) return 1;
+    if (near_plane < 0.15) {
+        int side;
+        for (side = 0; side < 4 && n >= 3; ++side) {
+            n = clip_viewport(clipped, n, viewport, side);
+            for (i = 0; i < n; ++i) clipped[i] = viewport[i];
+        }
+        if (n < 3) return 1;
+    }
     if (perspective && texture) {
         TerrainBatch batch = {.renderer = renderer, .texture = texture, .color = color};
+        if (SDL_QueryTexture(texture, NULL, NULL, &batch.texture_width, &batch.texture_height)) {
+            fprintf(stderr, "Cannot query perspective texture: %s\n", SDL_GetError());
+            return 0;
+        }
         for (i = 1; i + 1 < n; ++i)
             if (!terrain_triangle(&batch, clipped[0], clipped[i], clipped[i + 1], 0)) return 0;
         return terrain_flush(&batch);
@@ -281,5 +356,19 @@ int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color)
 {
-    return flight_polygon(renderer, texture, camera, points, count, color, 0);
+    return flight_polygon(renderer, texture, camera, points, count, color, 0, 0.15);
+}
+
+int tv_flight_perspective_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
+                                  const TvFlightCamera *camera, const TvFlightVertex *points,
+                                  size_t count, SDL_Color color)
+{
+    return flight_polygon(renderer, texture, camera, points, count, color, 1, 0.15);
+}
+
+int tv_flight_tunnel_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
+                             const TvFlightCamera *camera, const TvFlightVertex *points,
+                             size_t count, SDL_Color color)
+{
+    return flight_polygon(renderer, texture, camera, points, count, color, 1, 0.005);
 }

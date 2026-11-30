@@ -95,11 +95,16 @@ object parser supports the definition record layout observed in Arctic and
 rejects other layouts. The viewer currently loads Arctic only.
 
 Arctic's `.tdf` references the tunnel level `artic-t1.lvl`, with entrance and
-exit coordinates and textures. The referenced `.tnl` contains 32 segments.
-The experimental tunnel loader preserves portal and segment data for later use;
-the viewer cannot yet render or enter tunnels, and full mission progression is not
-implemented. Portal orientation, collision and transitions still need verification
-against the original game. See the [original-engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#6-tunnels)
+exit coordinates and textures. The referenced `.tnl` contains 32 segments,
+including individual wall-face texture indices, obstacle types and texture
+indices, and lighting parameters. Its `.tex` lists eight textures; five are
+256-by-256 pixels and three are 64-by-64. The viewer does not yet reproduce
+the original light-face texture regions or tunnel lighting.
+The flight viewer loads the portal and tunnel segments and supports entry,
+flight through the tunnel and exit back to the surface. Its portal rendering,
+wall collision and transitions are approximations that still need comparison
+against the original game. Full mission completion is not implemented.
+See the [original-engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#6-tunnels)
 for the independent analysis of tunnel geometry and entry/exit behavior.
 
 ## Experimental flight view
@@ -125,21 +130,25 @@ values and the throttle adjustment rate follow the independent
 the original's frame-dependent acceleration and afterburner are not simulated.
 There is no full stop or reverse in normal flight.
 
+For damage-free testing, run `./build/flight_viewer --test-mode`.
+Enemy shots still hit and disappear, but they do not reduce the player's shields;
+enemy damage and combat remain enabled. Omit the option for normal damage.
+
 - Left/right arrows: turn.
 - Up/down arrows: pitch down/up (pull back to climb).
 - W/S: increase/decrease speed within the normal flight range.
 - C: switch between cockpit and third-person view.
 - Space: fire the default Plasma weapon (unlimited ammunition).
 - X: toggle the original flight sight.
-- N: select the next navigation point when using `--original-hud` (experimental).
+- N: select the next navigation point (experimental).
 - Escape or Q: quit.
 
-Start directly in third-person with `--third-person`. This loads the original
+Press C to switch to third-person. This loads the original
 `MODELS\SHIP.BIN` from `STARTUP.POD` next to the selected `CDROM.POD`.
 The camera is an approximation positioned behind and above the ship; it is
 farther back than the original chase camera to avoid this viewer's near clip.
 
-Add `--original-hud` to load the original status-bar image and VGA palette
+The viewer loads the original status-bar image and VGA palette
 from `STARTUP.POD`. It shows shields, throttle, map coordinates, the current
 navigation point's type and distance, the original navigation marker model and texture,
 an on-target indicator, and nearby Arctic fighter
@@ -149,35 +158,44 @@ object. Target groups advance automatically once all their objects are destroyed
 checkpoints advance when approached. The distance and navigation marker track
 the current live target or waypoint, and a short notice reports completed target
 groups. N still cycles navigation points manually. Tunnel transitions and level
-completion remain unimplemented, so the route stops at a tunnel entrance unless
-manually advanced. Mission notices use the original large bitmap font from
+completion remain incomplete: the route switches to XIT on entering and to
+the next target on leaving, but the final mission completion is not implemented.
+Mission notices use the original large bitmap font from
 `STARTUP.POD`; the other HUD text, marker projection and radar contacts are approximate; other enemy types
 and weapon selection are not implemented. The HUD
 shows PAC and INF for the default Plasma weapon and unlimited ammunition.
-Without this option the existing simple shield bar is unchanged.
 
-For a headless snapshot, run
-`SDL_VIDEODRIVER=dummy ./build/flight_viewer --output flight.bmp`.
+The Arctic tunnel has its original segment geometry and wall textures. Fly down
+into the dark entrance and steer through it with the usual flight controls.
+Tunnel walls constrain the aircraft, and the exit returns it to the surface.
+The entrance uses the transparent center of its original mouth texture to show
+the first tunnel segments. Crossing the entrance texture while facing into the
+terrain enters the tunnel. This rectangular trigger is an approximation, as
+are the exterior exit view, lighting and wall collision.
+Tunnel fighters use their original placements, models and weapon parameters, with
+approximate movement. Several obstacles are animated using approximate geometry;
+their collisions affect the aircraft but not projectiles. Tunnel pickups remain
+unimplemented. Outside-world combat is paused inside the tunnel. Third-person view
+remains available, and N is disabled inside so navigation stays on the exit.
+
 The original level's sky texture and palette are used for an approximate
 rotating background, not the original sky-plane renderer. Terrain fog is enabled
 by default, using the level's original 16-by-256 `.FOG` palette-index table
 and sky palette band.
 The experimental depth thresholds follow the independent
 [engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#32-terrain-draw-view-distance-fog-o)
-and need DOSBox comparison; models and sky are not fogged. Use `--no-fog`
-to compare with the previous unfogged terrain. Flight controls,
+and need DOSBox comparison; models and sky are not fogged. Flight controls,
 terrain collision, object heights, rendering order, and the 36-tile view range
 are experimental. Terrain and objects are drawn approximately back-to-front;
 terrain triangles are subdivided to approximate perspective-correct texture
 mapping, reducing close-range warping without changing the model renderer.
-without a depth buffer some overlap artifacts remain. By default objects are static;
+without a depth buffer some overlap artifacts remain.
 full mission progression is not implemented. The raw `.DEF` logic value is stored with each loaded
 definition-specific model; it is not yet a verified enemy/friendly classification.
 
-To try the experimental Arctic fighter movement, run
-`./build/flight_viewer --fighter-ai`. Live `logic = 7` aircraft approach a
+Experimental Arctic fighter movement is enabled by default. Live `logic = 7` aircraft approach a
 point ahead of the camera and break off using the two `.DEF` distance values.
-This optional prototype uses a fixed 60 Hz simulation and the definition's
+This prototype uses a fixed 60 Hz simulation and the definition's
 speed, turn and radius. It approximates the break-off heading, terrain clearance
 and starting height; the original uses the loaded model radius and additional
 per-object variation. Fighters fire visual projectiles in attack mode using
@@ -191,12 +209,10 @@ Shots pass through during grace. This currently uses normal-difficulty damage,
 and zero shields does not yet trigger death or disable controls. Moving-player
 collision and timing are approximations, and there is no firing spread,
 secondary weapon, random manoeuvres, roll, spawning, or other object behavior.
-The normal viewer remains static.
 This is not yet a verified reproduction: compare it with observations from the
 original game, noting the difficulty and player movement.
 
-`--fighter-ai` also enables the experimental Arctic `logic = 10` tanks;
-`--tank-ai` enables tanks without aircraft. Tanks remain stationary, turn
+The experimental Arctic `logic = 10` tanks are also enabled. Tanks remain stationary, turn
 horizontally toward a predicted player position and fire along their body.
 They use the definition's turn rate, firing interval, projectile type, damage,
 speed and two model firing vertices. Their shots share the fighter collision
@@ -225,10 +241,8 @@ fighters specify no firing sound, so there is no separate sound at the muzzle.
 This follows the independent
 [sound analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9t-enemy-shots);
 the timing, hit-sound selection and stereo panning are approximations.
-Use `--no-sound` to disable audio or run without an audio device.
 The level's original tracker music is loaded from its `.LVL` descriptor and
-looped with libopenmpt. Use `--no-music` to keep sound effects without music;
-`--no-sound` disables both.
+looped with libopenmpt.
 
 The object loader also preserves the numeric definition records, including
 movement and weapon parameters, attack/retreat parameters, hit data, firing
@@ -236,7 +250,7 @@ vertices, and secondary-weapon parameters, as well as both sound names. The
 movement/weapon field names follow the independent
 [enemy AI analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9-enemy-ai-srcaijs);
 the other records retain their original integer values and ordering without
-assuming every field's meaning. Only the optional fighter prototype uses a
+assuming every field's meaning. The fighter prototype uses a
 subset of them.
 Tests check the SnowScout and IceRider definitions against the original Arctic
 data when available. The loader currently accepts the Arctic-style record

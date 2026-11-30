@@ -12,7 +12,7 @@ int main(int argc, char **argv)
     TvHud hud = {0};
     TvModelVertex vertices[] = {{-10, -10, 0}, {0, 10, 0}, {10, -10, 0}};
     TvModelFace face = {.corner_count = 3, .corners = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}, .textured = 1};
-    TvPlayerHealth health = {65535, 0};
+    TvPlayerHealth health = {.shields = 65535};
     TvFlightCamera player = {0, 1, 0, 0, 0, 0};
     TvObjectDefinition defs[] = {{.logic = 7}};
     TvObject objects[] = {{.definition = 0, .strength = 1, .x = 1048576}};
@@ -21,7 +21,8 @@ int main(int argc, char **argv)
     TvWaypoint waypoint = {.type = 0, .target_count = 1, .target_ids = ids};
     TvMission mission = {.waypoints = &waypoint, .waypoint_count = 1};
     TvFighter fighter = {.enabled = 1, .x = 1, .y = 2, .z = 0};
-    TvHudState state = {&health, &player, &mission, &object_list, &fighter, NULL, 0, TV_FLIGHT_MIN_SPEED};
+    TvHudState state = {.health = &health, .player = &player, .mission = &mission,
+                        .objects = &object_list, .fighters = &fighter, .speed = TV_FLIGHT_MIN_SPEED};
     unsigned char a[320 * 64 * 4], b[320 * 64 * 4];
     double x, y, z;
     size_t i, radar_changes = 0, throttle_changes = 0, distance_changes = 0;
@@ -68,6 +69,25 @@ int main(int argc, char **argv)
     ids[0] = -1;
     CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));
     CHECK(fabs(wrap_delta(255.9 - 0.1) + 0.2) < 1e-10);
+    {
+        size_t local_distance_changes = 0;
+        waypoint.type = 4;
+        state.tunnel_active = 1;
+        state.tunnel_exit_x = 1;
+        state.tunnel_exit_z = 20;
+        player.z = 0;
+        CHECK(tv_hud_draw(&hud, renderer, &state));
+        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, a, 320 * 4) == 0);
+        player.z = 8;
+        CHECK(tv_hud_draw(&hud, renderer, &state));
+        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, b, 320 * 4) == 0);
+        for (i = 0; i < 320 * 64; ++i)
+            if (i % 320 >= 40 && i % 320 < 72 && i / 320 >= 17 && i / 320 < 22
+                && memcmp(a + 4 * i, b + 4 * i, 4)) ++local_distance_changes;
+        CHECK(local_distance_changes > 0);
+        state.tunnel_active = 0;
+        waypoint.type = 0;
+    }
     {
         unsigned char pixel_data[4];
         CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0);

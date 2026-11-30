@@ -117,7 +117,7 @@ int main(void)
         tv_fighter_shot_step(&shot, terrain, 0.1);
         CHECK(!shot.active);
         {
-            TvPlayerHealth health = {65535, 0};
+            TvPlayerHealth health = {.shields = 65535};
             shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1, 0, 0};
             CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
             CHECK(!shot.active && health.shields == 57343 && health.grace == 1);
@@ -141,7 +141,23 @@ int main(void)
             CHECK(health.shields == 0 && shot.active);
         }
         {
-            TvPlayerHealth health = {65535, 0};
+            TvPlayerHealth health = {.shields = 65535};
+            int tunnel;
+            player = (TvFlightCamera){0, 4, 0, 0, 0, 0};
+            health.invulnerable = 1;
+            for (tunnel = 0; tunnel <= 1; ++tunnel) {
+                shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1, 0, 0};
+                CHECK(tv_fighter_shot_step_player(&shot, tunnel ? NULL : terrain, &player, &health, 0.1));
+                CHECK(!shot.active && health.shields == 65535 && health.grace == 1);
+                tv_player_health_step(&health, 1);
+            }
+            health.invulnerable = 0;
+            shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1, 0, 0};
+            CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
+            CHECK(!shot.active && health.shields == 57343);
+        }
+        {
+            TvPlayerHealth health = {.shields = 65535};
             player = (TvFlightCamera){255.9, 4, 0, 0, 0, 0};
             TvFighterShot shot = {1.1, 4, 0, -2, 0, 0, 0, 6, 8192, 1, 0, 0};
             CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.15));

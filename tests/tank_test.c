@@ -18,7 +18,7 @@ int main(void)
     TvTank tank;
     TvFighterShot shot;
     TvFlightCamera player = {0, 2, 2, 0, 0, 0};
-    TvPlayerHealth health = {65535, 0};
+    TvPlayerHealth health = {.shields = 65535};
     CHECK(terrain != NULL);
     def.logic = 10;
     def.motion_weapon.turn = 65536;

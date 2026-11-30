@@ -27,5 +27,6 @@ De volledige game staat in de TV folder van het project. De TVI bestanden staan 
 
 
 ### Optionele extra doelen
+- upscalen van huidige textures
 - Kunnen we textures vervangen voor high resolution packs?
 - Kunnen we raytracing implementeren?

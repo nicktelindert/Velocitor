@@ -131,7 +131,7 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
             for (sample = 0; sample <= samples; ++sample) {
                 double f = (double)sample / samples;
                 if (f >= closest) break;
-                if (shot->y + f * dy < tv_terrain_height(terrain, shot->x + f * dx, shot->z + f * dz)) {
+                if (terrain && shot->y + f * dy < tv_terrain_height(terrain, shot->x + f * dx, shot->z + f * dz)) {
                     closest_index = objects->object_count;
                     shot->active = 0;
                     break;
@@ -175,7 +175,7 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
                            || (def->logic >= 19 && def->logic <= 21)) {
                     impact.type = TV_IMPACT_GROUND;
                 } else impact.type = TV_IMPACT_AIR;
-                if (impact.type == TV_IMPACT_GROUND || impact.type == TV_IMPACT_BILLOW)
+                if (terrain && (impact.type == TV_IMPACT_GROUND || impact.type == TV_IMPACT_BILLOW))
                     impact.y = tv_terrain_height(terrain, impact.x, impact.z);
             }
             weapon->impacts[weapon->impact_count++] = impact;
@@ -184,10 +184,12 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
         }
         if (!shot->active) continue;
         shot->x += dx; shot->y += dy; shot->z += dz;
-        shot->x -= floor(shot->x / 256.0) * 256.0;
-        shot->z -= floor(shot->z / 256.0) * 256.0;
+        if (terrain) {
+            shot->x -= floor(shot->x / 256.0) * 256.0;
+            shot->z -= floor(shot->z / 256.0) * 256.0;
+        }
         shot->age += step;
-        if (shot->age >= 2.0 || shot->y < tv_terrain_height(terrain, shot->x, shot->z))
+        if (shot->age >= 2.0 || (terrain && shot->y < tv_terrain_height(terrain, shot->x, shot->z)))
             shot->active = 0;
     }
     return hits;

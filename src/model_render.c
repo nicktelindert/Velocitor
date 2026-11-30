@@ -132,6 +132,10 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     }
     for (i = 0; i < scene->model_count; ++i) {
         TvModel *model = &scene->models[i];
+        size_t used;
+        for (used = 0; used < objects->object_count; ++used)
+            if ((size_t)objects->objects[used].definition == i) break;
+        if (used == objects->object_count) continue;
         if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
         model->object_logic = objects->definitions[i].logic;
         for (j = 0; j < model->face_count; ++j) {

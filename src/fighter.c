@@ -32,6 +32,47 @@ void tv_fighter_init(TvFighter *fighter, const TvObject *object,
     fighter->state = TV_FIGHTER_ATTACK;
 }
 
+void tv_fighter_init_tunnel(TvFighter *fighter, const TvObject *object,
+                            const TvObjectDefinition *definition)
+{
+    *fighter = (TvFighter){0};
+    if (definition->logic != 16 || object->strength <= 0) return;
+    fighter->enabled = 1;
+    fighter->x = (object->x + (double)definition->offset_x) / tile;
+    fighter->y = (object->y + (double)definition->offset_y) / tile;
+    fighter->z = (object->z + (double)definition->offset_z) / tile;
+    fighter->yaw = object->yaw * (2 * pi / 65536.0);
+    fighter->pitch = -object->pitch * (2 * pi / 65536.0);
+}
+
+int tv_fighter_step_tunnel(TvFighter *fighter, const TvObjectDefinition *definition,
+                           const TvFlightCamera *player, double dt)
+{
+    double dx, dy, dz, horizontal, desired_yaw, desired_pitch, turn, speed;
+    if (!fighter->enabled || dt <= 0) return 0;
+    dx = player->x - fighter->x; dy = player->y - fighter->y; dz = player->z - fighter->z;
+    horizontal = hypot(dx, dz);
+    if (hypot(horizontal, dy) > 5) return 0;
+    desired_yaw = atan2(dx, dz);
+    desired_pitch = atan2(dy, horizontal);
+    turn = fmin(1.0, fmax(0.0, definition->motion_weapon.turn / 65536.0 * dt));
+    fighter->yaw += remainder(desired_yaw - fighter->yaw, 2 * pi) * turn;
+    fighter->pitch += (desired_pitch - fighter->pitch) * turn;
+    speed = definition->motion_weapon.speed / tile;
+    fighter->x += sin(fighter->yaw) * cos(fighter->pitch) * speed * dt;
+    fighter->y += sin(fighter->pitch) * speed * dt;
+    fighter->z += cos(fighter->yaw) * cos(fighter->pitch) * speed * dt;
+    if (definition->motion_weapon.fire_interval > 0) {
+        double interval = definition->motion_weapon.fire_interval / 65536.0;
+        fighter->fire_clock += dt;
+        if (fighter->fire_clock >= interval) {
+            fighter->fire_clock -= interval;
+            return horizontal < 2.5;
+        }
+    }
+    return 0;
+}
+
 int tv_fighter_step(TvFighter *fighter, const TvObjectDefinition *definition,
                     size_t object_index, const TvTerrain *terrain,
                     const TvFlightCamera *player, double dt)
@@ -118,10 +159,11 @@ int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
         if (player && !shot->proximity_played)
             before = hypot(hypot(delta(shot->x - player->x), delta(shot->z - player->z)),
                            shot->y - player->y);
-        shot->x = wrap(shot->x + shot->vx * step);
+        shot->x += shot->vx * step;
         shot->y += shot->vy * step;
-        shot->z = wrap(shot->z + shot->vz * step);
-        if (shot->y < tv_terrain_height(terrain, shot->x, shot->z)) {
+        shot->z += shot->vz * step;
+        if (terrain) { shot->x = wrap(shot->x); shot->z = wrap(shot->z); }
+        if (terrain && shot->y < tv_terrain_height(terrain, shot->x, shot->z)) {
             shot->active = 0;
             return 0;
         }
@@ -138,7 +180,8 @@ int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
             && fabs(shot->y - player->y) < 1.0 / 16.0
             && fabs(delta(shot->z - player->z)) < 1.0 / 16.0) {
             int32_t damage = shot->damage > 0 ? shot->damage : 0;
-            health->shields = damage >= health->shields ? 0 : health->shields - damage;
+            if (!health->invulnerable)
+                health->shields = damage >= health->shields ? 0 : health->shields - damage;
             health->grace = 1.0;
             shot->active = 0;
             return 1;

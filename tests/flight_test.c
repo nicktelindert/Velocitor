@@ -193,6 +193,40 @@ int main(void)
         CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){500, 300, 1, 1},
                                    SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
         CHECK(pixel[0] >= 44 && pixel[0] <= 60);
+        CHECK(tv_flight_perspective_polygon(renderer, texture, &camera, triangle, 3,
+                                             (SDL_Color){255,255,255,255}));
+        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){500, 300, 1, 1},
+                                   SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(pixel[0] >= 44 && pixel[0] <= 60);
+        SDL_DestroyTexture(texture);
+        SDL_FreeSurface(gradient);
+    }
+    {
+        SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 256, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Texture *texture;
+        TvFlightVertex triangle[] = {
+            {-312.0 / 330, 184.0 / 330, 1, 0, 0},
+            {288.0 * 4 / 330, 184.0 * 4 / 330, 4, 1, 0},
+            {-312.0 / 330, -316.0 / 330, 1, 0, 0}
+        };
+        int x;
+        CHECK(gradient != NULL);
+        for (i = 0; i < 256; ++i) {
+            SDL_Rect col = {(int)i, 0, 1, 1};
+            CHECK(SDL_FillRect(gradient, &col, SDL_MapRGBA(gradient->format, (Uint8)i, 0, 0, 255)) == 0);
+        }
+        texture = SDL_CreateTextureFromSurface(renderer, gradient);
+        CHECK(texture != NULL);
+        CHECK(tv_flight_perspective_polygon(renderer, texture, &camera, triangle, 3,
+                                             (SDL_Color){255,255,255,255}));
+        for (x = 220; x <= 720; x += 20) {
+            double b = (x + 0.5 - 200) / 600.0;
+            double c = 50.5 / 500.0;
+            double expected = 255 * (b / 4) / (1 - b - c + c + b / 4);
+            CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){x, 250, 1, 1},
+                                       SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+            CHECK(fabs(pixel[0] - expected) <= 4);
+        }
         SDL_DestroyTexture(texture);
         SDL_FreeSurface(gradient);
     }

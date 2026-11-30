@@ -218,6 +218,11 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
                                               &target_x, &target_y, &target_z);
     char buf[32];
     SDL_Rect dst;
+    if (state->tunnel_active) {
+        target_x = state->tunnel_exit_x;
+        target_y = state->tunnel_exit_y;
+        target_z = state->tunnel_exit_z;
+    }
     if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
     (void)height;
     dst = (SDL_Rect){0, 0, width, width * HUD_HEIGHT / HUD_WIDTH};
@@ -247,9 +252,10 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     if (!text(renderer, width, 66, 6, buf)) goto error;
     if (has_target) {
         const TvWaypoint *waypoint = &state->mission->waypoints[state->waypoint];
-        double dx = wrap_delta(target_x - state->player->x);
-        double dz = wrap_delta(target_z - state->player->z);
-        double dy = waypoint->type == 1 ? target_y - state->player->y : 0;
+        double dx = target_x - state->player->x;
+        double dz = target_z - state->player->z;
+        double dy = (waypoint->type == 1 || state->tunnel_active) ? target_y - state->player->y : 0;
+        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
         static const char *names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
         double bearing = atan2(dx, dz) - state->player->yaw;
         snprintf(buf, sizeof(buf), "%.0f", 16 * hypot(hypot(dx, dz), dy));
@@ -262,7 +268,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     }
     if (!color(hud, renderer, 63)
         || !text(renderer, width, 153, 6, "PAC") || !text(renderer, width, 131, 17, "INF")) goto error;
-    for (i = 0; i < state->objects->object_count; ++i) {
+    for (i = 0; !state->tunnel_active && i < state->objects->object_count; ++i) {
         const TvObject *obj = &state->objects->objects[i];
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
         double dx, dz, dy, right, forward;

@@ -66,6 +66,15 @@ int main(void)
               && weapon.shots[0].pitch == 0.3 && weapon.shots[0].roll == -0.5);
     }
     {
+        TvObjects empty = {0};
+        weapon = (TvPlayerWeapon){0};
+        weapon.shots[0] = (TvPlayerShot){.x = 1, .y = 0, .z = 2, .vz = 2, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &empty, NULL, NULL, NULL, NULL, 0.1) == 0);
+        CHECK(weapon.shots[0].active && fabs(weapon.shots[0].z - 2.2) < 1e-10);
+        CHECK(tv_weapon_step(&weapon, &empty, NULL, NULL, NULL, NULL, 2.0) == 0);
+        CHECK(!weapon.shots[0].active);
+    }
+    {
         TvObject pair[] = {{.strength = 8192}, {.strength = 8192}};
         TvWeaponTarget boxes[] = {
             {.y = 5, .z = 2, .half_x = 0.1, .half_y = 0.1, .half_z = 0.1},
