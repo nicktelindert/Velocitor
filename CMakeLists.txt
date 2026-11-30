@@ -6,7 +6,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
+pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2-compat>=2.32.0)
 pkg_check_modules(OPENMPT REQUIRED IMPORTED_TARGET libopenmpt)
 
 add_library(tvdata
@@ -24,6 +24,7 @@ target_include_directories(tvdata PUBLIC src)
 target_link_libraries(tvdata PUBLIC m)
 
 enable_testing()
+option(TV_ENABLE_VULKAN_TESTS "Run Vulkan rendering tests with SDL's offscreen driver" OFF)
 
 add_executable(tvformat_test tests/tvformat_test.c)
 target_link_libraries(tvformat_test PRIVATE tvdata)
@@ -130,10 +131,20 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_tunnel_entry COMMAND flight_viewer_check --check-tunnel)
         add_test(NAME flight_tunnel_entry_chase COMMAND flight_viewer_check --check-tunnel --third-person --test-mode)
         add_test(NAME flight_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
+        if(TV_ENABLE_VULKAN_TESTS)
+            add_test(NAME flight_vulkan_render COMMAND flight_viewer_check --check-defaults --test-mode)
+            add_test(NAME flight_vulkan_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
+            set_tests_properties(flight_vulkan_render flight_vulkan_tunnel_pickups PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy"
+                PASS_REGULAR_EXPRESSION "Renderer: gpu \\(Vulkan\\)")
+        endif()
         set_tests_properties(flight_tunnel_entry flight_tunnel_entry_chase flight_tunnel_pickups PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         set_tests_properties(flight_default_render flight_test_mode_default_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        set_tests_properties(flight_test_mode_default_render PROPERTIES
+            PASS_REGULAR_EXPRESSION "Renderer: software \\(software\\)")
         set_tests_properties(tank_audio_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         set_tests_properties(chase_render PROPERTIES

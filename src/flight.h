@@ -25,6 +25,16 @@ typedef struct {
     int is_object;
 } TvFlightDrawItem;
 
+enum { TV_FLIGHT_BATCH_VERTICES = 3072 };
+typedef struct {
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    SDL_Color color;
+    int texture_width, texture_height;
+    SDL_Vertex vertices[TV_FLIGHT_BATCH_VERTICES];
+    int count;
+} TvFlightBatch;
+
 /* Approximate steady-state speeds in terrain tiles per real second. */
 #define TV_FLIGHT_START_SPEED (0.5 * 1.0115)
 #define TV_FLIGHT_MIN_SPEED (0.25 * 1.0115)
@@ -35,12 +45,20 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
 double tv_flight_adjust_speed(double speed, double input, double dt);
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain);
 double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point);
+int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, double z, double radius);
 int tv_flight_fog_level(double depth);
 int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
                           const TvFlightCamera *camera, const TvFlightVertex points[3]);
+int tv_flight_batch_init(TvFlightBatch *batch, SDL_Renderer *renderer, SDL_Texture *texture);
+int tv_flight_batch_flush(TvFlightBatch *batch);
+int tv_flight_fog_atlas_polygon(TvFlightBatch *batch, unsigned texture_index,
+                                const TvFlightCamera *camera, const TvFlightVertex points[3]);
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color);
+int tv_flight_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
+                            const TvFlightCamera *camera, const TvFlightVertex *points,
+                            size_t count, SDL_Color color);
 int tv_flight_perspective_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                                   const TvFlightCamera *camera, const TvFlightVertex *points,
                                   size_t count, SDL_Color color);

@@ -130,6 +130,47 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
     return texture;
 }
 
+static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain, int fog_enabled)
+{
+    int width = 16 * TV_TILE_SIZE;
+    int height = (int)((terrain->texture_count + 15) / 16) * TV_FOG_LEVELS * TV_TILE_SIZE;
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Texture *texture;
+    size_t i;
+    int level, x, y;
+    if (!surface) {
+        fprintf(stderr, "Cannot create terrain atlas surface: %s\n", SDL_GetError());
+        return NULL;
+    }
+    for (i = 0; i < terrain->texture_count; ++i) {
+        for (level = 0; level < TV_FOG_LEVELS; ++level) {
+            for (y = 0; y < TV_TILE_SIZE; ++y) {
+                unsigned char *row = (unsigned char *)surface->pixels
+                    + ((i / 16 * TV_FOG_LEVELS + level) * TV_TILE_SIZE + y) * surface->pitch
+                    + (i % 16) * TV_TILE_SIZE * 4;
+                for (x = 0; x < TV_TILE_SIZE; ++x) {
+                    unsigned index = terrain->textures[i * TV_TILE_SIZE * TV_TILE_SIZE + y * TV_TILE_SIZE + x];
+                    if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
+                    memcpy(row + 4 * x, terrain->palette + index * 3, 3);
+                    row[4 * x + 3] = 255;
+                }
+            }
+        }
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+    if (!texture) {
+        fprintf(stderr, "Cannot create terrain atlas texture: %s\n", SDL_GetError());
+        return NULL;
+    }
+    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
+        fprintf(stderr, "Cannot configure terrain atlas: %s\n", SDL_GetError());
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    return texture;
+}
+
 static int sky_load(const char *path, SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture **sky)
 {
     TvPod pod = {0};
@@ -170,7 +211,7 @@ done:
 }
 
 static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
-                       SDL_Texture *textures[TV_MAX_TEXTURES][TV_FOG_LEVELS], SDL_Texture *sky,
+                       SDL_Texture *textures, SDL_Texture *sky,
                        TvModelScene *models, const TvObjects *objects, const TvFlightCamera *player,
                        const TvFighter *fighters, const TvTank *tanks,
                        const ShotList *shots, int third_person)
@@ -179,6 +220,7 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
     TvFlightCamera view = third_person ? tv_flight_chase_camera(player) : *player;
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items;
+    TvFlightBatch batch;
     size_t count = 0, i;
     int x, z, ok = 0;
     double sky_yaw = camera->yaw / 6.283185307179586;
@@ -186,6 +228,7 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
     int sky_offset = (int)floor((sky_yaw - floor(sky_yaw)) * WIDTH);
     int sky_vertical_offset = (int)floor((sky_pitch - floor(sky_pitch)) * HEIGHT);
     int sx, sy;
+    if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
     for (sy = camera->roll == 0 && sky_vertical_offset == 0 ? 0 : -2;
          sy <= (camera->roll == 0 && sky_vertical_offset == 0 ? 0 : 1); ++sy) {
         for (sx = camera->roll == 0 ? 0 : -1; sx <= (camera->roll == 0 ? 1 : 2); ++sx) {
@@ -259,6 +302,14 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
     tv_flight_sort_items(items, count);
     for (i = 0; i < count; ++i) {
         int x0 = items[i].x, z0 = items[i].z;
+        if (items[i].is_object == 1) {
+            const TvFighter *pose = fighters && fighters[items[i].object_index].enabled
+                                  ? &fighters[items[i].object_index]
+                                  : tanks ? &tanks[items[i].object_index].pose : NULL;
+            if (!tv_model_scene_flight_object_visible(models, terrain, objects,
+                                                       items[i].object_index, camera, pose)) continue;
+        }
+        if (items[i].is_object && !tv_flight_batch_flush(&batch)) goto done;
         if (items[i].is_object == 3) {
             if (!tv_model_scene_draw_player(models, renderer, terrain, player, camera)) goto done;
             continue;
@@ -284,10 +335,11 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex a = {x0,h00,z0,0,0}, b = {x0+1,h10,z0,0,1};
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
-        SDL_Texture **tex = textures[terrain->tiles[tz * 256 + tx]];
-        if (!tv_flight_fog_polygon(renderer, tex, camera, t1)
-            || !tv_flight_fog_polygon(renderer, tex, camera, t2)) goto done;
+        unsigned tex = terrain->tiles[tz * 256 + tx];
+        if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, t1)
+            || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
     }
+    if (!tv_flight_batch_flush(&batch)) goto done;
     ok = 1;
 done:
     free(items);
@@ -384,11 +436,13 @@ int main(int argc, char **argv)
     const char *path = "TV/CDROM.POD", *output = NULL;
     char *startup_path = NULL;
     int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
-    int test_mode = 0, check_pickups = 0;
+    int test_mode = 0, check_pickups = 0, check_performance = 0, performance_frames = 0;
+    Uint64 performance_start = 0;
+    Uint64 performance_scene = 0, performance_mouth = 0, performance_overlay = 0, performance_present = 0;
     unsigned fps = 0, fps_frames = 0;
     int fighter_ai = 1, tank_ai = 1, original_hud = 1;
     int third_person = 0, no_sound = 0, no_music = 0;
-    int fog_enabled = 1, i, j, running = 1, ok = 0;
+    int fog_enabled = 1, i, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
     TvObjects objects = {0};
@@ -396,7 +450,8 @@ int main(int argc, char **argv)
     TvFlightControls flight_controls = {0};
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
-    SDL_Texture *textures[TV_MAX_TEXTURES][TV_FOG_LEVELS] = {{0}}, *sky = NULL;
+    int software_check = 0;
+    SDL_Texture *textures = NULL, *sky = NULL;
     TvModelScene *models = NULL;
     TvModelScene *tunnel_models = NULL;
     TvModelScene *pickup_models = NULL;
@@ -445,6 +500,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--check-audio")) check_audio = 1;
         else if (!strcmp(argv[i], "--check-tunnel")) check_tunnel = 1;
         else if (!strcmp(argv[i], "--check-pickups")) check_tunnel = check_pickups = 1;
+        else if (!strcmp(argv[i], "--check-performance")) check_performance = 1;
         else if (!strcmp(argv[i], "--fighter-ai")) fighter_ai = 1;
         else if (!strcmp(argv[i], "--tank-ai")) tank_ai = 1;
         else if (!strcmp(argv[i], "--third-person")) third_person = 1;
@@ -515,10 +571,34 @@ int main(int argc, char **argv)
     }
     window = SDL_CreateWindow("Velocitor - Arctic flight experiment", SDL_WINDOWPOS_CENTERED,
                               SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT,
-                              (check || check_tunnel || output) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
+                              (check || check_tunnel || check_performance || output) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
     if (!window) { fprintf(stderr, "Cannot create window: %s\n", SDL_GetError()); goto done; }
-    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
-    if (!renderer) { fprintf(stderr, "Cannot create renderer: %s\n", SDL_GetError()); goto done; }
+    {
+#ifdef TV_FLIGHT_CHECK
+        software_check = strcmp(SDL_GetCurrentVideoDriver(), "dummy") == 0;
+#endif
+        if (!SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE)
+            || !SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, software_check ? "software" : "gpu",
+                                        SDL_HINT_OVERRIDE)) {
+            fprintf(stderr, "Cannot select Vulkan renderer: %s\n", SDL_GetError()); goto done;
+        }
+        renderer = SDL_CreateRenderer(window, -1, software_check ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED);
+        if (!renderer) {
+            fprintf(stderr, "Cannot create %s renderer: %s\n",
+                    software_check ? "test software" : "Vulkan GPU", SDL_GetError()); goto done;
+        }
+    }
+    {
+        SDL_RendererInfo info;
+        if (SDL_GetRendererInfo(renderer, &info) != 0) {
+            fprintf(stderr, "Cannot inspect renderer: %s\n", SDL_GetError()); goto done;
+        }
+        if (!software_check && (!(info.flags & SDL_RENDERER_ACCELERATED) || strcmp(info.name, "gpu") != 0)) {
+            fprintf(stderr, "Vulkan GPU renderer unavailable (selected %s)\n", info.name); goto done;
+        }
+        printf("Renderer: %s (%s)\n", info.name,
+               info.flags & SDL_RENDERER_ACCELERATED ? "Vulkan" : "software");
+    }
     if (!sky_load(path, renderer, terrain, &sky)) goto done;
     if (!tv_tunnel_flight_load(&tunnel, path, renderer, terrain)) goto done;
     if (!tv_pickups_load(path, tunnel.portals.portals[0].level, &tunnel_pickups)) goto done;
@@ -570,14 +650,8 @@ int main(int argc, char **argv)
     }
     effects = tv_effects_load(startup_path, renderer, terrain);
     if (!effects) goto done;
-    for (i = 0; (size_t)i < terrain->texture_count; ++i) {
-        for (j = 0; j < TV_FOG_LEVELS; ++j) {
-            textures[i][j] = indexed_texture(renderer, terrain->textures + i * 4096, 64,
-                                             terrain->palette,
-                                             fog_enabled ? terrain->fog + j * 256 : NULL);
-            if (!textures[i][j]) goto done;
-        }
-    }
+    textures = terrain_atlas(renderer, terrain, fog_enabled);
+    if (!textures) goto done;
     models = tv_model_scene_create(path, renderer, terrain, &objects);
     if (!models) goto done;
     if (!tv_model_scene_load_plasma(models, startup_path, renderer, terrain)
@@ -968,7 +1042,7 @@ int main(int argc, char **argv)
             fps_start = now;
             fps_frames = 0;
         }
-        if (check_tunnel) dt = 1.0 / 60.0;
+        if (check_tunnel || check_performance) dt = 1.0 / 60.0;
         if (dt > 0.1) dt = 0.1;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN
@@ -1131,12 +1205,18 @@ int main(int argc, char **argv)
         }
         {
         TvFlightCamera effect_camera = third_person ? tv_flight_chase_camera(&camera) : camera;
+        Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
         size_t n;
         if (tunnel.active && third_person) tv_tunnel_constrain_position(&tunnel, &effect_camera);
-        if ((tunnel.active ? !tv_tunnel_draw(&tunnel, renderer, &effect_camera)
-                           : !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person))
-            || (!tunnel.active && !tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &effect_camera))
-            ) goto done;
+        if (tunnel.active ? !tv_tunnel_draw(&tunnel, renderer, &effect_camera)
+                          : !draw_flight(renderer, terrain, textures, sky, models, &objects, &camera, fighters, tanks, &shots, third_person)) goto done;
+        if (check_performance && performance_frames >= 10)
+            performance_scene += SDL_GetPerformanceCounter() - phase;
+        if (check_performance) phase = SDL_GetPerformanceCounter();
+        if (!tunnel.active && !tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &effect_camera)) goto done;
+        if (check_performance && performance_frames >= 10)
+            performance_mouth += SDL_GetPerformanceCounter() - phase;
+        if (check_performance) phase = SDL_GetPerformanceCounter();
         if (tunnel.active) {
             for (n = 0; n < tunnel_pickups.count; ++n) {
                 const TvPickup *p = &tunnel_pickups.items[n];
@@ -1162,9 +1242,29 @@ int main(int argc, char **argv)
                     : (fighters || tanks) && !draw_shields(renderer, &health))
             || !tv_notice_draw(notice, renderer, route.notice)
             || (test_mode && !tv_hud_draw_fps(renderer, fps))) goto done;
+        if (check_performance && performance_frames >= 10)
+            performance_overlay += SDL_GetPerformanceCounter() - phase;
         }
+        {
+        Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
         SDL_RenderPresent(renderer);
+        if (check_performance && performance_frames >= 10)
+            performance_present += SDL_GetPerformanceCounter() - phase;
+        }
         ++fps_frames;
+        if (check_performance && ++performance_frames == 10)
+            performance_start = SDL_GetPerformanceCounter();
+        if (check_performance && performance_frames == 130) {
+            double elapsed = (double)(SDL_GetPerformanceCounter() - performance_start)
+                             / SDL_GetPerformanceFrequency();
+            printf("Surface benchmark: %.2f ms/frame (%d frames)\n", elapsed * 1000 / 120, 120);
+            printf("  scene %.2f ms, mouth %.2f ms, overlay %.2f ms, present %.2f ms\n",
+                   performance_scene * 1000.0 / SDL_GetPerformanceFrequency() / 120,
+                   performance_mouth * 1000.0 / SDL_GetPerformanceFrequency() / 120,
+                   performance_overlay * 1000.0 / SDL_GetPerformanceFrequency() / 120,
+                   performance_present * 1000.0 / SDL_GetPerformanceFrequency() / 120);
+            running = 0;
+        }
         if (check_tunnel && tunnel.active && ++tunnel_frames == 120) {
             if (check_pickups && weapon.ion_ammo >= 100) {
                 fprintf(stderr, "ION weapon did not fire after pickup\n");
@@ -1197,9 +1297,7 @@ done:
     tv_pickups_free(&tunnel_pickups);
     tv_tunnel_flight_free(&tunnel);
     if (sky) SDL_DestroyTexture(sky);
-    for (i = 0; i < TV_MAX_TEXTURES; ++i)
-        for (j = 0; j < TV_FOG_LEVELS; ++j)
-            if (textures[i][j]) SDL_DestroyTexture(textures[i][j]);
+    if (textures) SDL_DestroyTexture(textures);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();

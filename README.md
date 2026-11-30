@@ -27,11 +27,12 @@ flatpak-spawn --host distrobox enter my-distrobox
 
 ## Build and test
 
-Dependencies: a C11 compiler, CMake, pkg-config, SDL2 2.0.18 or newer, and
-libopenmpt (including its development headers).
+Dependencies: a C11 compiler, CMake, pkg-config, SDL2-compat 2.32 or newer,
+SDL3 with its GPU renderer, a working Vulkan driver, and libopenmpt (including
+development headers).
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
@@ -39,6 +40,16 @@ ctest --test-dir build --output-on-failure
 The synthetic POD, terrain-loading, and model-parser tests run without game data. When the
 relevant original files are present at configure time, CTest also checks the
 real archives and performs a headless terrain-rendering test.
+`RelWithDebInfo` enables compiler optimizations while retaining debug symbols;
+use `Debug` instead when debugging without compiler optimizations.
+
+The flight viewer uses SDL2-compat's SDL3 GPU renderer with Vulkan and reports
+the renderer at startup. It reports an error instead of falling back to OpenGL
+or software if Vulkan is unavailable. Headless rendering tests use SDL's dummy
+video driver and software renderer.
+To also run Vulkan rendering and tunnel tests on a machine with a working
+Vulkan driver, configure with `-DTV_ENABLE_VULKAN_TESTS=ON` before running
+CTest. These tests use SDL's offscreen video driver.
 
 ## Experimental terrain viewer
 

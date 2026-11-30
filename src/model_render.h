@@ -37,5 +37,8 @@ int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *rendere
                                       const TvTerrain *terrain, const TvObjects *objects,
                                       size_t object_index, const TvFlightCamera *camera,
                                       const TvFighter *fighter);
+int tv_model_scene_flight_object_visible(const TvModelScene *scene, const TvTerrain *terrain,
+                                         const TvObjects *objects, size_t object_index,
+                                         const TvFlightCamera *camera, const TvFighter *fighter);
 
 #endif

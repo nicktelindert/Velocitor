@@ -157,12 +157,19 @@ static int text(SDL_Renderer *renderer, int width, int center, int y, const char
     size_t i;
     for (i = 0; s[i]; ++i) {
         const char *found = strchr(chars, s[i]);
+        SDL_Rect pixels[25];
+        int count = 0;
         int col, row;
         if (!found) continue;
         for (col = 0; col < 5; ++col)
             for (row = 0; row < 5; ++row)
-                if ((glyphs[found - chars][col] >> row) & 1)
-                    if (!pixel(renderer, width, start + (int)i * 6 + col, y + row)) return 0;
+                if ((glyphs[found - chars][col] >> row) & 1) {
+                    int x = start + (int)i * 6 + col, py = y + row;
+                    pixels[count++] = (SDL_Rect){x * width / HUD_WIDTH, py * width / HUD_WIDTH,
+                        (x + 1) * width / HUD_WIDTH - x * width / HUD_WIDTH,
+                        (py + 1) * width / HUD_WIDTH - py * width / HUD_WIDTH};
+                }
+        if (count && SDL_RenderFillRects(renderer, pixels, count)) return 0;
     }
     return 1;
 }
@@ -247,24 +254,32 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     dst = (SDL_Rect){0, 0, width, width * HUD_HEIGHT / HUD_WIDTH};
     if (SDL_RenderCopy(renderer, hud->bar, NULL, &dst)) goto error;
     length = state->health->shields * 73 / 65536;
-    for (x = 0; x < length; ++x) {
+    for (x = 0; x < length;) {
         unsigned index = 180 + (unsigned)(x * 11 / 73);
+        int end = x + 1;
+        while (end < length && 180 + (unsigned)(end * 11 / 73) == index) ++end;
         SDL_Rect segment = {(175 + x) * width / HUD_WIDTH, 3 * width / HUD_WIDTH,
-                            (176 + x) * width / HUD_WIDTH - (175 + x) * width / HUD_WIDTH,
+                            (175 + end) * width / HUD_WIDTH - (175 + x) * width / HUD_WIDTH,
                             3 * width / HUD_WIDTH};
         if (SDL_SetRenderDrawColor(renderer, hud->palette[index * 3],
                                    hud->palette[index * 3 + 1], hud->palette[index * 3 + 2], 255)
             || SDL_RenderFillRect(renderer, &segment)) goto error;
+        x = end;
     }
     throttle = (int)(73 * (state->speed - TV_FLIGHT_MIN_SPEED)
                      / (TV_FLIGHT_MAX_SPEED - TV_FLIGHT_MIN_SPEED));
     if (throttle < 0) throttle = 0;
     if (throttle > 73) throttle = 73;
-    for (x = 0; x < throttle; ++x) {
-        int row;
-        if (!color(hud, renderer, 104 + (unsigned)(x * 23 / 73))) goto error;
-        for (row = 12; row <= 14; ++row)
-            if (!pixel(renderer, width, 175 + x, row)) goto error;
+    for (x = 0; x < throttle;) {
+        unsigned index = 104 + (unsigned)(x * 23 / 73);
+        int end = x + 1;
+        SDL_Rect segment;
+        while (end < throttle && 104 + (unsigned)(end * 23 / 73) == index) ++end;
+        segment = (SDL_Rect){(175 + x) * width / HUD_WIDTH, 12 * width / HUD_WIDTH,
+                             (175 + end) * width / HUD_WIDTH - (175 + x) * width / HUD_WIDTH,
+                             15 * width / HUD_WIDTH - 12 * width / HUD_WIDTH};
+        if (!color(hud, renderer, index) || SDL_RenderFillRect(renderer, &segment)) goto error;
+        x = end;
     }
     if (!color(hud, renderer, 63)) goto error;
     snprintf(buf, sizeof(buf), "%d,%d", (int)floor(state->player->x), (int)floor(state->player->z));

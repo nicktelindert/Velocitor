@@ -8,7 +8,8 @@ typedef struct { double x, y, z, u, v; } CameraVertex;
 
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
-                          size_t count, SDL_Color color, int perspective, double near_plane);
+                          size_t count, SDL_Color color, int perspective, double near_plane,
+                          TvFlightBatch *batch);
 
 static int compare_items(const void *a, const void *b)
 {
@@ -82,8 +83,9 @@ static size_t clip_depth(const TvFlightCamera *camera, const TvFlightVertex *in,
     return n;
 }
 
-int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
-                          const TvFlightCamera *camera, const TvFlightVertex points[3])
+static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
+                       TvFlightBatch *batch, unsigned texture_index,
+                       const TvFlightCamera *camera, const TvFlightVertex points[3])
 {
     double min_depth = tv_flight_depth(camera, &points[0]), max_depth = min_depth;
     int first, last, level, i;
@@ -107,10 +109,31 @@ int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV
             n = clip_depth(camera, a, n, b, 64.0 / (31 - level), 0);
         else
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
-        if (n >= 3 && !flight_polygon(renderer, textures[level], camera, b, n,
-                                       (SDL_Color){255, 255, 255, 255}, 1, 0.15)) return 0;
+        if (batch) {
+            for (i = 0; (size_t)i < n; ++i) {
+                b[i].u = (float)(((texture_index % 16) * TV_TILE_SIZE + b[i].u * TV_TILE_SIZE)
+                                 / batch->texture_width);
+                b[i].v = (float)((((texture_index / 16) * TV_FOG_LEVELS + level) * TV_TILE_SIZE
+                                  + b[i].v * TV_TILE_SIZE) / batch->texture_height);
+            }
+        }
+        if (n >= 3 && !flight_polygon(renderer, batch ? batch->texture : textures[level],
+                                       camera, b, n, (SDL_Color){255, 255, 255, 255},
+                                       1, 0.15, batch)) return 0;
     }
     return 1;
+}
+
+int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
+                          const TvFlightCamera *camera, const TvFlightVertex points[3])
+{
+    return fog_polygon(renderer, textures, NULL, 0, camera, points);
+}
+
+int tv_flight_fog_atlas_polygon(TvFlightBatch *batch, unsigned texture_index,
+                                const TvFlightCamera *camera, const TvFlightVertex points[3])
+{
+    return fog_polygon(batch->renderer, NULL, batch, texture_index, camera, points);
 }
 
 TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player)
@@ -202,29 +225,32 @@ void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightContro
     if (camera->y < ground + clearance) camera->y = ground + clearance;
 }
 
-enum { TERRAIN_BATCH_VERTICES = 3072 };
-typedef struct {
-    SDL_Renderer *renderer;
-    SDL_Texture *texture;
-    SDL_Color color;
-    int texture_width, texture_height;
-    SDL_Vertex vertices[TERRAIN_BATCH_VERTICES];
-    int count;
-} TerrainBatch;
+int tv_flight_batch_init(TvFlightBatch *batch, SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    batch->renderer = renderer;
+    batch->texture = texture;
+    batch->color = (SDL_Color){255, 255, 255, 255};
+    batch->count = 0;
+    if (SDL_QueryTexture(texture, NULL, NULL, &batch->texture_width, &batch->texture_height)) {
+        fprintf(stderr, "Cannot query terrain atlas: %s\n", SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
 
-static int terrain_flush(TerrainBatch *batch)
+int tv_flight_batch_flush(TvFlightBatch *batch)
 {
     if (!batch->count) return 1;
     if (SDL_RenderGeometry(batch->renderer, batch->texture,
                            batch->vertices, batch->count, NULL, 0) != 0) {
-        fprintf(stderr, "Terrain geometry failed: %s\n", SDL_GetError());
+        fprintf(stderr, "Flight geometry batch failed: %s\n", SDL_GetError());
         return 0;
     }
     batch->count = 0;
     return 1;
 }
 
-static int terrain_triangle(TerrainBatch *batch, CameraVertex a, CameraVertex b,
+static int terrain_triangle(TvFlightBatch *batch, CameraVertex a, CameraVertex b,
                             CameraVertex c, int depth)
 {
     CameraVertex vertices[3] = {a, b, c};
@@ -250,7 +276,7 @@ static int terrain_triangle(TerrainBatch *batch, CameraVertex a, CameraVertex b,
         return terrain_triangle(batch, p, m, r, depth + 1)
             && terrain_triangle(batch, m, q, r, depth + 1);
     }
-    if (batch->count == TERRAIN_BATCH_VERTICES && !terrain_flush(batch)) return 0;
+    if (batch->count == TV_FLIGHT_BATCH_VERTICES && !tv_flight_batch_flush(batch)) return 0;
     for (i = 0; i < 3; ++i) {
         CameraVertex p = vertices[i];
         batch->vertices[batch->count++] = (SDL_Vertex){
@@ -271,6 +297,25 @@ static double viewport_distance(CameraVertex p, int side)
     }
 }
 
+int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, double z, double radius)
+{
+    double dx = x - camera->x, dy = y - camera->y, dz = z - camera->z;
+    double sy = sin(camera->yaw), cy = cos(camera->yaw);
+    double sp = sin(camera->pitch), cp = cos(camera->pitch);
+    double sr = sin(camera->roll), cr = cos(camera->roll);
+    double forward = dx * sy + dz * cy;
+    double right = dx * cy - dz * sy, up = dy * cp - forward * sp;
+    CameraVertex center = {right * cr + up * sr, up * cr - right * sr,
+                           dy * sp + forward * cp, 0, 0};
+    int side;
+    if (center.z + radius < 0.15) return 0;
+    for (side = 0; side < 4; ++side) {
+        double ratio = side < 2 ? 512.0 / 330.0 : 384.0 / 330.0;
+        if (viewport_distance(center, side) < -radius * hypot(1, ratio) - 1e-9) return 0;
+    }
+    return 1;
+}
+
 static size_t clip_viewport(const CameraVertex *in, size_t count, CameraVertex *out, int side)
 {
     size_t i, n = 0;
@@ -289,7 +334,8 @@ static size_t clip_viewport(const CameraVertex *in, size_t count, CameraVertex *
 
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
-                          size_t count, SDL_Color color, int perspective, double near_plane)
+                          size_t count, SDL_Color color, int perspective, double near_plane,
+                          TvFlightBatch *shared_batch)
 {
     CameraVertex input[8], clipped[32], viewport[32];
     SDL_Vertex triangles[90];
@@ -318,6 +364,19 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         }
     }
     if (n < 3) return 1;
+    {
+        int side;
+        for (side = 0; side < 4; ++side) {
+            int outside = 1;
+            for (i = 0; i < n; ++i) {
+                if (viewport_distance(clipped[i], side) >= 0) {
+                    outside = 0;
+                    break;
+                }
+            }
+            if (outside) return 1;
+        }
+    }
     if (near_plane < 0.15) {
         int side;
         for (side = 0; side < 4 && n >= 3; ++side) {
@@ -327,14 +386,15 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         if (n < 3) return 1;
     }
     if (perspective && texture) {
-        TerrainBatch batch = {.renderer = renderer, .texture = texture, .color = color};
-        if (SDL_QueryTexture(texture, NULL, NULL, &batch.texture_width, &batch.texture_height)) {
+        TvFlightBatch local = {.renderer = renderer, .texture = texture, .color = color};
+        TvFlightBatch *batch = shared_batch ? shared_batch : &local;
+        if (!shared_batch && SDL_QueryTexture(texture, NULL, NULL, &batch->texture_width, &batch->texture_height)) {
             fprintf(stderr, "Cannot query perspective texture: %s\n", SDL_GetError());
             return 0;
         }
         for (i = 1; i + 1 < n; ++i)
-            if (!terrain_triangle(&batch, clipped[0], clipped[i], clipped[i + 1], 0)) return 0;
-        return terrain_flush(&batch);
+            if (!terrain_triangle(batch, clipped[0], clipped[i], clipped[i + 1], 0)) return 0;
+        return shared_batch || tv_flight_batch_flush(batch);
     }
     for (i = 1; i + 1 < n; ++i) {
         size_t ids[3] = {0, i, i + 1}, j;
@@ -344,6 +404,13 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                                            (float)(384 - focal * p.y / p.z)},
                                           color, {(float)p.u, (float)p.v}};
         }
+    }
+    if (shared_batch) {
+        if ((shared_batch->texture != texture || shared_batch->count + (int)t > TV_FLIGHT_BATCH_VERTICES)
+            && !tv_flight_batch_flush(shared_batch)) return 0;
+        shared_batch->texture = texture;
+        for (i = 0; i < t; ++i) shared_batch->vertices[shared_batch->count++] = triangles[i];
+        return 1;
     }
     if (SDL_RenderGeometry(renderer, texture, triangles, (int)t, NULL, 0) != 0) {
         fprintf(stderr, "Flight geometry failed: %s\n", SDL_GetError());
@@ -356,19 +423,26 @@ int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color)
 {
-    return flight_polygon(renderer, texture, camera, points, count, color, 0, 0.15);
+    return flight_polygon(renderer, texture, camera, points, count, color, 0, 0.15, NULL);
+}
+
+int tv_flight_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
+                            const TvFlightCamera *camera, const TvFlightVertex *points,
+                            size_t count, SDL_Color color)
+{
+    return flight_polygon(batch->renderer, texture, camera, points, count, color, 0, 0.15, batch);
 }
 
 int tv_flight_perspective_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                                   const TvFlightCamera *camera, const TvFlightVertex *points,
                                   size_t count, SDL_Color color)
 {
-    return flight_polygon(renderer, texture, camera, points, count, color, 1, 0.15);
+    return flight_polygon(renderer, texture, camera, points, count, color, 1, 0.15, NULL);
 }
 
 int tv_flight_tunnel_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                              const TvFlightCamera *camera, const TvFlightVertex *points,
                              size_t count, SDL_Color color)
 {
-    return flight_polygon(renderer, texture, camera, points, count, color, 1, 0.005);
+    return flight_polygon(renderer, texture, camera, points, count, color, 1, 0.005, NULL);
 }

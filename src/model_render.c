@@ -16,6 +16,8 @@ typedef struct {
 struct TvModelScene {
     TvModel *models;
     TvModel *wrecks;
+    double *radii;
+    double *wreck_radii;
     size_t model_count;
     ModelTexture *textures;
     size_t texture_count;
@@ -26,6 +28,18 @@ struct TvModelScene {
     int plasma_loaded;
     int ion_loaded;
 };
+
+static double model_radius(const TvModel *model)
+{
+    double radius = 0;
+    size_t i;
+    if (model->scale <= 0) return INFINITY;
+    for (i = 0; i < model->vertex_count; ++i) {
+        const TvModelVertex *v = &model->vertices[i];
+        radius = fmax(radius, hypot(hypot(v->x, v->y), v->z) / model->scale / 16.0);
+    }
+    return radius;
+}
 
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
 {
@@ -128,7 +142,9 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     scene->model_count = objects->definition_count;
     scene->models = calloc(scene->model_count, sizeof(*scene->models));
     scene->wrecks = calloc(scene->model_count, sizeof(*scene->wrecks));
-    if (scene->model_count && (!scene->models || !scene->wrecks)) {
+    scene->radii = calloc(scene->model_count, sizeof(*scene->radii));
+    scene->wreck_radii = calloc(scene->model_count, sizeof(*scene->wreck_radii));
+    if (scene->model_count && (!scene->models || !scene->wrecks || !scene->radii || !scene->wreck_radii)) {
         fprintf(stderr, "Cannot allocate model list\n");
         goto fail;
     }
@@ -139,6 +155,7 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
             if ((size_t)objects->objects[used].definition == i) break;
         if (used == objects->object_count) continue;
         if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
+        scene->radii[i] = model_radius(model);
         model->object_logic = objects->definitions[i].logic;
         for (j = 0; j < model->face_count; ++j) {
             if (model->faces[j].textured
@@ -148,6 +165,7 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
         if (objects->definitions[i].logic == 9) {
             TvModel *wreck = &scene->wrecks[i];
             if (!tv_model_load(path, &pod, objects->definitions[i].destroyed_model, wreck)) goto fail;
+            scene->wreck_radii[i] = model_radius(wreck);
             for (j = 0; j < wreck->face_count; ++j)
                 if (wreck->faces[j].textured
                     && !get_texture(scene, path, &pod, renderer, terrain,
@@ -223,6 +241,7 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
                              double angle, double pitch, double roll)
 {
     size_t j, k;
+    TvFlightBatch batch = {.renderer = renderer};
     double cy = cos(angle), sy = sin(angle), cp = cos(pitch), sp = sin(pitch);
     double cr = cos(roll), sr = sin(roll);
     for (j = 0; j < model->face_count; ++j) {
@@ -251,10 +270,10 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
                 z - rx * sy + rotated_z * cy, face->corners[k].u / 16777216.0f,
                 face->corners[k].v / 16777216.0f};
         }
-        if (!tv_flight_polygon(renderer, texture, camera, points, face->corner_count, color))
+        if (!tv_flight_polygon_batch(&batch, texture, camera, points, face->corner_count, color))
             return 0;
     }
-    return 1;
+    return tv_flight_batch_flush(&batch);
 }
 
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
@@ -346,33 +365,51 @@ int tv_model_scene_draw_ion(TvModelScene *scene, SDL_Renderer *renderer,
                              camera->z + nearest_delta(z - camera->z),
                              camera->yaw, camera->pitch, 0);
 }
+
+static TvFlightCamera object_pose(const TvTerrain *terrain, const TvObjects *objects,
+                                  size_t object_index, const TvFlightCamera *camera,
+                                  const TvFighter *fighter)
+{
+    const TvObject *obj = &objects->objects[object_index];
+    const TvObjectDefinition *def = &objects->definitions[obj->definition];
+    double mx = tv_world_offset_to_map(obj->x, def->offset_x);
+    double mz = tv_world_offset_to_map(obj->z, def->offset_z);
+    double x = camera->x + nearest_delta(mx - camera->x);
+    double z = camera->z + nearest_delta(mz - camera->z);
+    double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
+             + def->offset_y / 1048576.0;
+    double angle = obj->yaw * (6.283185307179586 / 65536.0);
+    double pitch = 0;
+    if (fighter && fighter->enabled) {
+        x = camera->x + nearest_delta(fighter->x - camera->x);
+        z = camera->z + nearest_delta(fighter->z - camera->z);
+        h = fighter->y;
+        angle = fighter->yaw;
+        pitch = fighter->pitch;
+    }
+    return (TvFlightCamera){x, h, z, angle, pitch, 0};
+}
+
+int tv_model_scene_flight_object_visible(const TvModelScene *scene, const TvTerrain *terrain,
+                                         const TvObjects *objects, size_t object_index,
+                                         const TvFlightCamera *camera, const TvFighter *fighter)
+{
+    const TvObject *obj = &objects->objects[object_index];
+    TvFlightCamera pose = object_pose(terrain, objects, object_index, camera, fighter);
+    double radius = obj->destroyed ? scene->wreck_radii[obj->definition] : scene->radii[obj->definition];
+    return tv_flight_sphere_visible(camera, pose.x, pose.y, pose.z, radius);
+}
+
 int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
                                       const TvTerrain *terrain, const TvObjects *objects,
                                       size_t object_index, const TvFlightCamera *camera,
                                       const TvFighter *fighter)
 {
-    {
-        const TvObject *obj = &objects->objects[object_index];
-        const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        const TvModel *model = obj->destroyed ? &scene->wrecks[obj->definition]
-                                               : &scene->models[obj->definition];
-        double mx = tv_world_offset_to_map(obj->x, def->offset_x);
-        double mz = tv_world_offset_to_map(obj->z, def->offset_z);
-        double x = camera->x + nearest_delta(mx - camera->x);
-        double z = camera->z + nearest_delta(mz - camera->z);
-        double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
-                 + def->offset_y / 1048576.0;
-        double angle = obj->yaw * (6.283185307179586 / 65536.0);
-        double pitch = 0;
-        if (fighter && fighter->enabled) {
-            x = camera->x + nearest_delta(fighter->x - camera->x);
-            z = camera->z + nearest_delta(fighter->z - camera->z);
-            h = fighter->y;
-            angle = fighter->yaw;
-            pitch = fighter->pitch;
-        }
-        return draw_flight_model(scene, renderer, terrain, model, camera, x, h, z, angle, pitch, 0);
-    }
+    const TvObject *obj = &objects->objects[object_index];
+    const TvModel *model = obj->destroyed ? &scene->wrecks[obj->definition] : &scene->models[obj->definition];
+    TvFlightCamera pose = object_pose(terrain, objects, object_index, camera, fighter);
+    return draw_flight_model(scene, renderer, terrain, model, camera,
+                             pose.x, pose.y, pose.z, pose.yaw, pose.pitch, pose.roll);
 }
 
 int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
@@ -469,6 +506,8 @@ void tv_model_scene_free(TvModelScene *scene)
     for (i = 0; i < scene->texture_count; ++i) SDL_DestroyTexture(scene->textures[i].texture);
     free(scene->models);
     free(scene->wrecks);
+    free(scene->radii);
+    free(scene->wreck_radii);
     free(scene->textures);
     free(scene);
 }
