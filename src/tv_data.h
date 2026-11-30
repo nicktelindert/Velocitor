@@ -5,14 +5,9 @@
 #include <stdint.h>
 
 typedef struct {
-    char name[64];
-} TvPodName;
-
-typedef struct {
-    TvPodName left;
-    TvPodName right;
-    uint32_t first;
-    uint32_t second;
+    char name[33];
+    uint32_t size;
+    uint32_t offset;
 } TvPodEntry;
 
 typedef struct {
@@ -34,6 +29,9 @@ typedef struct {
 } TvVox;
 
 int tv_pod_read(const char *path, TvPod *pod);
+const TvPodEntry *tv_pod_find(const TvPod *pod, const char *name);
+int tv_pod_read_entry(const char *path, const TvPodEntry *entry,
+                      unsigned char *buffer, size_t buffer_size);
 int tv_vox_read(const char *path, TvVox *vox);
 void tv_pod_free(TvPod *pod);
 void tv_vox_free(TvVox *vox);

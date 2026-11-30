@@ -1,116 +1,93 @@
 #include "tv_data.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define POD_HEADER_SIZE 84
+#define POD_RECORD_SIZE 40
+
 static uint32_t read_u32_le(const unsigned char *data)
 {
-    return (uint32_t)data[0]
-        | ((uint32_t)data[1] << 8)
-        | ((uint32_t)data[2] << 16)
-        | ((uint32_t)data[3] << 24);
-}
-
-static void copy_c_name(char output[64], const unsigned char *input)
-{
-    size_t length = 0;
-    while (length < 63 && input[length] != '\0') {
-        output[length] = (char)input[length];
-        ++length;
-    }
-    output[length] = '\0';
-}
-
-static void copy_header_title(char output[64], const unsigned char *input)
-{
-    size_t length = 0;
-    while (length < 63 && input[length] != '\0') {
-        output[length] = (char)input[length];
-        ++length;
-    }
-    output[length] = '\0';
+    return (uint32_t)data[0] | ((uint32_t)data[1] << 8)
+        | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
 int tv_pod_read(const char *path, TvPod *pod)
 {
+    unsigned char header[POD_HEADER_SIZE], record[POD_RECORD_SIZE];
     FILE *file;
-    unsigned char *data;
-    long length;
+    long file_size;
     uint32_t count;
-    size_t entry_start;
+    size_t i;
 
-    if (pod == NULL || path == NULL) {
-        return 0;
-    }
+    if (path == NULL || pod == NULL) return 0;
     memset(pod, 0, sizeof(*pod));
-
     file = fopen(path, "rb");
-    if (file == NULL) {
-        return 0;
-    }
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        return 0;
-    }
-    length = ftell(file);
-    if (length < 4 || fseek(file, 0, SEEK_SET) != 0) {
-        fclose(file);
-        return 0;
-    }
+    if (file == NULL) return 0;
+    if (fseek(file, 0, SEEK_END) != 0 || (file_size = ftell(file)) < POD_HEADER_SIZE
+        || fseek(file, 0, SEEK_SET) != 0
+        || fread(header, 1, sizeof(header), file) != sizeof(header)) goto fail;
 
-    data = (unsigned char *)malloc((size_t)length);
-    if (data == NULL) {
-        fclose(file);
-        return 0;
+    count = read_u32_le(header);
+    if ((uint64_t)POD_HEADER_SIZE + (uint64_t)count * POD_RECORD_SIZE > (uint64_t)file_size)
+        goto fail;
+    if (count != 0) {
+        pod->entries = calloc(count, sizeof(*pod->entries));
+        if (pod->entries == NULL) goto fail;
     }
-    if (fread(data, 1, (size_t)length, file) != (size_t)length) {
-        free(data);
-        fclose(file);
-        return 0;
-    }
-    fclose(file);
-
-    count = read_u32_le(data);
-    for (entry_start = 84; entry_start < (size_t)length; entry_start += 36) {
-        if (entry_start + 36 <= (size_t)length
-            && data[entry_start] != '\0'
-            && memchr(data + entry_start, '\\', 12) != NULL) {
-            break;
-        }
-    }
-
-    if (count == 0 || entry_start + (size_t)count * 36 > (size_t)length) {
-        free(data);
-        return 0;
-    }
-
-    pod->entries = (TvPodEntry *)calloc(count, sizeof(*pod->entries));
-    if (pod->entries == NULL) {
-        free(data);
-        return 0;
-    }
-
-    copy_header_title(pod->title, data + 4);
+    memcpy(pod->title, header + 4, sizeof(pod->title) - 1);
+    pod->title[sizeof(pod->title) - 1] = '\0';
     pod->entry_count = count;
 
-    for (uint32_t i = 0; i < count; ++i) {
-        const unsigned char *record = data + entry_start + (size_t)i * 36;
+    for (i = 0; i < count; ++i) {
         TvPodEntry *entry = &pod->entries[i];
-        const unsigned char *left_end = (const unsigned char *)memchr(record, '\0', 32);
-        const unsigned char *right = left_end != NULL ? left_end + 1 : record + 32;
-        const unsigned char *record_end = record + 28;
-
-        copy_c_name(entry->left.name, record);
-        if (right < record_end) {
-            copy_c_name(entry->right.name, right);
-        }
-        entry->first = read_u32_le(record + 28);
-        entry->second = read_u32_le(record + 32);
+        if (fread(record, 1, sizeof(record), file) != sizeof(record)) goto fail;
+        if (memchr(record, '\0', 32) == NULL || record[0] == '\0') goto fail;
+        memcpy(entry->name, record, 32);
+        entry->name[32] = '\0';
+        entry->size = read_u32_le(record + 32);
+        entry->offset = read_u32_le(record + 36);
+        if ((uint64_t)entry->offset + entry->size > (uint64_t)file_size
+            || entry->offset < (uint64_t)POD_HEADER_SIZE + (uint64_t)count * POD_RECORD_SIZE)
+            goto fail;
     }
-
-    free(data);
+    fclose(file);
     return 1;
+
+fail:
+    fclose(file);
+    tv_pod_free(pod);
+    return 0;
+}
+
+const TvPodEntry *tv_pod_find(const TvPod *pod, const char *name)
+{
+    size_t i;
+    if (pod == NULL || name == NULL) return NULL;
+    for (i = 0; i < pod->entry_count; ++i) {
+        if (strcmp(pod->entries[i].name, name) == 0) return &pod->entries[i];
+    }
+    return NULL;
+}
+
+int tv_pod_read_entry(const char *path, const TvPodEntry *entry,
+                      unsigned char *buffer, size_t buffer_size)
+{
+    FILE *file;
+    int ok;
+    if (path == NULL || entry == NULL || buffer == NULL || buffer_size < entry->size)
+        return 0;
+#if LONG_MAX < UINT32_MAX
+    if (entry->offset > LONG_MAX) return 0;
+#endif
+    file = fopen(path, "rb");
+    if (file == NULL) return 0;
+    ok = fseek(file, (long)entry->offset, SEEK_SET) == 0
+        && fread(buffer, 1, entry->size, file) == entry->size;
+    if (fclose(file) != 0) ok = 0;
+    return ok;
 }
 
 void tv_pod_free(TvPod *pod)
