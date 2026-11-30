@@ -1,0 +1,164 @@
+#include "objects.h"
+#include "text_resource.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int split_ints(char **cursor, int32_t *values, size_t count)
+{
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        char *end = strchr(*cursor, ',');
+        if (i + 1 < count && !end) return 0;
+        if (end) *end = '\0';
+        if (!tv_parse_int32(*cursor, &values[i])) return 0;
+        if (end) *cursor = end + 1;
+        else *cursor += strlen(*cursor);
+    }
+    return 1;
+}
+
+static int read_count(TextFile *file, int32_t *count)
+{
+    char line[256];
+    return tv_next_line(file, line, sizeof(line)) && tv_parse_int32(line, count)
+        && *count >= 0 && *count <= 16384;
+}
+
+static int parse_definition(TextFile *file, TvObjectDefinition *definition)
+{
+    char line[512], *cursor, *comma;
+    int32_t values[6];
+    int i;
+    if (!tv_next_line(file, line, sizeof(line))) return 0;
+    cursor = line;
+    if (!split_ints(&cursor, values, 6)) return 0;
+    comma = strchr(cursor, ',');
+    if (!comma) return 0;
+    *comma++ = '\0';
+    if (!*cursor || !*comma || strlen(cursor) >= sizeof(definition->model)
+        || strlen(comma) >= sizeof(definition->destroyed_model)) return 0;
+    definition->logic = values[0]; definition->flags = values[1];
+    definition->radius = values[2]; definition->offset_x = values[3];
+    definition->offset_y = values[4]; definition->offset_z = values[5];
+    strcpy(definition->model, cursor);
+    strcpy(definition->destroyed_model, comma);
+
+    for (i = 0; i < 3; ++i)
+        if (!tv_next_line(file, line, sizeof(line))) return 0;
+    if (!tv_next_line(file, line, sizeof(line)) || strcmp(line, ";NewHit") != 0
+        || !tv_next_line(file, line, sizeof(line))
+        || !tv_next_line(file, line, sizeof(line)) || strcmp(line, "!NewAtakRet") != 0
+        || !tv_next_line(file, line, sizeof(line))
+        || !tv_next_line(file, definition->description, sizeof(definition->description))
+        || !tv_next_line(file, line, sizeof(line)) || strcmp(line, "#New2ndweapon") != 0
+        || !tv_next_line(file, line, sizeof(line))
+        || !tv_next_line(file, line, sizeof(line)) || strcmp(line, "%SFX") != 0
+        || !tv_next_line(file, line, sizeof(line))
+        || !tv_next_line(file, line, sizeof(line))) return 0;
+    return 1;
+}
+
+int tv_objects_load(const char *path, const char *level_name, TvObjects *objects)
+{
+    TvPod pod = {0};
+    TextFile level = {0}, data = {0};
+    char name[33], line[512], *cursor;
+    int32_t count, values[8];
+    size_t i;
+    int ok = 0;
+    if (!path || !level_name || !objects) return 0;
+    memset(objects, 0, sizeof(*objects));
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot read POD index: %s\n", path);
+        goto done;
+    }
+    if (!tv_resource_name(name, "LEVELS\\", level_name)
+        || !tv_read_text(path, &pod, name, &level)) goto done;
+    for (i = 0; i <= 12; ++i)
+        if (!tv_next_line(&level, line, sizeof(line))) {
+            fprintf(stderr, "Invalid level descriptor at line %zu\n", i + 1);
+            goto done;
+        }
+    if (!tv_resource_name(name, "DATA\\", line) || !tv_read_text(path, &pod, name, &data))
+        goto done;
+    if (!read_count(&data, &count)) {
+        fprintf(stderr, "Invalid object definition count\n");
+        goto done;
+    }
+    objects->definition_count = (size_t)count;
+    if (count) {
+        objects->definitions = calloc((size_t)count, sizeof(*objects->definitions));
+        if (!objects->definitions) {
+            fprintf(stderr, "Cannot allocate object definitions\n");
+            goto done;
+        }
+    }
+    for (i = 0; i < objects->definition_count; ++i) {
+        if (!parse_definition(&data, &objects->definitions[i])) {
+            fprintf(stderr, "Invalid or unsupported object definition at index %zu\n", i);
+            goto done;
+        }
+    }
+    if (!read_count(&data, &count)) {
+        fprintf(stderr, "Invalid object placement count\n");
+        goto done;
+    }
+    objects->object_count = (size_t)count;
+    if (count) {
+        objects->objects = calloc((size_t)count, sizeof(*objects->objects));
+        if (!objects->objects) {
+            fprintf(stderr, "Cannot allocate object placements\n");
+            goto done;
+        }
+    }
+    for (i = 0; i < objects->object_count; ++i) {
+        TvObject *object = &objects->objects[i];
+        size_t commas = 0;
+        const char *p;
+        if (!tv_next_line(&data, line, sizeof(line))) goto invalid_object;
+        for (p = line; *p; ++p) if (*p == ',') ++commas;
+        if (commas != 7) goto invalid_object;
+        cursor = line;
+        if (!split_ints(&cursor, values, 8) || *cursor
+            || values[0] < 0 || (size_t)values[0] >= objects->definition_count)
+            goto invalid_object;
+        object->definition = values[0]; object->strength = values[1];
+        object->x = values[2]; object->y = values[3]; object->z = values[4];
+        object->pitch = values[5]; object->roll = values[6]; object->yaw = values[7];
+    }
+    ok = 1;
+    goto done;
+invalid_object:
+    fprintf(stderr, "Invalid object placement at index %zu\n", i);
+done:
+    free(level.data);
+    free(data.data);
+    tv_pod_free(&pod);
+    if (!ok) tv_objects_free(objects);
+    return ok;
+}
+
+int tv_objects_validate_targets(const TvObjects *objects, const TvMission *mission)
+{
+    size_t i, j;
+    if (!objects || !mission) return 0;
+    for (i = 0; i < mission->waypoint_count; ++i)
+        for (j = 0; j < mission->waypoints[i].target_count; ++j) {
+            int32_t id = mission->waypoints[i].target_ids[j];
+            if (id < 0 || (size_t)id >= objects->object_count) {
+                fprintf(stderr, "Invalid target object ID %d at waypoint %zu\n", (int)id, i + 1);
+                return 0;
+            }
+        }
+    return 1;
+}
+
+void tv_objects_free(TvObjects *objects)
+{
+    if (!objects) return;
+    free(objects->definitions);
+    free(objects->objects);
+    memset(objects, 0, sizeof(*objects));
+}

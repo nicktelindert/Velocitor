@@ -1,6 +1,10 @@
 #include "terrain.h"
+#include "mission.h"
+#include "objects.h"
+#include "model_render.h"
 
 #include <SDL.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,10 +113,116 @@ static int draw(SDL_Renderer *renderer, const TvTerrain *terrain, SDL_Texture *a
     return 1;
 }
 
-static int check_pixels(SDL_Renderer *renderer)
+static int draw_markers(SDL_Renderer *renderer, const TvTerrain *terrain,
+                        const TvMission *mission, const View *view)
+{
+    static const unsigned short digits[10] = {
+        0x7b6f, 0x2492, 0x73e7, 0x73cf, 0x5bc9,
+        0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf
+    };
+    size_t i;
+    for (i = 0; i < mission->waypoint_count; ++i) {
+        const TvWaypoint *w = &mission->waypoints[i];
+        double x = tv_world_to_map(w->x), z = tv_world_to_map(w->z);
+        unsigned char h = terrain->heights[(int)z * MAP_SIZE + (int)x];
+        int sx = (int)(WIDTH / 2.0f + view->zoom * (x - z) * 1.6f + view->pan_x);
+        int sy = (int)(HEIGHT / 2.0f + view->zoom * (90.0f + (x + z) * 1.05f
+                                                    - h * 0.075f - HEIGHT / 2.0f) + view->pan_y);
+        SDL_Rect box = { sx - 5, sy - 5, 11, 11 };
+        char number[24];
+        int digit_x = sx + 8;
+        const char *digit;
+        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) != 0
+            || SDL_RenderFillRect(renderer, &box) != 0) goto fail;
+        box = (SDL_Rect){ sx - 3, sy - 3, 7, 7 };
+        if (SDL_SetRenderDrawColor(renderer, 255, 215, 0, 255) != 0
+            || SDL_RenderFillRect(renderer, &box) != 0) goto fail;
+        snprintf(number, sizeof(number), "%zu", i + 1);
+        for (digit = number; *digit; ++digit) {
+            unsigned short bits = digits[*digit - '0'];
+            int row, col;
+            for (row = 0; row < 5; ++row)
+                for (col = 0; col < 3; ++col)
+                    if (bits & (1u << (14 - row * 3 - col))) {
+                        SDL_Rect pixel = {digit_x + col * 2, sy - 5 + row * 2, 2, 2};
+                        if (SDL_RenderFillRect(renderer, &pixel) != 0) goto fail;
+                    }
+            digit_x += 8;
+        }
+    }
+    return 1;
+fail:
+    fprintf(stderr, "Cannot render navigation markers: %s\n", SDL_GetError());
+    return 0;
+}
+
+static int draw_objects(SDL_Renderer *renderer, const TvTerrain *terrain,
+                        const TvMission *mission, const TvObjects *objects,
+                        const View *view, int show_all)
+{
+    size_t i, j;
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObject *object = &objects->objects[i];
+        const TvObjectDefinition *def = &objects->definitions[object->definition];
+        int target = 0, sx, sy;
+        double x, z;
+        unsigned char height;
+        SDL_Rect rect;
+        for (j = 0; j < mission->waypoint_count && !target; ++j) {
+            size_t k;
+            for (k = 0; k < mission->waypoints[j].target_count; ++k)
+                if ((size_t)mission->waypoints[j].target_ids[k] == i) target = 1;
+        }
+        if (!object->strength || (!show_all && !target)) continue;
+        x = tv_world_offset_to_map(object->x, def->offset_x);
+        z = tv_world_offset_to_map(object->z, def->offset_z);
+        height = terrain->heights[(int)z * MAP_SIZE + (int)x];
+        sx = (int)(WIDTH / 2.0 + view->zoom * (x - z) * 1.6 + view->pan_x);
+        sy = (int)(HEIGHT / 2.0 + view->zoom * (90.0 + (x + z) * 1.05
+                                               - height * 0.075 - HEIGHT / 2.0) + view->pan_y);
+        rect = (SDL_Rect){sx - (target ? 3 : 1), sy - (target ? 3 : 1),
+                          target ? 7 : 3, target ? 7 : 3};
+        if (SDL_SetRenderDrawColor(renderer, target ? 255 : 0, target ? 50 : 220,
+                                   target ? 30 : 255, 255) != 0
+            || SDL_RenderDrawRect(renderer, &rect) != 0) {
+            fprintf(stderr, "Cannot render object markers: %s\n", SDL_GetError());
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void print_mission(const TvMission *mission, const TvObjects *objects)
+{
+    size_t i, j;
+    printf("\n--- Arctic briefing ---\n%s\n--- Navigation points (numbered on map) ---\n",
+           mission->briefing);
+    for (i = 0; i < mission->waypoint_count; ++i) {
+        const TvWaypoint *w = &mission->waypoints[i];
+        printf("%zu: %s (map %.2f, %.2f)", i + 1, tv_waypoint_type_name(w->type),
+               tv_world_to_map(w->x), tv_world_to_map(w->z));
+        if (w->destination[0]) printf(" -> %s", w->destination);
+        if (w->target_count) {
+            printf("; target IDs:");
+            for (j = 0; j < w->target_count; ++j) {
+                int32_t id = w->target_ids[j];
+                const TvObject *object = &objects->objects[id];
+                const TvObjectDefinition *def = &objects->definitions[object->definition];
+                printf(" %d (%s: %s; %s)", (int)id, def->model, def->description,
+                       object->strength ? "active" : "empty slot");
+            }
+        }
+        putchar('\n');
+    }
+    printf("Loaded %zu object definitions and %zu placement slots.\n", objects->definition_count,
+           objects->object_count);
+    puts("Yellow: NAV points. Red: active target object positions. O: all objects, M: toggle markers.\n");
+}
+
+static int check_pixels(SDL_Renderer *renderer, int show_all_objects)
 {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
-    size_t changed = 0, colored = 0;
+    size_t changed = 0, colored = 0, markers = 0, targets = 0, objects = 0;
     int x, y;
     if (surface == NULL) {
         fprintf(stderr, "Cannot allocate test image: %s\n", SDL_GetError());
@@ -131,13 +241,21 @@ static int check_pixels(SDL_Renderer *renderer)
                 ++changed;
                 if (row[x * 4] != row[x * 4 + 1] || row[x * 4 + 1] != row[x * 4 + 2])
                     ++colored;
+                if (row[x * 4] == 255 && row[x * 4 + 1] == 215 && row[x * 4 + 2] == 0)
+                    ++markers;
+                if (row[x * 4] == 255 && row[x * 4 + 1] == 50 && row[x * 4 + 2] == 30)
+                    ++targets;
+                if (row[x * 4] == 0 && row[x * 4 + 1] == 220 && row[x * 4 + 2] == 255)
+                    ++objects;
             }
         }
     }
     SDL_FreeSurface(surface);
-    printf("Rendered %zu terrain pixels, including %zu colored pixels\n", changed, colored);
-    if (changed < 10000 || colored < 1000) {
-        fprintf(stderr, "Terrain render produced too few visible or colored pixels\n");
+    printf("Rendered %zu terrain pixels, %zu colored pixels, %zu nav, %zu target and %zu object pixels\n",
+           changed, colored, markers, targets, objects);
+    if (changed < 10000 || colored < 1000 || markers < 100 || targets < 20
+        || (show_all_objects && objects < 100)) {
+        fprintf(stderr, "Terrain render produced too few visible terrain or marker pixels\n");
         return 0;
     }
     return 1;
@@ -159,25 +277,57 @@ static int save_image(SDL_Renderer *renderer, const char *path)
     return ok;
 }
 
+static int snapshot(SDL_Renderer *renderer, unsigned char *pixels)
+{
+    if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, WIDTH * 4) != 0) {
+        fprintf(stderr, "Cannot read terrain pixels: %s\n", SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = "TV/CDROM.POD";
     const char *output = NULL;
     int check = 0, ok = 0, running = 1, i;
     TvTerrain *terrain;
+    TvMission mission = {0};
+    TvObjects objects = {0};
+    int show_all_objects = 0;
+    int show_markers = 1;
+    long focus = -1;
+    unsigned char *before = NULL, *after = NULL;
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
     SDL_Texture *atlas = NULL;
+    TvModelScene *model_scene = NULL;
     SDL_Event event;
     View view = { 1.0f, 0.0f, 0.0f };
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--check") == 0) check = 1;
+        else if (strcmp(argv[i], "--show-objects") == 0) show_all_objects = 1;
+        else if (strcmp(argv[i], "--hide-markers") == 0) show_markers = 0;
+        else if (strcmp(argv[i], "--focus-object") == 0 && i + 1 < argc) {
+            char *end;
+            const char *value = argv[++i];
+            errno = 0;
+            focus = strtol(value, &end, 10);
+            if (value == end || *end != '\0' || errno || focus < 0) {
+                fprintf(stderr, "Invalid object index: %s\n", value);
+                return 1;
+            }
+        }
         else if (strcmp(argv[i], "--pod") == 0 && i + 1 < argc) path = argv[++i];
         else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc) output = argv[++i];
         else {
-            fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--output FILE.bmp]\n", argv[0]);
+            fprintf(stderr, "Usage: %s [--pod FILE] [--check] [--show-objects] [--hide-markers] [--focus-object ID] [--output FILE.bmp]\n", argv[0]);
             return 1;
         }
+    }
+    if (check && (!show_markers || focus >= 0)) {
+        fprintf(stderr, "--check requires the default view and visible markers\n");
+        return 1;
     }
     terrain = calloc(1, sizeof(*terrain));
     if (terrain == NULL) {
@@ -185,7 +335,28 @@ int main(int argc, char **argv)
         return 1;
     }
     if (!tv_terrain_load(path, terrain)) goto done;
+    if (!tv_mission_load(path, "ARTIC.LVL", &mission)) goto done;
+    if (!tv_objects_load(path, "ARTIC.LVL", &objects)
+        || !tv_objects_validate_targets(&objects, &mission)) goto done;
+    if (focus >= 0) {
+        const TvObject *obj;
+        const TvObjectDefinition *def;
+        double x, z, h;
+        if ((unsigned long)focus >= objects.object_count || !objects.objects[focus].strength) {
+            fprintf(stderr, "Object index %ld is missing or inactive\n", focus);
+            goto done;
+        }
+        obj = &objects.objects[focus];
+        def = &objects.definitions[obj->definition];
+        x = tv_world_offset_to_map(obj->x, def->offset_x);
+        z = tv_world_offset_to_map(obj->z, def->offset_z);
+        h = terrain->heights[(int)z * MAP_SIZE + (int)x];
+        view.zoom = 8.0f;
+        view.pan_x = (float)(-view.zoom * (x - z) * 1.6);
+        view.pan_y = (float)(-view.zoom * (90.0 + (x + z) * 1.05 - h * 0.075 - HEIGHT / 2.0));
+    }
     printf("Loaded Arctic terrain and %zu textures from %s\n", terrain->texture_count, path);
+    print_mission(&mission, &objects);
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         goto done;
@@ -203,10 +374,31 @@ int main(int argc, char **argv)
         goto done;
     }
     atlas = make_atlas(renderer, terrain);
-    if (atlas == NULL || !draw(renderer, terrain, atlas, &view)) goto done;
+    if (atlas == NULL) goto done;
+    model_scene = tv_model_scene_create(path, renderer, terrain, &objects);
+    if (model_scene == NULL) goto done;
+    if (!draw(renderer, terrain, atlas, &view)) goto done;
+    if (check) {
+        before = malloc(WIDTH * HEIGHT * 4);
+        after = malloc(WIDTH * HEIGHT * 4);
+        if (!before || !after) { fprintf(stderr, "Cannot allocate model test images\n"); goto done; }
+        if (!snapshot(renderer, before)) goto done;
+    }
+    if (!tv_model_scene_draw(model_scene, renderer, terrain, &objects,
+                             view.zoom, view.pan_x, view.pan_y)) goto done;
+    if (check) {
+        size_t pixel, changed = 0;
+        if (!snapshot(renderer, after)) goto done;
+        for (pixel = 0; pixel < WIDTH * HEIGHT; ++pixel)
+            if (memcmp(before + pixel * 4, after + pixel * 4, 4) != 0) ++changed;
+        printf("Models changed %zu pixels\n", changed);
+        if (changed < 100) { fprintf(stderr, "Too few model pixels rendered\n"); goto done; }
+    }
+    if (show_markers && (!draw_markers(renderer, terrain, &mission, &view)
+        || !draw_objects(renderer, terrain, &mission, &objects, &view, show_all_objects))) goto done;
     if (output && !save_image(renderer, output)) goto done;
     if (check) {
-        ok = check_pixels(renderer);
+        ok = check_pixels(renderer, show_all_objects);
         goto done;
     }
     if (output) {
@@ -236,22 +428,33 @@ int main(int argc, char **argv)
             case SDLK_UP: view.pan_y += 80; redraw = 1; break;
             case SDLK_DOWN: view.pan_y -= 80; redraw = 1; break;
             case SDLK_0: view = (View){ 1.0f, 0.0f, 0.0f }; redraw = 1; break;
+            case SDLK_o: show_all_objects = !show_all_objects; redraw = 1; break;
+            case SDLK_m: show_markers = !show_markers; redraw = 1; break;
             default: break;
             }
         }
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_EXPOSED)
             redraw = 1;
         if (redraw && running) {
-            if (!draw(renderer, terrain, atlas, &view)) goto done;
+            if (!draw(renderer, terrain, atlas, &view)
+                || !tv_model_scene_draw(model_scene, renderer, terrain, &objects,
+                                        view.zoom, view.pan_x, view.pan_y)
+                || (show_markers && (!draw_markers(renderer, terrain, &mission, &view)
+                    || !draw_objects(renderer, terrain, &mission, &objects, &view, show_all_objects)))) goto done;
             SDL_RenderPresent(renderer);
         }
     }
     ok = 1;
 done:
+    free(before);
+    free(after);
+    tv_model_scene_free(model_scene);
     if (atlas != NULL) SDL_DestroyTexture(atlas);
     if (renderer != NULL) SDL_DestroyRenderer(renderer);
     if (window != NULL) SDL_DestroyWindow(window);
     SDL_Quit();
+    tv_mission_free(&mission);
+    tv_objects_free(&objects);
     tv_terrain_free(terrain);
     free(terrain);
     return ok ? 0 : 1;

@@ -1,4 +1,6 @@
 #include "terrain.h"
+#include "mission.h"
+#include "objects.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +62,34 @@ int main(void)
         {"DATA\\MAP.TEX", list, sizeof(list) - 1},
         {"ART\\ONE.RAW", one, sizeof(one)}, {"ART\\TWO.RAW", two, sizeof(two)}
     };
+    static const unsigned char mission_level[] =
+        "4\nbrief.txt\nmap.raw\nmap.clr\npal.act\nmap.tex\nqke\npup\nani\ntdf\n"
+        "sky\nsky.act\nobjects.def\nroute.nav\n";
+    static const unsigned char briefing[] = "globe.bin\r\npic.raw\r\nSynthetic briefing\r\n\x1a";
+    static const unsigned char nav[] =
+        "4\n6\n-1048576,0,2097152\nspawn\n0,0,8192\n"
+        "0\n1,2,3\ntarget\n2\n7\n9\n"
+        "1\n4,5,6\ntunnel\nnext.lvl\n;extra\n"
+        "3\n7,8,9\ngoal\n";
+    static const unsigned char bad_nav[] = "1\n5\n0,0,0\nboss\n";
+    static const unsigned char def[] =
+        "1\n9,0,100,10,-20,30,base.bin,broke.bin\n"
+        "0,0,0\n0,0,0\n0,0,0\n;NewHit\n0\n!NewAtakRet\n0\n"
+        "Synthetic base\n#New2ndweapon\n0\n%SFX\nnull\nnull\n"
+        "2\n0,100,1000,2000,-3000,0,1,2\n0,0,0,0,0,0,0,0\n";
+    static const unsigned char bad_def[] =
+        "1\n9,0,100,10,-20,30,base.bin,broke.bin\n"
+        "0\n0\n0\n;NewHit\n0\n!NewAtakRet\n0\n"
+        "Synthetic base\n#New2ndweapon\n0\n%SFX\nnull\nnull\n"
+        "1\n7,100,1000,2000,-3000,0,1,2\n";
+    Resource mission_resources[] = {
+        {"LEVELS\\ARTIC.LVL", mission_level, sizeof(mission_level) - 1},
+        {"DATA\\BRIEF.TXT", briefing, sizeof(briefing) - 1},
+        {"DATA\\ROUTE.NAV", nav, sizeof(nav) - 1},
+        {"DATA\\OBJECTS.DEF", def, sizeof(def) - 1}
+    };
+    TvMission mission = {0};
+    TvObjects objects = {0};
     char path[] = "/tmp/velocitor-terrain-test-XXXXXX";
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     int fd = mkstemp(path);
@@ -82,6 +112,39 @@ int main(void)
     CHECK(write_pod(path, resources, sizeof(resources) / sizeof(resources[0])));
     CHECK(!tv_terrain_load(path, terrain));
     CHECK(terrain->textures == NULL);
+    CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));
+    CHECK(tv_mission_load(path, "artic.lvl", &mission));
+    CHECK(strcmp(mission.briefing, "Synthetic briefing\n") == 0);
+    CHECK(mission.waypoint_count == 4 && mission.waypoints[0].yaw == 8192);
+    CHECK(mission.waypoints[1].target_count == 2 && mission.waypoints[1].target_ids[1] == 9);
+    CHECK(strcmp(mission.waypoints[2].destination, "next.lvl") == 0);
+    CHECK(mission.waypoints[3].type == 3);
+    CHECK(tv_world_to_map(mission.waypoints[0].x) == 255.0f);
+    CHECK(tv_world_to_map(mission.waypoints[0].z) == 2.0f);
+    CHECK(tv_world_to_map(-1) < 256.0);
+    CHECK(tv_world_offset_to_map(-1048576, 1048576) == 0.0);
+    CHECK(tv_objects_load(path, "ARTIC.LVL", &objects));
+    CHECK(objects.definition_count == 1 && objects.object_count == 2);
+    CHECK(objects.definitions[0].offset_y == -20);
+    CHECK(strcmp(objects.definitions[0].model, "base.bin") == 0);
+    CHECK(strcmp(objects.definitions[0].description, "Synthetic base") == 0);
+    CHECK(objects.objects[0].x == 1000 && objects.objects[0].z == -3000);
+    CHECK(!tv_objects_validate_targets(&objects, &mission));
+    mission.waypoints[1].target_ids[0] = 0;
+    mission.waypoints[1].target_ids[1] = 1;
+    CHECK(tv_objects_validate_targets(&objects, &mission));
+    tv_objects_free(&objects);
+    tv_mission_free(&mission);
+    mission_resources[3].data = bad_def;
+    mission_resources[3].size = sizeof(bad_def) - 1;
+    CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));
+    CHECK(!tv_objects_load(path, "ARTIC.LVL", &objects));
+    CHECK(objects.objects == NULL && objects.definitions == NULL);
+    mission_resources[2].data = bad_nav;
+    mission_resources[2].size = sizeof(bad_nav) - 1;
+    CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));
+    CHECK(!tv_mission_load(path, "artic.lvl", &mission));
+    CHECK(mission.waypoints == NULL && mission.briefing == NULL);
     tiles[123] = 1;
     resources[5].size = 32;
     CHECK(write_pod(path, resources, sizeof(resources) / sizeof(resources[0])));

@@ -1,0 +1,306 @@
+#include "model_render.h"
+#include "model.h"
+#include "text_resource.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { WIDTH = 1024, HEIGHT = 768 };
+typedef struct {
+    char name[33];
+    SDL_Texture *texture;
+} ModelTexture;
+struct TvModelScene {
+    TvModel *models;
+    size_t model_count;
+    ModelTexture *textures;
+    size_t texture_count;
+};
+
+static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvPod *pod,
+                                SDL_Renderer *renderer, const TvTerrain *terrain,
+                                const char *name)
+{
+    char resource[33];
+    const TvPodEntry *entry;
+    unsigned char *pixels;
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    ModelTexture *new_textures;
+    size_t i;
+    int side, x, y;
+    if (!tv_resource_name(resource, "ART\\", name)) return NULL;
+    for (i = 0; i < scene->texture_count; ++i)
+        if (strcmp(scene->textures[i].name, resource) == 0) return scene->textures[i].texture;
+    entry = tv_pod_find(pod, resource);
+    if (!entry || (entry->size != 4096 && entry->size != 65536)) {
+        fprintf(stderr, "Missing or unsupported model texture: %s\n", resource);
+        return NULL;
+    }
+    pixels = malloc(entry->size);
+    if (!pixels) { fprintf(stderr, "Cannot allocate model texture\n"); return NULL; }
+    if (!tv_pod_read_entry(path, entry, pixels, entry->size)) {
+        fprintf(stderr, "Cannot read model texture: %s\n", resource);
+        free(pixels);
+        return NULL;
+    }
+    side = entry->size == 4096 ? 64 : 256;
+    surface = SDL_CreateRGBSurfaceWithFormat(0, side, side, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        fprintf(stderr, "Cannot create model texture surface: %s\n", SDL_GetError());
+        free(pixels);
+        return NULL;
+    }
+    for (y = 0; y < side; ++y) {
+        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
+        for (x = 0; x < side; ++x) {
+            unsigned char index = pixels[y * side + x];
+            memcpy(row + x * 4, terrain->palette + index * 3, 3);
+            row[x * 4 + 3] = 255;
+        }
+    }
+    free(pixels);
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+    if (!texture) {
+        fprintf(stderr, "Cannot create model texture: %s\n", SDL_GetError());
+        return NULL;
+    }
+    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest) != 0) {
+        fprintf(stderr, "Cannot configure model texture: %s\n", SDL_GetError());
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    new_textures = realloc(scene->textures, (scene->texture_count + 1) * sizeof(*new_textures));
+    if (!new_textures) {
+        fprintf(stderr, "Cannot allocate model texture list\n");
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    scene->textures = new_textures;
+    strcpy(scene->textures[scene->texture_count].name, resource);
+    scene->textures[scene->texture_count++].texture = texture;
+    return texture;
+}
+
+TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
+                                    const TvTerrain *terrain, const TvObjects *objects)
+{
+    TvPod pod = {0};
+    TvModelScene *scene = calloc(1, sizeof(*scene));
+    size_t i, j;
+    if (!scene) { fprintf(stderr, "Cannot allocate model scene\n"); return NULL; }
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open model archive: %s\n", path);
+        goto fail;
+    }
+    scene->model_count = objects->definition_count;
+    scene->models = calloc(scene->model_count, sizeof(*scene->models));
+    if (scene->model_count && !scene->models) {
+        fprintf(stderr, "Cannot allocate model list\n");
+        goto fail;
+    }
+    for (i = 0; i < scene->model_count; ++i) {
+        TvModel *model = &scene->models[i];
+        if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
+        model->object_logic = objects->definitions[i].logic;
+        for (j = 0; j < model->face_count; ++j) {
+            if (model->faces[j].textured
+                && !get_texture(scene, path, &pod, renderer, terrain, model->faces[j].texture))
+                goto fail;
+        }
+    }
+    printf("Loaded %zu object models and %zu model textures\n", scene->model_count,
+           scene->texture_count);
+    tv_pod_free(&pod);
+    return scene;
+fail:
+    tv_pod_free(&pod);
+    tv_model_scene_free(scene);
+    return NULL;
+}
+
+typedef struct {
+    size_t index;
+    double depth;
+} ObjectOrder;
+
+static int compare_depth(const void *a, const void *b)
+{
+    const ObjectOrder *left = a, *right = b;
+    return (left->depth > right->depth) - (left->depth < right->depth);
+}
+
+static SDL_Texture *lookup_texture(TvModelScene *scene, const char *name)
+{
+    char resource[33];
+    size_t i;
+    if (!tv_resource_name(resource, "ART\\", name)) return NULL;
+    for (i = 0; i < scene->texture_count; ++i)
+        if (strcmp(scene->textures[i].name, resource) == 0) return scene->textures[i].texture;
+    fprintf(stderr, "Model texture was not loaded: %s\n", resource);
+    return NULL;
+}
+
+static double nearest_delta(double value)
+{
+    return value - floor((value + 128.0) / 256.0) * 256.0;
+}
+
+int tv_model_scene_draw_flight(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvObjects *objects,
+                               const TvFlightCamera *camera)
+{
+    ObjectOrder *order = malloc(objects->object_count * sizeof(*order));
+    size_t i, j, k, count = 0;
+    if (objects->object_count && !order) {
+        fprintf(stderr, "Cannot allocate flight object order\n");
+        return 0;
+    }
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObject *obj = &objects->objects[i];
+        const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        double dx = nearest_delta(tv_world_offset_to_map(obj->x, def->offset_x) - camera->x);
+        double dz = nearest_delta(tv_world_offset_to_map(obj->z, def->offset_z) - camera->z);
+        if (!obj->strength || dx * dx + dz * dz > 20 * 20) continue;
+        order[count++] = (ObjectOrder){i, -(dx * dx + dz * dz)};
+    }
+    qsort(order, count, sizeof(*order), compare_depth);
+    for (i = 0; i < count; ++i) {
+        const TvObject *obj = &objects->objects[order[i].index];
+        const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        const TvModel *model = &scene->models[obj->definition];
+        double mx = tv_world_offset_to_map(obj->x, def->offset_x);
+        double mz = tv_world_offset_to_map(obj->z, def->offset_z);
+        double x = camera->x + nearest_delta(mx - camera->x);
+        double z = camera->z + nearest_delta(mz - camera->z);
+        double h = terrain->heights[(int)mz * TV_MAP_SIZE + (int)mx] / 32.0
+                 + def->offset_y / 1048576.0;
+        double angle = obj->yaw * (6.283185307179586 / 65536.0);
+        double cy = cos(angle), sy = sin(angle);
+        for (j = 0; j < model->face_count; ++j) {
+            const TvModelFace *face = &model->faces[j];
+            TvFlightVertex points[8];
+            SDL_Texture *texture = NULL;
+            SDL_Color color = {255, 255, 255, 255};
+            if (face->textured) {
+                texture = lookup_texture(scene, face->texture);
+                if (!texture) { free(order); return 0; }
+            } else {
+                int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
+                color.r = terrain->palette[index * 3];
+                color.g = terrain->palette[index * 3 + 1];
+                color.b = terrain->palette[index * 3 + 2];
+            }
+            for (k = 0; k < face->corner_count; ++k) {
+                const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
+                double vx = (double)v->x / model->scale / 16.0;
+                double vy = (double)v->y / model->scale / 16.0;
+                double vz = (double)v->z / model->scale / 16.0;
+                points[k] = (TvFlightVertex){x + vx * cy + vz * sy, h + vy,
+                    z - vx * sy + vz * cy, face->corners[k].u / 16777216.0f,
+                    face->corners[k].v / 16777216.0f};
+            }
+            if (!tv_flight_polygon(renderer, texture, camera, points, face->corner_count, color)) {
+                free(order);
+                return 0;
+            }
+        }
+    }
+    free(order);
+    return 1;
+}
+
+int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
+                        const TvTerrain *terrain, const TvObjects *objects,
+                        float zoom, float pan_x, float pan_y)
+{
+    ObjectOrder *order = malloc(objects->object_count * sizeof(*order));
+    size_t i, j, k, count = 0, triangles = 0;
+    if (objects->object_count && !order) {
+        fprintf(stderr, "Cannot allocate object drawing order\n");
+        return 0;
+    }
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObject *obj = &objects->objects[i];
+        const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        if (obj->strength == 0) continue;
+        order[count].index = i;
+        order[count++].depth = tv_world_offset_to_map(obj->x, def->offset_x)
+                             + tv_world_offset_to_map(obj->z, def->offset_z);
+    }
+    qsort(order, count, sizeof(*order), compare_depth);
+    for (i = 0; i < count; ++i) {
+        const TvObject *obj = &objects->objects[order[i].index];
+        const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        const TvModel *model = &scene->models[obj->definition];
+        double x = tv_world_offset_to_map(obj->x, def->offset_x);
+        double z = tv_world_offset_to_map(obj->z, def->offset_z);
+        double h = terrain->heights[(int)z * TV_MAP_SIZE + (int)x] / 32.0
+                 + def->offset_y / 1048576.0;
+        double angle = obj->yaw * (6.283185307179586 / 65536.0);
+        double cy = cos(angle), sy = sin(angle);
+        for (j = 0; j < model->face_count; ++j) {
+            const TvModelFace *face = &model->faces[j];
+            SDL_Vertex vertices[18];
+            SDL_Vertex corners[8];
+            SDL_Texture *texture = NULL;
+            SDL_Color color = {255, 255, 255, 255};
+            int n = 0;
+            if (face->textured) {
+                texture = lookup_texture(scene, face->texture);
+                if (!texture) { free(order); return 0; }
+            } else {
+                int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
+                color.r = terrain->palette[index * 3];
+                color.g = terrain->palette[index * 3 + 1];
+                color.b = terrain->palette[index * 3 + 2];
+            }
+            for (k = 0; k < face->corner_count; ++k) {
+                const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
+                double vx = (double)v->x / model->scale / 16.0;
+                double vy = (double)v->y / model->scale / 16.0;
+                double vz = (double)v->z / model->scale / 16.0;
+                double wx = x + vx * cy + vz * sy;
+                double wz = z - vx * sy + vz * cy;
+                corners[k].position.x = (float)(WIDTH / 2.0 + zoom * (wx - wz) * 1.6 + pan_x);
+                corners[k].position.y = (float)(HEIGHT / 2.0 + zoom * (90.0 + (wx + wz) * 1.05
+                                                  - (h + vy) * 2.4 - HEIGHT / 2.0) + pan_y);
+                corners[k].color = color;
+                corners[k].tex_coord.x = face->corners[k].u / 16777216.0f;
+                corners[k].tex_coord.y = face->corners[k].v / 16777216.0f;
+            }
+            for (k = 1; k + 1 < face->corner_count; ++k) {
+                vertices[n++] = corners[0];
+                vertices[n++] = corners[k];
+                vertices[n++] = corners[k + 1];
+            }
+            if (SDL_RenderGeometry(renderer, texture, vertices, n, NULL, 0) != 0) {
+                fprintf(stderr, "Cannot render model: %s\n", SDL_GetError());
+                free(order);
+                return 0;
+            }
+            triangles += (size_t)n / 3;
+        }
+    }
+    free(order);
+    if (!triangles) {
+        fprintf(stderr, "No model triangles to render\n");
+        return 0;
+    }
+    return 1;
+}
+
+void tv_model_scene_free(TvModelScene *scene)
+{
+    size_t i;
+    if (!scene) return;
+    if (scene->models)
+        for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
+    for (i = 0; i < scene->texture_count; ++i) SDL_DestroyTexture(scene->textures[i].texture);
+    free(scene->models);
+    free(scene->textures);
+    free(scene);
+}

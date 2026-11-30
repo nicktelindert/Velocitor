@@ -1,0 +1,170 @@
+#include "model.h"
+#include "text_resource.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t read32(const unsigned char *data)
+{
+    return (uint32_t)data[0] | (uint32_t)data[1] << 8
+        | (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
+}
+
+static int32_t signed32(const unsigned char *data)
+{
+    uint32_t value = read32(data);
+    return value <= INT32_MAX ? (int32_t)value : -1 - (int32_t)(UINT32_MAX - value);
+}
+
+static int take(size_t *pos, size_t size, size_t amount)
+{
+    if (*pos > size || amount > size - *pos) return 0;
+    *pos += amount;
+    return 1;
+}
+
+int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
+{
+    size_t pos, i, face_capacity = 0;
+    int32_t first, color = 0;
+    char texture[17] = {0};
+    int ended = 0;
+    if (!data || !model) return 0;
+    memset(model, 0, sizeof(*model));
+    if (size < 20 || read32(data) != 0x14 || read32(data + 8) != 2) goto invalid;
+    model->scale = signed32(data + 4);
+    first = signed32(data + 12);
+    model->vertex_count = read32(data + 16);
+    if (model->scale <= 0 || model->vertex_count == 0
+        || model->vertex_count > (size - 20) / 12) goto invalid;
+    model->vertices = calloc(model->vertex_count, sizeof(*model->vertices));
+    if (!model->vertices) {
+        fprintf(stderr, "Cannot allocate model vertices\n");
+        goto fail;
+    }
+    for (i = 0; i < model->vertex_count; ++i) {
+        model->vertices[i].x = signed32(data + 20 + i * 12);
+        model->vertices[i].y = signed32(data + 24 + i * 12);
+        model->vertices[i].z = signed32(data + 28 + i * 12);
+    }
+    pos = 20 + model->vertex_count * 12;
+    while (take(&pos, size, 4)) {
+        uint32_t op = read32(data + pos - 4);
+        if (op == 0) { ended = 1; break; }
+        if (op == 0x17) {
+            if (!take(&pos, size, 8)) goto invalid;
+        } else if (op == 0x0d) {
+            if (!take(&pos, size, 20)) goto invalid;
+            memcpy(texture, data + pos - 16, 16);
+            texture[16] = '\0';
+            if (!texture[0]) goto invalid;
+        } else if (op == 0x1d) {
+            uint32_t count;
+            if (!take(&pos, size, 24)) goto invalid;
+            count = read32(data + pos - 20);
+            if (count == 0 || count > (size - pos) / 32) goto invalid;
+            memcpy(texture, data + pos, 16);
+            texture[16] = '\0';
+            if (!texture[0] || !take(&pos, size, (size_t)count * 32)) goto invalid;
+        } else if (op == 0x0a) {
+            if (!take(&pos, size, 4)) goto invalid;
+            color = signed32(data + pos - 4);
+        } else if (op == 0x18 || op == 0x0e || op == 0x19) {
+            TvModelFace *face;
+            uint32_t count;
+            size_t stride = op == 0x19 ? 4 : 12;
+            if (!take(&pos, size, 20)) goto invalid;
+            count = read32(data + pos - 20);
+            if (count < 3 || count > 8 || count > (size - pos) / stride) goto invalid;
+            if (face_capacity == model->face_count) {
+                TvModelFace *grown;
+                size_t next = face_capacity ? face_capacity * 2 : 64;
+                grown = realloc(model->faces, next * sizeof(*model->faces));
+                if (!grown) {
+                    fprintf(stderr, "Cannot allocate model faces\n");
+                    goto fail;
+                }
+                model->faces = grown;
+                face_capacity = next;
+            }
+            face = &model->faces[model->face_count++];
+            memset(face, 0, sizeof(*face));
+            face->corner_count = count;
+            face->textured = op != 0x19;
+            face->color = color;
+            memcpy(face->texture, texture, sizeof(texture));
+            if (face->textured && !texture[0]) goto invalid;
+            for (i = 0; i < count; ++i) {
+                int64_t index = (int64_t)signed32(data + pos) - first;
+                if (index < 0 || (uint64_t)index >= model->vertex_count) goto invalid;
+                face->corners[i].vertex = (uint32_t)index;
+                if (face->textured) {
+                    face->corners[i].u = signed32(data + pos + 4);
+                    face->corners[i].v = signed32(data + pos + 8);
+                }
+                pos += stride;
+            }
+        } else {
+            fprintf(stderr, "Unsupported model command 0x%x at byte %zu\n", op, pos - 4);
+            goto fail;
+        }
+    }
+    if (!ended || !model->face_count) goto invalid;
+    return 1;
+invalid:
+    fprintf(stderr, "Invalid or truncated model data\n");
+fail:
+    tv_model_free(model);
+    return 0;
+}
+
+int tv_model_load(const char *path, const TvPod *pod, const char *name, TvModel *model)
+{
+    char resource[33], frame[17];
+    const TvPodEntry *entry;
+    unsigned char *data = NULL;
+    int ok = 0, depth;
+    if (!path || !pod || !name || !model) return 0;
+    memset(model, 0, sizeof(*model));
+    if (!tv_resource_name(resource, "MODELS\\", name)) return 0;
+    for (depth = 0; depth < 2; ++depth) {
+        entry = tv_pod_find(pod, resource);
+        if (!entry || entry->size < 20 || entry->size > 4 * 1024 * 1024) {
+            fprintf(stderr, "Missing or invalid model: %s\n", resource);
+            goto done;
+        }
+        data = malloc(entry->size);
+        if (!data) { fprintf(stderr, "Cannot allocate model: %s\n", resource); goto done; }
+        if (!tv_pod_read_entry(path, entry, data, entry->size)) {
+            fprintf(stderr, "Cannot read model: %s\n", resource);
+            goto done;
+        }
+        if (read32(data) != 0x20) {
+            ok = tv_model_parse(data, entry->size, model);
+            if (!ok) fprintf(stderr, "Failed to parse model: %s\n", resource);
+            goto done;
+        }
+        if (entry->size < 40 || read32(data + 8) == 0) {
+            fprintf(stderr, "Invalid model animation: %s\n", resource);
+            goto done;
+        }
+        memcpy(frame, data + 24, 16);
+        frame[16] = '\0';
+        free(data);
+        data = NULL;
+        if (!tv_resource_name(resource, "MODELS\\", frame)) goto done;
+    }
+    fprintf(stderr, "Nested model animations are unsupported: %s\n", resource);
+done:
+    free(data);
+    return ok;
+}
+
+void tv_model_free(TvModel *model)
+{
+    if (!model) return;
+    free(model->vertices);
+    free(model->faces);
+    memset(model, 0, sizeof(*model));
+}

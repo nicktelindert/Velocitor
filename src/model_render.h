@@ -1,0 +1,21 @@
+#ifndef TV_MODEL_RENDER_H
+#define TV_MODEL_RENDER_H
+
+#include "objects.h"
+#include "terrain.h"
+#include "flight.h"
+#include <SDL.h>
+
+typedef struct TvModelScene TvModelScene;
+
+TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
+                                    const TvTerrain *terrain, const TvObjects *objects);
+int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
+                        const TvTerrain *terrain, const TvObjects *objects,
+                        float zoom, float pan_x, float pan_y);
+void tv_model_scene_free(TvModelScene *scene);
+int tv_model_scene_draw_flight(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvObjects *objects,
+                               const TvFlightCamera *camera);
+
+#endif

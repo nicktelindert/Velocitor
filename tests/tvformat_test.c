@@ -1,4 +1,7 @@
 #include "tv_data.h"
+#include "mission.h"
+#include "objects.h"
+#include "model.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +79,9 @@ static int real_data(void)
     const TvPodEntry *entry;
     unsigned char level[291];
     unsigned char heightmap[256 * 256];
+    TvMission mission = {0};
+    TvObjects objects = {0};
+    TvModel model = {0};
     CHECK(tv_vox_read("TV/GEIGER.VOX", &vox));
     CHECK(vox.entry_count == 1 && strcmp(vox.title, "Hidden Mission") == 0);
     CHECK(strcmp(vox.entries[0].level_name, "geiger.lvl") == 0);
@@ -98,7 +104,39 @@ static int real_data(void)
     CHECK(tv_pod_read_entry("TV/CDROM.POD", entry, heightmap, sizeof(heightmap)));
     CHECK(heightmap[0] == 0x55 && heightmap[1] == 0x54);
     CHECK(heightmap[113 * 256 + 113] == 255);
+    CHECK(tv_model_load("TV/CDROM.POD", &pod, "icebasee.bin", &model));
+    CHECK(model.vertex_count == 134 && model.face_count == 200 && model.scale == 2867);
+    CHECK(strcmp(model.faces[0].texture, "GRATE2.RAW") == 0);
+    tv_model_free(&model);
+    CHECK(tv_model_load("TV/CDROM.POD", &pod, "commlowa.bin", &model));
+    CHECK(model.vertex_count == 91 && model.face_count == 147);
+    tv_model_free(&model);
     tv_pod_free(&pod);
+    CHECK(tv_mission_load("TV/CDROM.POD", "artic.lvl", &mission));
+    CHECK(strstr(mission.briefing, "OBJECTIVE: Ymir") != NULL);
+    CHECK(mission.waypoint_count == 9);
+    CHECK(mission.waypoints[0].type == 6 && mission.waypoints[0].x == 6815744);
+    CHECK(tv_world_to_map(mission.waypoints[0].z) == 248.5f);
+    CHECK(mission.waypoints[1].type == 0 && mission.waypoints[1].target_ids[0] == 5);
+    CHECK(mission.waypoints[3].type == 1
+          && strcmp(mission.waypoints[3].destination, "artic-t1.lvl") == 0);
+    CHECK(mission.waypoints[8].type == 3);
+    CHECK(tv_objects_load("TV/CDROM.POD", "artic.lvl", &objects));
+    CHECK(objects.definition_count == 16 && objects.object_count == 476);
+    CHECK(tv_objects_validate_targets(&objects, &mission));
+    CHECK(objects.objects[5].definition == 6 && objects.objects[5].x == 8904312);
+    CHECK(strcmp(objects.definitions[6].model, "icebasee.bin") == 0);
+    CHECK(strstr(objects.definitions[6].description, "PowerStation") != NULL);
+    CHECK(objects.objects[6].definition == 5 && objects.objects[6].z == 9997568);
+    CHECK(strcmp(objects.definitions[5].model, "commlowa.bin") == 0);
+    tv_objects_free(&objects);
+    tv_mission_free(&mission);
+    CHECK(tv_mission_load("TV/CDROM.POD", "canyon.lvl", &mission));
+    CHECK(mission.waypoint_count == 6 && mission.waypoints[1].type == 2);
+    tv_mission_free(&mission);
+    CHECK(tv_mission_load("TV/CDROM.POD", "artic3.lvl", &mission));
+    CHECK(mission.waypoint_count == 8 && mission.waypoints[4].target_count == 2);
+    tv_mission_free(&mission);
     CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
     CHECK(pod.entry_count == 340);
     CHECK(strcmp(pod.entries[0].name, "ART\\ALSHPTXT.RAW") == 0);
