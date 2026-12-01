@@ -669,6 +669,38 @@ static int check_obstacle_rules(void)
     return 0;
 }
 
+static int check_level_portals(SDL_Renderer *renderer)
+{
+    TvTunnelFlight tunnel = {0};
+    TvFlightCamera camera = {0}, previous = {0};
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    size_t i;
+    CHECK(terrain && tv_terrain_load_level("TV/CDROM.POD", "ALIEN.LVL", terrain));
+    CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "ALIEN.LVL", 0, renderer, terrain));
+    CHECK(!tunnel.portals.count && !tunnel.tunnel.count);
+    CHECK(tv_tunnel_surface_clearance(&tunnel, terrain, &camera) == TV_FLIGHT_SURFACE_CLEARANCE);
+    CHECK(!tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera));
+    CHECK(tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &camera));
+    tv_tunnel_flight_free(&tunnel);
+    tv_terrain_free(terrain);
+    CHECK(tv_terrain_load_level("TV/CDROM.POD", "ARTIC6.LVL", terrain));
+    for (i = 0; i < 4; ++i) {
+        CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "ARTIC6.LVL", i, renderer, terrain));
+        CHECK(tunnel.portal_index == i && tunnel.portals.count == 4 && tunnel.tunnel.count);
+        camera.x = tv_world_to_map(tunnel.portals.portals[i].entrance[0]);
+        camera.z = tv_world_to_map(tunnel.portals.portals[i].entrance[2]);
+        camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 2;
+        camera.pitch = -1.5707963267948966;
+        CHECK(tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &camera));
+        tv_tunnel_flight_free(&tunnel);
+    }
+    CHECK(!tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "ARTIC6.LVL", 4, renderer, terrain));
+    CHECK(!tunnel.portals.portals && !tunnel.tunnel.segments);
+    tv_terrain_free(terrain);
+    free(terrain);
+    return 0;
+}
+
 static int shot_collision(void *context, const TvFlightCamera *previous,
                            TvFlightCamera *position, int32_t damage)
 {
@@ -1161,7 +1193,10 @@ int main(int argc, char **argv)
         free(real_terrain);
     }
     if (!vulkan) CHECK(check_near_wall(renderer) == 0);
-    if (argc > 1 && strcmp(argv[1], "--real-data") == 0) CHECK(real_data(renderer) == 0);
+    if (argc > 1 && strcmp(argv[1], "--real-data") == 0) {
+        CHECK(real_data(renderer) == 0);
+        CHECK(check_level_portals(renderer) == 0);
+    }
     SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_FreeSurface(surface);

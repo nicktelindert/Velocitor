@@ -18,9 +18,11 @@ struct TvNotice {
     SDL_Texture *checkpoint;
     SDL_Texture *shield, *ion, *afterburner;
     SDL_Texture *complete;
+    SDL_Texture *core;
     int target_width, checkpoint_width;
     int shield_width, ion_width, afterburner_width;
     int complete_width;
+    int core_width;
 };
 
 static int parse_font(const unsigned char *index, size_t index_size, size_t font_size,
@@ -146,8 +148,9 @@ TvNotice *tv_notice_load(const char *path, SDL_Renderer *renderer)
     notice->ion = make_message(renderer, "I.O.N. (2)", glyphs, font, palette, &notice->ion_width);
     notice->afterburner = make_message(renderer, "Afterburner!", glyphs, font, palette, &notice->afterburner_width);
     notice->complete = make_message(renderer, "Mission Complete", glyphs, font, palette, &notice->complete_width);
+    notice->core = make_message(renderer, "Power Core!", glyphs, font, palette, &notice->core_width);
     if (!notice->target || !notice->checkpoint || !notice->shield || !notice->ion || !notice->afterburner
-        || !notice->complete) {
+        || !notice->complete || !notice->core) {
         fprintf(stderr, "Cannot create mission notice textures: %s\n", SDL_GetError());
         goto fail;
     }
@@ -187,6 +190,9 @@ int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice
     } else if (message == TV_ROUTE_MISSION_COMPLETE) {
         texture = notice->complete;
         text_width = notice->complete_width;
+    } else if (message == TV_ROUTE_POWER_CORE) {
+        texture = notice->core;
+        text_width = notice->core_width;
     } else {
         fprintf(stderr, "Unknown mission notice %d\n", (int)message);
         return 0;
@@ -214,5 +220,6 @@ void tv_notice_free(TvNotice *notice)
     if (notice->ion) SDL_DestroyTexture(notice->ion);
     if (notice->afterburner) SDL_DestroyTexture(notice->afterburner);
     if (notice->complete) SDL_DestroyTexture(notice->complete);
+    if (notice->core) SDL_DestroyTexture(notice->core);
     free(notice);
 }

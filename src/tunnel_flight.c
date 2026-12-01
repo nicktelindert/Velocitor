@@ -148,6 +148,12 @@ done:
 int tv_tunnel_flight_load(TvTunnelFlight *flight, const char *path, SDL_Renderer *renderer,
                           const TvTerrain *terrain)
 {
+    return tv_tunnel_flight_load_level(flight, path, "ARTIC.LVL", 0, renderer, terrain);
+}
+
+int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const char *level,
+                                size_t portal, SDL_Renderer *renderer, const TvTerrain *terrain)
+{
     TvPod pod = {0};
     TextFile descriptor = {0}, list = {0};
     char name[33], line[256], palette_name[33] = {0}, list_name[33] = {0};
@@ -157,18 +163,20 @@ int tv_tunnel_flight_load(TvTunnelFlight *flight, const char *path, SDL_Renderer
     size_t i;
     int ok = 0;
     memset(flight, 0, sizeof(*flight));
-    if (!tv_tunnel_portals_load(path, "ARTIC.LVL", &flight->portals)) goto done;
-    if (flight->portals.count != 1) {
-        fprintf(stderr, "Expected one Arctic tunnel, found %zu\n", flight->portals.count);
+    if (!tv_tunnel_portals_load(path, level, &flight->portals)) goto done;
+    if (!flight->portals.count && !portal) { ok = 1; goto done; }
+    if (portal >= flight->portals.count) {
+        fprintf(stderr, "Invalid tunnel index %zu for %s\n", portal, level);
         goto done;
     }
-    if (!tv_tunnel_load(path, flight->portals.portals[0].level, &flight->tunnel)
+    flight->portal_index = portal;
+    if (!tv_tunnel_load(path, flight->portals.portals[portal].level, &flight->tunnel)
         || !flight->tunnel.count) {
-        fprintf(stderr, "Cannot load Arctic tunnel geometry\n");
+        fprintf(stderr, "Cannot load tunnel geometry for %s\n", level);
         goto done;
     }
     if (!tv_pod_read(path, &pod)
-        || !tv_resource_name(name, "LEVELS\\", flight->portals.portals[0].level)
+        || !tv_resource_name(name, "LEVELS\\", flight->portals.portals[portal].level)
         || !tv_read_text(path, &pod, name, &descriptor)) goto done;
     for (i = 0; i <= 5; ++i) {
         if (!tv_next_line(&descriptor, line, sizeof(line))) {
@@ -213,9 +221,9 @@ int tv_tunnel_flight_load(TvTunnelFlight *flight, const char *path, SDL_Renderer
             goto done;
         }
     }
-    if (!tv_resource_name(name, "ART\\", flight->portals.portals[0].entrance_mouth)
+    if (!tv_resource_name(name, "ART\\", flight->portals.portals[portal].entrance_mouth)
         || !(flight->mouth = load_texture(path, &pod, renderer, name, terrain->palette, 1))) goto done;
-    if (!tv_resource_name(name, "ART\\", flight->portals.portals[0].exit_mouth)
+    if (!tv_resource_name(name, "ART\\", flight->portals.portals[portal].exit_mouth)
         || !(flight->exit_mouth = load_texture(path, &pod, renderer, name, terrain->palette, 0))) goto done;
     if (!load_obstacle_models(flight, path, renderer)) goto done;
     ok = 1;
@@ -258,8 +266,10 @@ double tv_tunnel_surface_clearance(const TvTunnelFlight *flight, const TvTerrain
                                    const TvFlightCamera *camera)
 {
     Vec origin, right, up, forward, p, direction;
-    const TvTunnelSegment *s = &flight->tunnel.segments[0];
-    frame(terrain, flight->portals.portals[0].entrance, 1, &origin, &right, &up, &forward);
+    const TvTunnelSegment *s;
+    if (!flight->tunnel.count) return TV_FLIGHT_SURFACE_CLEARANCE;
+    s = &flight->tunnel.segments[0];
+    frame(terrain, flight->portals.portals[flight->portal_index].entrance, 1, &origin, &right, &up, &forward);
     p = relative_to_portal(camera, origin);
     direction = (Vec){sin(camera->yaw) * cos(camera->pitch), sin(camera->pitch),
                       cos(camera->yaw) * cos(camera->pitch)};
@@ -274,8 +284,10 @@ int tv_tunnel_try_enter(TvTunnelFlight *flight, const TvTerrain *terrain,
 {
     Vec origin, right, up, forward, p, old, hit, direction;
     double before, after, t;
-    const TvTunnelSegment *s = &flight->tunnel.segments[0];
-    frame(terrain, flight->portals.portals[0].entrance, 1, &origin, &right, &up, &forward);
+    const TvTunnelSegment *s;
+    if (!flight->tunnel.count) return 0;
+    s = &flight->tunnel.segments[0];
+    frame(terrain, flight->portals.portals[flight->portal_index].entrance, 1, &origin, &right, &up, &forward);
     p = relative_to_portal(camera, origin);
     old = relative_to_portal(previous, origin);
     direction = (Vec){sin(camera->yaw) * cos(camera->pitch), sin(camera->pitch),
@@ -561,7 +573,7 @@ int tv_tunnel_advance(TvTunnelFlight *flight, const TvTerrain *terrain, TvFlight
         }
         return 0;
     }
-    frame(terrain, flight->portals.portals[0].exit, 0, &origin, &right, &up, &forward);
+    frame(terrain, flight->portals.portals[flight->portal_index].exit, 0, &origin, &right, &up, &forward);
     lx = camera->x - last->x1 / 4096.0;
     ly = camera->y - last->y1 / 4096.0;
     local_x = sin(camera->yaw) * cos(camera->pitch);
@@ -997,7 +1009,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     double ry = (exit ? s->end_ry : s->start_ry) / 4096.0;
     int i;
     const double corners[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}};
-    const TvTunnelPortal *portal = &flight->portals.portals[0];
+    const TvTunnelPortal *portal = &flight->portals.portals[flight->portal_index];
     if (!(exit ? portal->exit_mode : portal->entrance_mode)) return 1;
     frame(terrain, exit ? portal->exit : portal->entrance, 1, &origin, &right, &up, &forward);
     origin.x = camera->x + wrap_delta(origin.x - camera->x);
@@ -1101,6 +1113,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
 int tv_tunnel_draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                          const TvTerrain *terrain, const TvFlightCamera *camera)
 {
+    if (!flight->tunnel.count) return 1;
     return draw_mouth(flight, renderer, terrain, camera, 0)
         && draw_mouth(flight, renderer, terrain, camera, 1);
 }

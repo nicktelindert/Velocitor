@@ -128,6 +128,26 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_n) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_ESCAPE);
     CHECK(key(&f, SDLK_y) == TV_FRONT_EXIT);
+    f.has_next = 1;
+    tv_frontend_complete(&f, (TvDebrief){0});
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEXT_LEVEL && f.screen == TV_FRONT_DEBRIEF);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NEXT_LEVEL);
+    tv_frontend_begin_level(&f, 0);
+    CHECK(f.screen == TV_FRONT_FLIGHT && f.has_game);
+    f.story = "STORY"; f.briefing = "BRIEFING";
+    tv_frontend_begin_level(&f, 1);
+    CHECK(f.screen == TV_FRONT_STORY);
+    f.story = "";
+    tv_frontend_begin_level(&f, 1);
+    CHECK(f.screen == TV_FRONT_BRIEFING);
+    f.briefing = "";
+    tv_frontend_begin_level(&f, 1);
+    CHECK(f.screen == TV_FRONT_FLIGHT);
+    f.story = f.briefing = NULL;
+    f.screen = TV_FRONT_LEVEL_ERROR; f.has_game = 0;
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN && !f.has_game);
+    f.screen = TV_FRONT_LEVEL_ERROR;
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     tv_frontend_init(&f, &scene);
     SDL_zero(event);
     event.type = SDL_MOUSEBUTTONDOWN;
@@ -193,7 +213,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
     CHECK(tv_frontend_load(&f, "TV/STARTUP.POD", "TV/CDROM.POD", "ARTIC.LVL", renderer));
     CHECK(strstr(f.briefing, "OBJECTIVE: YMIR") && strlen(f.story) > 400);
     CHECK(!strcmp(f.briefing_model, "globe.bin") && !strcmp(f.briefing_texture, "mark32.raw"));
-    for (i = TV_FRONT_PUBLISHER; i <= TV_FRONT_DEBRIEF; ++i) {
+    for (i = TV_FRONT_PUBLISHER; i <= TV_FRONT_LEVEL_ERROR; ++i) {
         if (i == TV_FRONT_FLIGHT) continue;
         f.screen = (TvFrontendScreen)i;
         f.time = 60;
@@ -240,6 +260,17 @@ static int render_size(int width, int height, int vulkan, const char *output)
         f.screen = TV_FRONT_MAIN;
     }
     tv_frontend_free(&f);
+    {
+        const char *levels[] = {"ARTIC3.LVL", "DESERT3.LVL", "MCORE.LVL"};
+        for (i = 0; i < 3; ++i) {
+            tv_frontend_init(&f, &scene);
+            CHECK(tv_frontend_load(&f, "TV/STARTUP.POD", "TV/CDROM.POD", levels[i], renderer));
+            CHECK(f.story && !f.story[0] && f.briefing);
+            if (i == 2) CHECK(!f.briefing[0] && !f.briefing_model[0]);
+            else CHECK(f.briefing[0] && f.briefing_model[0]);
+            tv_frontend_free(&f);
+        }
+    }
     tv_objects_free(&scene);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

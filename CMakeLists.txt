@@ -18,6 +18,7 @@ add_library(tvdata
     src/text_resource.c
     src/tunnel.c
     src/vox.c
+    src/campaign.c
 )
 
 target_include_directories(tvdata PUBLIC src)
@@ -35,6 +36,9 @@ add_test(NAME terrain_test COMMAND terrain_test)
 add_executable(model_test tests/model_test.c)
 target_link_libraries(model_test PRIVATE tvdata)
 add_test(NAME model_test COMMAND model_test)
+add_executable(campaign_test tests/campaign_test.c)
+target_link_libraries(campaign_test PRIVATE tvdata)
+add_test(NAME campaign_test COMMAND campaign_test)
 if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD" AND EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD"
    AND EXISTS "${CMAKE_SOURCE_DIR}/TV/SHARE.VOX")
     add_test(NAME tvformat_real_data COMMAND tvformat_test --real-data)
@@ -117,6 +121,16 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     set_tests_properties(cinematic_real_data PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
+        if(EXISTS "${CMAKE_SOURCE_DIR}/TV/SHARE.VOX" AND EXISTS "${CMAKE_SOURCE_DIR}/TV/RETAIL1.VOX"
+           AND EXISTS "${CMAKE_SOURCE_DIR}/TV/RETAIL2.VOX")
+            add_test(NAME campaign_real_data COMMAND campaign_test --real-data)
+            set_tests_properties(campaign_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            add_test(NAME campaign_level_compatibility COMMAND "${CMAKE_COMMAND}"
+                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:flight_viewer_check>"
+                -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")
+            set_tests_properties(campaign_level_compatibility PROPERTIES
+                ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
         add_test(NAME flight_menu COMMAND flight_viewer_check --check-menu --test-mode)
         set_tests_properties(frontend_real_data flight_menu PROPERTIES

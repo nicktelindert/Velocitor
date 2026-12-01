@@ -109,6 +109,11 @@ done:
 
 int tv_terrain_load(const char *path, TvTerrain *terrain)
 {
+    return tv_terrain_load_level(path, "ARTIC.LVL", terrain);
+}
+
+int tv_terrain_load_level(const char *path, const char *level_name, TvTerrain *terrain)
+{
     TvPod pod = {0};
     TextFile level = {0}, list = {0};
     char lines[6][64], name[33], *end;
@@ -122,10 +127,11 @@ int tv_terrain_load(const char *path, TvTerrain *terrain)
         fprintf(stderr, "Cannot read POD index: %s\n", path);
         goto done;
     }
-    if (!tv_read_text(path, &pod, "LEVELS\\ARTIC.LVL", &level)) goto done;
+    if (!tv_resource_name(name, "LEVELS\\", level_name)
+        || !tv_read_text(path, &pod, name, &level)) goto done;
     for (i = 0; i < 6; ++i) {
         if (!tv_next_line(&level, lines[i], sizeof(lines[i]))) {
-            fprintf(stderr, "Invalid Arctic level descriptor at line %zu\n", i + 1);
+            fprintf(stderr, "Invalid level descriptor %s at line %zu\n", level_name, i + 1);
             goto done;
         }
     }

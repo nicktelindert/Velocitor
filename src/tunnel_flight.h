@@ -11,6 +11,7 @@ enum { TV_TUNNEL_MAX_SEGMENTS = 90, TV_TUNNEL_EVENT_LIMIT = 256 };
 
 typedef struct {
     TvTunnelPortals portals;
+    size_t portal_index;
     TvTunnel tunnel;
     SDL_Texture *textures[TV_MAX_TEXTURES];
     size_t texture_count;
@@ -29,6 +30,8 @@ typedef struct {
 
 int tv_tunnel_flight_load(TvTunnelFlight *flight, const char *path, SDL_Renderer *renderer,
                           const TvTerrain *terrain);
+int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const char *level,
+                                size_t portal, SDL_Renderer *renderer, const TvTerrain *terrain);
 void tv_tunnel_flight_free(TvTunnelFlight *flight);
 double tv_tunnel_surface_clearance(const TvTunnelFlight *flight, const TvTerrain *terrain,
                                    const TvFlightCamera *camera);

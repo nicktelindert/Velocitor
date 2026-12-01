@@ -45,7 +45,7 @@ int tv_pickups_load(const char *path, const char *level, TvPickups *pickups)
             if (!tv_parse_int32(cursor, &values[j])) goto invalid;
             if (comma) cursor = comma + 1;
         }
-        if (values[3] != 2 && values[3] != 6 && values[3] != 10) {
+        if (values[3] != 2 && values[3] != 6 && values[3] != 10 && values[3] != 11) {
             fprintf(stderr, "Unsupported pickup type %d in %s\n", values[3], level);
             goto done;
         }
@@ -113,6 +113,9 @@ int tv_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
         } else if (p->type == 10) {
             if (burner->fuel > INT32_MAX - 120) burner->fuel = INT32_MAX;
             else burner->fuel += 120;
+        } else if (p->type == 11) {
+            if (health->shields == 65535) continue;
+            health->shields = health->shields > 65535 - 16384 ? 65535 : health->shields + 16384;
         } else {
             fprintf(stderr, "Unsupported pickup type %d\n", p->type);
             return -1;
@@ -139,7 +142,7 @@ int tv_pickups_drop(TvPickups *pickups, const TvObjectDefinition *def,
     size_t i;
     if (def->attributes[2] <= 0 || roll % 32768 * 100 / 32767 > (unsigned)def->attributes[2])
         return 1;
-    if (type != 2 && type != 6 && type != 10) {
+    if (type != 2 && type != 6 && type != 10 && type != 11) {
         fprintf(stderr, "Pickup drop type %d is not yet supported\n", type);
         return 1;
     }

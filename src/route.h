@@ -11,7 +11,8 @@ typedef enum {
     TV_ROUTE_SHIELD_RESTORE,
     TV_ROUTE_ION,
     TV_ROUTE_AFTERBURNER,
-    TV_ROUTE_MISSION_COMPLETE
+    TV_ROUTE_MISSION_COMPLETE,
+    TV_ROUTE_POWER_CORE
 } TvRouteNotice;
 
 typedef struct {

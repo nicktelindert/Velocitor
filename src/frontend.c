@@ -58,12 +58,23 @@ static TvFrontendAction advance(TvFrontend *f)
         screen(f, TV_FRONT_FLIGHT);
         return TV_FRONT_RESUME;
     case TV_FRONT_DEBRIEF:
+        if (f->has_next) return TV_FRONT_NEXT_LEVEL;
         f->has_game = 0;
+        screen(f, TV_FRONT_MAIN);
+        break;
+    case TV_FRONT_LEVEL_ERROR:
         screen(f, TV_FRONT_MAIN);
         break;
     default: break;
     }
     return TV_FRONT_NONE;
+}
+
+void tv_frontend_begin_level(TvFrontend *f, int show_briefing)
+{
+    f->has_game = 1;
+    screen(f, show_briefing && f->story && f->story[0] ? TV_FRONT_STORY :
+              show_briefing && f->briefing && f->briefing[0] ? TV_FRONT_BRIEFING : TV_FRONT_FLIGHT);
 }
 
 static double briefing_height(const TvFrontend *f)
@@ -362,7 +373,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     TvPod pod = {0}, data = {0};
     TextFile descriptor = {0}, text = {0};
     unsigned char palette[768], special[768];
-    char name[33], line[128], briefing[64], story[64];
+    char name[33], line[128], briefing[64] = "", story[64] = "null";
     int i, ok = 0;
     if (!tv_pod_read(startup, &pod) || !tv_pod_read(path, &data)) {
         fprintf(stderr, "Cannot open frontend archives\n"); goto done;
@@ -385,23 +396,36 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     }
     if (!tv_resource_name(name, "LEVELS\\", level)
         || !tv_read_text(path, &data, name, &descriptor)) goto done;
+    SDL_strlcpy(f->level_name, level, sizeof(f->level_name));
     for (i = 0; i <= 26; ++i) {
         if (!tv_next_line(&descriptor, line, sizeof(line))) {
+            if (i >= 22) break;
             fprintf(stderr, "Invalid frontend level descriptor: %s\n", level); goto done;
         }
         if (i == 1) SDL_strlcpy(briefing, line, sizeof(briefing));
         if (i == 26) SDL_strlcpy(story, line, sizeof(story));
     }
-    if (!tv_resource_name(name, "DATA\\", briefing)
-        || !tv_read_text(path, &data, name, &text)
-        || !tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
-        || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) goto done;
-    f->briefing = read_body(&text);
-    free(text.data);
-    text = (TextFile){0};
-    if (!f->briefing || !tv_resource_name(name, "DATA\\", story)
-        || !tv_read_text(path, &data, name, &text)) goto done;
-    f->story = read_body(&text);
+    SDL_strlcpy(f->briefing_file, briefing, sizeof(f->briefing_file));
+    if (!SDL_strcasecmp(briefing, "null.txt")) {
+        f->briefing = calloc(1, 1);
+        if (!f->briefing) goto done;
+    } else {
+        if (!tv_resource_name(name, "DATA\\", briefing)
+            || !tv_read_text(path, &data, name, &text)
+            || !tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
+            || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) goto done;
+        f->briefing = read_body(&text);
+        free(text.data);
+        text = (TextFile){0};
+    }
+    if (!f->briefing) goto done;
+    if (!SDL_strcasecmp(story, "null")) {
+        f->story = calloc(1, 1);
+    } else {
+        if (!tv_resource_name(name, "DATA\\", story)
+            || !tv_read_text(path, &data, name, &text)) goto done;
+        f->story = read_body(&text);
+    }
     if (!f->story) goto done;
     ok = 1;
 done:
@@ -410,7 +434,7 @@ done:
     tv_pod_free(&pod);
     tv_pod_free(&data);
     if (!ok) {
-        fprintf(stderr, "Cannot load Arctic frontend resources\n");
+        fprintf(stderr, "Cannot load frontend resources for %s\n", level);
         tv_frontend_free(f);
     }
     return ok;
@@ -471,7 +495,7 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     int width, height, count = item_count(f), i, ok = 0;
     float scale, vw, vh;
     const char *title = "MAIN MENU";
-    char option[3][64], stats[256];
+    char option[3][64], stats[512];
     const char *items[5] = {0};
     SDL_Rect clip = {0};
     if (SDL_GetRendererOutputSize(r, &width, &height)) return 0;
@@ -494,7 +518,7 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         items[3] = "CREDITS"; items[4] = "QUIT";
         break;
     case TV_FRONT_PLAY:
-        title = "PLAY GAME - ARCTIC";
+        title = "PLAY GAME";
         items[0] = "NEW GAME";
         items[1] = f->has_game ? "RESUME GAME" : "BACK";
         items[2] = "BACK";
@@ -528,6 +552,11 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         if (!body(r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\nCOPYRIGHT 1995 TERMINAL REALITY, INC.\n\nVELOCITOR\nA MODERN PORT USING YOUR ORIGINAL GAME DATA.\n\nHIGH SCORES ARE NOT IMPLEMENTED YET.\n\nENTER OR ESC: BACK",
                   80, 280, vw - 160, vh - 70, 2.5f, SIZE_MAX)) goto done;
         break;
+    case TV_FRONT_LEVEL_ERROR:
+        title = "LEVEL LOADING STOPPED";
+        snprintf(stats, sizeof(stats), "CANNOT LOAD: %s\n\nTHIS LEVEL COULD NOT BE INITIALIZED.\nSEE THE TERMINAL OUTPUT FOR THE EXACT ERROR.\nNO LEVELS HAVE BEEN SKIPPED.\n\nENTER OR ESC: RETURN TO MENU", f->load_error);
+        if (!body(r, stats, 80, 280, vw - 160, vh - 70, 2.5f, SIZE_MAX)) goto done;
+        break;
     case TV_FRONT_STORY:
         title = "TRANSMISSION";
         if (!body(r, f->story,         80, 265, vw - 160, vh - 90, 2.6f, (size_t)(f->time * 70))) goto done;
@@ -539,11 +568,12 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         const char *text = f->briefing;
         float y = 282, text_width = vw - 620, text_scale = 3;
         size_t limit = SIZE_MAX;
-        title = f->screen == TV_FRONT_BRIEFING ? "MISSION BRIEFING - YMIR" :
+        title = f->screen == TV_FRONT_BRIEFING ? "MISSION BRIEFING" :
             f->screen == TV_FRONT_TACTICAL ? "TACTICAL REPORT" : "MISSION DEBRIEFING";
         if (!tv_hud_draw_panel(r, frame)) goto done;
         if (SDL_RenderSetScale(r, 1, 1)) goto done;
-        if (preview && !preview(context, r, f, viewport)) goto done;
+        if (preview && (f->screen == TV_FRONT_TACTICAL || f->briefing_model[0])
+            && !preview(context, r, f, viewport)) goto done;
         if (SDL_RenderSetScale(r, scale, scale)) goto done;
         if (f->screen == TV_FRONT_TACTICAL) {
             text = f->objects->definitions[f->objects->objects[f->report_object].definition].description;
@@ -552,8 +582,13 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
             char organic[64] = "";
             if (f->debrief.organic)
                 snprintf(organic, sizeof(organic), "ORGANIC ENTITIES DESTROYED: %u\n\n", f->debrief.organic);
-            snprintf(stats, sizeof(stats), "AIR TARGETS DESTROYED: %u\n\nGROUND TARGETS DESTROYED: %u\n\n%sTUNNELS FOUND: %u\n\nARCTIC COMPLETE.\nFURTHER MISSIONS FOLLOW LATER.",
-                f->debrief.air, f->debrief.ground, organic, f->debrief.tunnels);
+            char level[64];
+            size_t n;
+            SDL_strlcpy(level, f->level_name, sizeof(level));
+            for (n = 0; level[n]; ++n) level[n] = (char)toupper((unsigned char)level[n]);
+            snprintf(stats, sizeof(stats), "AIR TARGETS DESTROYED: %u\n\nGROUND TARGETS DESTROYED: %u\n\n%sTUNNELS FOUND: %u\n\n%s COMPLETE.\n%s",
+                f->debrief.air, f->debrief.ground, organic, f->debrief.tunnels, level,
+                f->has_next ? "CONTINUE TO THE NEXT LEVEL." : "CAMPAIGN COMPLETE.");
             text = stats;
             text_scale = 2.6f;
         } else {
@@ -581,7 +616,8 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     if (f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_BRIEFING
         || f->screen == TV_FRONT_TACTICAL || f->screen == TV_FRONT_DEBRIEF) {
         if (!label(r, 80, vh - 60, 2, f->screen == TV_FRONT_DEBRIEF ?
-                "ENTER / SPACE - RETURN TO MENU" : "SPACE - CONTINUE   ESC - SKIP", green)) goto done;
+                (f->has_next ? "ENTER / SPACE - NEXT LEVEL" : "ENTER / SPACE - RETURN TO MENU")
+                : "SPACE - CONTINUE   ESC - SKIP", green)) goto done;
     } else if (count && !label(r, 80, vh - 32, 1.8f,
                               "UP / DOWN - SELECT   ENTER - CONFIRM   ESC - BACK", green)) goto done;
     ok = 1;

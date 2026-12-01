@@ -115,11 +115,12 @@ The flight viewer loads the portal and tunnel segments and supports entry,
 flight through the tunnel and exit back to the surface. Its portal rendering,
 wall collision and transitions are approximations that still need comparison
 against the original game. The DUN trigger, fly-out and Arctic debriefing are
-implemented; loading the next level is not yet implemented.
+implemented, including progression to the next VOX entry when its data is
+supported (see the compatibility results below).
 See the [original-engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#6-tunnels)
 for the independent analysis of tunnel geometry and entry/exit behavior.
 
-## Menu and Arctic game flow
+## Menu and campaign flow
 
 Run `./build/flight_viewer` inside Distrobox. Startup now shows the original
 publisher and Terminal Reality logo screens, each with its own palette, followed
@@ -141,7 +142,9 @@ artwork, not a new texture-upscaling pipeline.
 
 - Up/Down wrap the selection; Enter selects; Esc returns to the parent.
   Mouse hover/click also works. Esc on the main menu opens a quit confirmation.
-- **Play Game → New Game** starts Arctic directly. Episode/difficulty/pilot
+- **Play Game → New Game** restarts at the first entry in `SHARE.VOX` (Arctic).
+  `SHARE.VOX`, `RETAIL1.VOX` and `RETAIL2.VOX` must be beside the archives.
+  Episode/difficulty/pilot
   selection is deferred, not presented as nonfunctional choices.
 - The level descriptor supplies the opening story and briefing. The sequence is
   story → scrolling briefing and textured planet → tactical report → arrival.
@@ -166,17 +169,68 @@ artwork, not a new texture-upscaling pipeline.
   save/restore slots are not implemented or offered as working actions.
 
 After departure, the planet preview and debrief show destroyed air/ground/organic
-targets and the uniquely discovered Arctic tunnel. Continuing returns to the main
-menu; there is no completed mission to resume. Campaign progression and leave
-videos remain deferred.
+targets and uniquely discovered tunnels. Continuing loads the next entry from
+`SHARE.VOX`, then `RETAIL1.VOX`, then `RETAIL2.VOX`. The campaign state machine
+ends at the final entry instead of wrapping or trying a nonexistent level.
+Full campaign playthroughs are **not supported yet**: later data still has
+compatibility blockers listed below. No entries are silently skipped.
+
+A level change recreates terrain, palette/fog, sky, models, enemies, pickups,
+tunnels, route and spawn, and switches to that level's music. Guns/ammunition
+and remaining afterburner fuel carry forward; shields refill and transient
+projectiles, impacts, boost activation, timers and discovery statistics reset.
+Options remain unchanged. Identical briefings are not repeated for later stages
+of the same planet; a changed briefing starts the next planet's opening flow.
+Missing optional story tails and `null` story/`null.txt` briefing markers are
+handled by the frontend. Leave videos, closing stories, scores and saves remain
+deferred. Multi-portal scene storage keeps each tunnel's state separately;
+cave transitions are explicitly unsupported, not treated as surface exits.
+
+If a later level cannot be loaded, an error screen identifies the stopped level
+and directs you to the terminal's precise resource/format error. Enter/Esc returns
+to the menu; New Game starts the campaign again. A failed or completed level is
+not offered as a resumable game.
 
 `frontend_test` covers screen transitions, held-key gating, keyboard/mouse input
 and original artwork/manual pages at 4:3, 16:10 and 1920×1080.
 The check-only `flight_viewer_check --check-menu --test-mode` exercises the full
-intro/menu/Arctic loop, including pause/resume and a clean new game after debrief.
+intro/menu/Arctic loop, including pause/resume, departure into Arctic's second
+stage, inventory/settings transfer, an explicit stop at the unsupported third
+stage, error recovery and a clean new game.
 Adding `--output FILE.bmp` captures the main menu and adds `.briefing.bmp`,
-`.tactical.bmp` and `.debrief.bmp` companion captures. The Vulkan variants use
+`.tactical.bmp`, `.debrief.bmp`, `.next-level.bmp` and `.level-error.bmp`
+companion captures. The Vulkan variants use
 the same flow and asset checks.
+
+### Current campaign compatibility
+
+All 26 entries in the three original VOX files have been tested. Their terrain
+and portal tables load. The complete flight-resource/render probe currently
+succeeds for **`artic.lvl` and `artic3.lvl`**, including their different tunnels.
+The second stage adds the original Power Core pickup (`POWERCAN.BIN`, type 11):
+it restores up to 16384 shield units, stays available at full shields, and has
+its own notification. A load/render success is not a full gameplay playthrough.
+
+| Levels | First blocking issue in the full flight loader |
+| --- | --- |
+| `artic6`, `canyon6`, `alien6`, `desert6`, `lava6`, `mine6`, `bughunt6`, `astroid6` | Boss navigation (type 5) |
+| `canyon`, `bughunt`, `bughunt3`, `core` | Object-definition layout not yet supported |
+| `canyon3`, `desert3`, `lava` | R.T.L. pickup (type 0) not yet supported |
+| `alien`, `alien3`, `mine`, `mine3`, `astroid`, `astroid3` | `STARS.VOX` sky format not yet supported |
+| `desert`, `lava3` | Cave transitions not yet supported |
+| `mcore` | Mission parser still requires a real briefing file (`NULL.TXT`) |
+
+These are the **first** failures, not an exhaustive list of remaining work.
+For example, the Desert model `HELICOPT.BIN` also uses model opcode `0x12`.
+No boss behavior, additional weapons or cave gameplay is claimed as implemented.
+`campaign_real_data` tests VOX order/boundaries and all terrain/portal tables;
+`campaign_level_compatibility` probes every entry and asserts the known successful
+loads and explicit rejections (a crash is a failure, not an accepted rejection).
+Run a single full-resource probe without entering the menus:
+
+```sh
+SDL_VIDEODRIVER=dummy ./build/flight_viewer_check --check-level --level artic3.lvl --no-sound
+```
 
 ## Experimental flight view
 
@@ -184,7 +238,8 @@ After choosing New Game, the player starts at the first
 type-6 navigation point, half a tile above the terrain, with its stored
 orientation. If the first point is not a start point, the fallback is the
 terrain origin with zero orientation. This generic mechanism follows the
-independent engine analysis, but the viewer currently loads Arctic only.
+independent engine analysis. The current playable resource coverage is listed
+above.
 Terrain interpolation and angle conventions remain approximate. The player
 moves forward automatically.
 

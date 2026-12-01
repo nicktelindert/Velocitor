@@ -33,6 +33,18 @@ int main(int argc, char **argv)
         health.invulnerable = 0;
     }
     {
+        TvPickup core = {.x = 2, .y = 2, .z = 3, .radius = 0.1, .type = 11, .active = 1};
+        TvPickups power = {&core, 1};
+        health.shields = 65535;
+        CHECK(tv_pickups_collect(&power, &player, &health, &weapon, &burner) == 0 && core.active);
+        health.shields = 1;
+        CHECK(tv_pickups_collect(&power, &player, &health, &weapon, &burner) == 12 && !core.active);
+        CHECK(health.shields == 16385);
+        core.active = 1; health.shields = 60000;
+        CHECK(tv_pickups_collect(&power, &player, &health, &weapon, &burner) == 12);
+        CHECK(health.shields == 65535);
+    }
+    {
         TvPickup fuel = {.x = 0, .y = 2, .z = 3, .radius = 0.1, .type = 10, .active = 1};
         TvPickups dropped = {&fuel, 1};
         TvFlightCamera start = {.x = 255.8, .y = 2, .z = 3};

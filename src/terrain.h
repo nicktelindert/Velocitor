@@ -16,6 +16,7 @@ typedef struct {
 } TvTerrain;
 
 int tv_terrain_load(const char *pod_path, TvTerrain *terrain);
+int tv_terrain_load_level(const char *pod_path, const char *level, TvTerrain *terrain);
 int tv_terrain_load_fog(const char *pod_path, const char *level, TvTerrain *terrain);
 void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_palette[256 * 3]);
 double tv_terrain_height(const TvTerrain *terrain, double x, double z);
