@@ -31,33 +31,41 @@ void tv_route_free(TvRoute *route)
     *route = (TvRoute){0};
 }
 
+int32_t tv_route_target_object(const TvWaypoint *waypoint, const TvObjects *objects)
+{
+    size_t i;
+    if (waypoint->type != 0) return -1;
+    for (i = 0; i < waypoint->target_count; ++i) {
+        int32_t id = waypoint->target_ids[i];
+        if (id >= 0 && (size_t)id < objects->object_count
+            && objects->objects[id].strength > 0 && !objects->objects[id].destroyed) return id;
+    }
+    return -1;
+}
+
 int tv_route_target_position(const TvWaypoint *waypoint, const TvObjects *objects,
                              const TvFighter *fighters, const TvTank *tanks,
                              double *x, double *y, double *z)
 {
-    size_t i;
+    int32_t id;
+    const TvObject *obj;
+    const TvObjectDefinition *def;
     *x = tv_world_to_map(waypoint->x);
     *y = waypoint->y / 1048576.0;
     *z = tv_world_to_map(waypoint->z);
     if (waypoint->type != 0) return 1;
-    for (i = 0; i < waypoint->target_count; ++i) {
-        int32_t id = waypoint->target_ids[i];
-        const TvObject *obj;
-        const TvObjectDefinition *def;
-        if (id < 0 || (size_t)id >= objects->object_count) continue;
-        obj = &objects->objects[id];
-        if (obj->strength <= 0 || obj->destroyed) continue;
-        def = &objects->definitions[obj->definition];
-        *x = tv_world_offset_to_map(obj->x, def->offset_x);
-        *z = tv_world_offset_to_map(obj->z, def->offset_z);
-        if (fighters && fighters[id].enabled) {
-            *x = fighters[id].x; *y = fighters[id].y; *z = fighters[id].z;
-        } else if (tanks && tanks[id].pose.enabled) {
-            *x = tanks[id].pose.x; *y = tanks[id].pose.y; *z = tanks[id].pose.z;
-        }
-        return 1;
+    id = tv_route_target_object(waypoint, objects);
+    if (id < 0) return 0;
+    obj = &objects->objects[id];
+    def = &objects->definitions[obj->definition];
+    *x = tv_world_offset_to_map(obj->x, def->offset_x);
+    *z = tv_world_offset_to_map(obj->z, def->offset_z);
+    if (fighters && fighters[id].enabled) {
+        *x = fighters[id].x; *y = fighters[id].y; *z = fighters[id].z;
+    } else if (tanks && tanks[id].pose.enabled) {
+        *x = tanks[id].pose.x; *y = tanks[id].pose.y; *z = tanks[id].pose.z;
     }
-    return 0;
+    return 1;
 }
 
 void tv_route_step(TvRoute *route, const TvMission *mission, const TvObjects *objects,

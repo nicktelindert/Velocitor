@@ -27,9 +27,12 @@ int main(int argc, char **argv)
     double x, y, z;
     CHECK(tv_route_init(&route, &mission));
     CHECK(route.waypoint == 1);
+    CHECK(tv_route_target_object(&points[0], &objects) == -1);
+    CHECK(tv_route_target_object(&points[1], &objects) == 0);
     CHECK(tv_route_target_position(&points[1], &objects, fighters, tanks, &x, &y, &z));
     CHECK(x == 1.5 && z == 0);
     placed[0].destroyed = 1;
+    CHECK(tv_route_target_object(&points[1], &objects) == 1);
     CHECK(tv_route_target_position(&points[1], &objects, fighters, tanks, &x, &y, &z));
     CHECK(x == 5 && y == 3 && z == 6);
     fighters[1].enabled = 0;
@@ -39,6 +42,7 @@ int main(int argc, char **argv)
     tv_route_step(&route, &mission, &objects, &player, 0.1);
     CHECK(route.waypoint == 1 && route.notice == TV_ROUTE_NO_NOTICE);
     placed[1].strength = 0;
+    CHECK(tv_route_target_object(&points[1], &objects) == -1);
     tv_route_step(&route, &mission, &objects, &player, 0.1);
     CHECK(route.waypoint == 2 && route.notice == TV_ROUTE_TARGET_DESTROYED && route.notice_time == 1);
     tv_route_step(&route, &mission, &objects, &player, 0.5);

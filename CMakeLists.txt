@@ -93,8 +93,8 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
     set_tests_properties(notice_real_data PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     add_test(NAME audio_real_data COMMAND audio_test --real-data)
-    add_test(NAME hud_marker_real_data COMMAND hud_test --real-data)
-    set_tests_properties(hud_marker_real_data PROPERTIES
+    add_test(NAME hud_real_data COMMAND hud_test --real-data)
+    set_tests_properties(hud_real_data PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     set_tests_properties(audio_real_data PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_AUDIODRIVER=dummy")
@@ -124,7 +124,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     add_test(NAME tank_render COMMAND flight_viewer_check --check --tank-ai)
     if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
         add_test(NAME chase_render COMMAND flight_viewer_check --check --third-person)
-        add_test(NAME hud_render COMMAND flight_viewer_check --check --fighter-ai --third-person --original-hud)
+        add_test(NAME hud_render COMMAND flight_viewer_check --check --fighter-ai --third-person --hud)
         add_test(NAME tank_audio_render COMMAND flight_viewer_check --check --check-audio --tank-ai)
         add_test(NAME flight_default_render COMMAND flight_viewer_check --check-defaults)
         add_test(NAME flight_test_mode_default_render COMMAND flight_viewer_check --check-defaults --test-mode)
@@ -134,11 +134,22 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_tunnel_pickups_chase COMMAND flight_viewer_check --check-pickups --third-person --test-mode)
         add_test(NAME flight_afterburner COMMAND flight_viewer_check --check-afterburner --test-mode)
         add_test(NAME flight_afterburner_chase COMMAND flight_viewer_check --check-afterburner --third-person --test-mode)
+        add_test(NAME flight_fullhd_render COMMAND flight_viewer_check --check-widescreen --test-mode
+            --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-software.bmp")
+        add_test(NAME flight_fullscreen_render COMMAND flight_viewer_check --check-fullscreen --test-mode)
+        set_tests_properties(flight_fullhd_render flight_fullscreen_render PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         if(TV_ENABLE_VULKAN_TESTS)
+            add_test(NAME tunnel_vulkan_occlusion COMMAND tunnel_flight_test --vulkan-occlusion)
+            set_tests_properties(tunnel_vulkan_occlusion PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+            add_test(NAME flight_vulkan_fullhd_render COMMAND flight_viewer_check --check-widescreen --test-mode
+                --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-vulkan.bmp")
             add_test(NAME flight_vulkan_render COMMAND flight_viewer_check --check-defaults --test-mode)
             add_test(NAME flight_vulkan_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
             add_test(NAME flight_vulkan_afterburner COMMAND flight_viewer_check --check-afterburner --test-mode)
-            set_tests_properties(flight_vulkan_render flight_vulkan_tunnel_pickups flight_vulkan_afterburner PROPERTIES
+            set_tests_properties(flight_vulkan_render flight_vulkan_tunnel_pickups flight_vulkan_afterburner flight_vulkan_fullhd_render PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
         endif()

@@ -6,6 +6,12 @@
 
 typedef struct { double x, y, z, u, v; } CameraVertex;
 
+TvFlightProjection tv_flight_projection(const TvFlightCamera *camera)
+{
+    double height = camera->height > 0 ? camera->height : 768;
+    return (TvFlightProjection){camera->width > 0 ? camera->width : 1024, height, height * 330.0 / 768.0};
+}
+
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
                           size_t count, SDL_Color color, int perspective, double near_plane,
@@ -279,17 +285,19 @@ static int terrain_triangle(TvFlightBatch *batch, CameraVertex a, CameraVertex b
                             CameraVertex c, int depth)
 {
     CameraVertex vertices[3] = {a, b, c};
+    TvFlightProjection view = batch->projection;
     double best = 0;
     int left = 1, right = 1, top = 1, bottom = 1;
     int i, edge = 0;
     for (i = 0; i < 3; ++i) {
         CameraVertex p = vertices[i], q = vertices[(i + 1) % 3];
-        double sx = 512 + 330 * p.x / p.z, sy = 384 - 330 * p.y / p.z;
+        double sx = view.width / 2 + view.focal * p.x / p.z;
+        double sy = view.height / 2 - view.focal * p.y / p.z;
         double error = 0.5 * fabs(p.z - q.z) / (p.z + q.z)
                      * fmax(batch->texture_width * fabs(p.u - q.u),
                             batch->texture_height * fabs(p.v - q.v));
-        left &= sx < 0; right &= sx >= 1024;
-        top &= sy < 0; bottom &= sy >= 768;
+        left &= sx < 0; right &= sx >= view.width;
+        top &= sy < 0; bottom &= sy >= view.height;
         if (error > best) { best = error; edge = i; }
     }
     if (left || right || top || bottom) return 1;
@@ -305,20 +313,21 @@ static int terrain_triangle(TvFlightBatch *batch, CameraVertex a, CameraVertex b
     for (i = 0; i < 3; ++i) {
         CameraVertex p = vertices[i];
         batch->vertices[batch->count++] = (SDL_Vertex){
-            {(float)(512 + 330 * p.x / p.z), (float)(384 - 330 * p.y / p.z)},
+            {(float)(view.width / 2 + view.focal * p.x / p.z),
+             (float)(view.height / 2 - view.focal * p.y / p.z)},
             batch->color, {(float)p.u, (float)p.v}
         };
     }
     return 1;
 }
 
-static double viewport_distance(CameraVertex p, int side)
+static double viewport_distance(CameraVertex p, int side, TvFlightProjection view)
 {
     switch (side) {
-    case 0: return p.x + p.z * (512.0 / 330.0);
-    case 1: return p.z * (512.0 / 330.0) - p.x;
-    case 2: return p.y + p.z * (384.0 / 330.0);
-    default: return p.z * (384.0 / 330.0) - p.y;
+    case 0: return p.x + p.z * (view.width / 2 / view.focal);
+    case 1: return p.z * (view.width / 2 / view.focal) - p.x;
+    case 2: return p.y + p.z * (view.height / 2 / view.focal);
+    default: return p.z * (view.height / 2 / view.focal) - p.y;
     }
 }
 
@@ -333,20 +342,22 @@ int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, d
     CameraVertex center = {right * cr + up * sr, up * cr - right * sr,
                            dy * sp + forward * cp, 0, 0};
     int side;
+    TvFlightProjection view = tv_flight_projection(camera);
     if (center.z + radius < 0.15) return 0;
     for (side = 0; side < 4; ++side) {
-        double ratio = side < 2 ? 512.0 / 330.0 : 384.0 / 330.0;
-        if (viewport_distance(center, side) < -radius * hypot(1, ratio) - 1e-9) return 0;
+        double ratio = (side < 2 ? view.width : view.height) / 2 / view.focal;
+        if (viewport_distance(center, side, view) < -radius * hypot(1, ratio) - 1e-9) return 0;
     }
     return 1;
 }
 
-static size_t clip_viewport(const CameraVertex *in, size_t count, CameraVertex *out, int side)
+static size_t clip_viewport(const CameraVertex *in, size_t count, CameraVertex *out, int side,
+                            TvFlightProjection view)
 {
     size_t i, n = 0;
     for (i = 0; i < count; ++i) {
         CameraVertex a = in[i], b = in[(i + 1) % count];
-        double da = viewport_distance(a, side), db = viewport_distance(b, side);
+        double da = viewport_distance(a, side, view), db = viewport_distance(b, side, view);
         if (da >= 0) out[n++] = a;
         if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
             double t = da / (da - db);
@@ -362,14 +373,39 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           size_t count, SDL_Color color, int perspective, double near_plane,
                           TvFlightBatch *shared_batch)
 {
-    CameraVertex input[8], clipped[32], viewport[32];
+    CameraVertex input[32], clipped[32], viewport[32];
+    TvFlightVertex slice[2][16];
     SDL_Vertex triangles[90];
     size_t i, n = 0, t = 0;
-    const double focal = 330.0;
+    TvFlightProjection view = tv_flight_projection(camera);
+    double focal = view.focal;
     double sy = sin(camera->yaw), cy = cos(camera->yaw);
     double sp = sin(camera->pitch), cp = cos(camera->pitch);
     double sr = sin(camera->roll), cr = cos(camera->roll);
     if (count < 3 || count > 8) return 0;
+    if (camera->clip_z_max > camera->clip_z_min) {
+        int side;
+        for (side = 0; side < 2; ++side) {
+            double plane = side ? camera->clip_z_max : camera->clip_z_min;
+            size_t j, length = 0;
+            for (j = 0; j < count; ++j) {
+                TvFlightVertex a = points[j], b = points[(j + 1) % count];
+                int inside_a = side ? a.z < plane : a.z >= plane;
+                int inside_b = side ? b.z < plane : b.z >= plane;
+                if (inside_a) slice[side][length++] = a;
+                if (inside_a != inside_b) {
+                    double f = (plane - a.z) / (b.z - a.z);
+                    slice[side][length++] = (TvFlightVertex){
+                        a.x + f * (b.x - a.x), a.y + f * (b.y - a.y), plane,
+                        (float)(a.u + f * (b.u - a.u)), (float)(a.v + f * (b.v - a.v))
+                    };
+                }
+            }
+            count = length;
+            points = slice[side];
+            if (count < 3) return 1;
+        }
+    }
     for (i = 0; i < count; ++i) {
         double dx = points[i].x - camera->x, dy = points[i].y - camera->y;
         double dz = points[i].z - camera->z;
@@ -394,7 +430,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         for (side = 0; side < 4; ++side) {
             int outside = 1;
             for (i = 0; i < n; ++i) {
-                if (viewport_distance(clipped[i], side) >= 0) {
+                if (viewport_distance(clipped[i], side, view) >= 0) {
                     outside = 0;
                     break;
                 }
@@ -405,7 +441,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
     if (near_plane < 0.15) {
         int side;
         for (side = 0; side < 4 && n >= 3; ++side) {
-            n = clip_viewport(clipped, n, viewport, side);
+            n = clip_viewport(clipped, n, viewport, side, view);
             for (i = 0; i < n; ++i) clipped[i] = viewport[i];
         }
         if (n < 3) return 1;
@@ -413,6 +449,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
     if (perspective && texture) {
         TvFlightBatch local = {.renderer = renderer, .texture = texture, .color = color};
         TvFlightBatch *batch = shared_batch ? shared_batch : &local;
+        batch->projection = view;
         if (!shared_batch && SDL_QueryTexture(texture, NULL, NULL, &batch->texture_width, &batch->texture_height)) {
             fprintf(stderr, "Cannot query perspective texture: %s\n", SDL_GetError());
             return 0;
@@ -425,8 +462,8 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         size_t ids[3] = {0, i, i + 1}, j;
         for (j = 0; j < 3; ++j) {
             CameraVertex p = clipped[ids[j]];
-            triangles[t++] = (SDL_Vertex){{(float)(512 + focal * p.x / p.z),
-                                           (float)(384 - focal * p.y / p.z)},
+            triangles[t++] = (SDL_Vertex){{(float)(view.width / 2 + focal * p.x / p.z),
+                                           (float)(view.height / 2 - focal * p.y / p.z)},
                                           color, {(float)p.u, (float)p.v}};
         }
     }

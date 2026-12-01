@@ -14,7 +14,7 @@ int main(void)
     TvObjectDefinition def = {0};
     TvObject object = {0};
     TvFighter fighter;
-    TvFlightCamera player = {0, 4, 0, 0, 0, 0};
+    TvFlightCamera player = {.y = 4};
     CHECK(terrain != NULL);
     def.logic = 7;
     def.radius = 524288;
@@ -78,7 +78,7 @@ int main(void)
     CHECK(fabs(fighter.y - 0.5) < 1e-10);
     {
         TvFighterShot shot;
-        player = (TvFlightCamera){0, 4, 0, 0, 0, 0};
+        player = (TvFlightCamera){.y = 4};
         def.motion_weapon.speed = 0;
         def.motion_weapon.turn = 0;
         def.motion_weapon.fire_interval = 32768;
@@ -143,7 +143,7 @@ int main(void)
         {
             TvPlayerHealth health = {.shields = 65535};
             int tunnel;
-            player = (TvFlightCamera){0, 4, 0, 0, 0, 0};
+            player = (TvFlightCamera){.y = 4};
             health.invulnerable = 1;
             for (tunnel = 0; tunnel <= 1; ++tunnel) {
                 shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1, 0, 0};
@@ -158,7 +158,7 @@ int main(void)
         }
         {
             TvPlayerHealth health = {.shields = 65535};
-            player = (TvFlightCamera){255.9, 4, 0, 0, 0, 0};
+            player = (TvFlightCamera){.x = 255.9, .y = 4};
             TvFighterShot shot = {1.1, 4, 0, -2, 0, 0, 0, 6, 8192, 1, 0, 0};
             CHECK(!tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.15));
             CHECK(shot.proximity_played && shot.proximity_pending);

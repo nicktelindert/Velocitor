@@ -387,7 +387,7 @@ static TvFlightCamera object_pose(const TvTerrain *terrain, const TvObjects *obj
         angle = fighter->yaw;
         pitch = fighter->pitch;
     }
-    return (TvFlightCamera){x, h, z, angle, pitch, 0};
+    return (TvFlightCamera){.x = x, .y = h, .z = z, .yaw = angle, .pitch = pitch};
 }
 
 int tv_model_scene_flight_object_visible(const TvModelScene *scene, const TvTerrain *terrain,

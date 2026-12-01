@@ -7,7 +7,15 @@
 
 typedef struct {
     double x, y, z, yaw, pitch, roll;
+    int width, height; /* Drawable pixels; zero preserves the 1024x768 reference view. */
+    double clip_z_min, clip_z_max; /* World-space slice, enabled when max > min. */
 } TvFlightCamera;
+
+typedef struct {
+    double width, height, focal;
+} TvFlightProjection;
+
+TvFlightProjection tv_flight_projection(const TvFlightCamera *camera);
 
 typedef int (*TvFlightCollision)(void *context, const TvFlightCamera *previous,
                                   TvFlightCamera *position, int32_t damage);
@@ -39,6 +47,7 @@ typedef struct {
     SDL_Texture *texture;
     SDL_Color color;
     int texture_width, texture_height;
+    TvFlightProjection projection;
     SDL_Vertex vertices[TV_FLIGHT_BATCH_VERTICES];
     int count;
 } TvFlightBatch;

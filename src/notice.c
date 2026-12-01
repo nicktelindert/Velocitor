@@ -2,6 +2,7 @@
 #include "tv_data.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -184,9 +185,12 @@ int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice
         return 0;
     }
     if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto fail;
-    dst = (SDL_Rect){(width - text_width * width / SCREEN_WIDTH) / 2 - width / SCREEN_WIDTH,
-                     height / 4 - width / SCREEN_WIDTH,
-                     (text_width + 2) * width / SCREEN_WIDTH, (FONT_HEIGHT + 2) * width / SCREEN_WIDTH};
+    {
+        double scale = fmin(width / (double)SCREEN_WIDTH, height / 200.0);
+        dst = (SDL_Rect){(width - (int)((text_width + 2) * scale)) / 2,
+                         height / 4 - (int)scale,
+                         (int)((text_width + 2) * scale), (int)((FONT_HEIGHT + 2) * scale)};
+    }
     if (SDL_RenderCopy(renderer, texture, NULL, &dst)) goto fail;
     return 1;
 fail:

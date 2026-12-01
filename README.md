@@ -166,11 +166,36 @@ Press C to switch to third-person. This loads the original
 The camera is an approximation positioned behind and above the ship; it is
 farther back than the original chase camera to avoid this viewer's near clip.
 
-The viewer loads the original status-bar image and VGA palette
-from `STARTUP.POD`. It shows shields, throttle, map coordinates, the current
-navigation point's type and distance, the original navigation marker model and texture,
-an on-target indicator, and nearby Arctic fighter
-and tank blips. Distance uses 16 units per terrain tile, with vertical distance
+The flight viewer opens borderless fullscreen at the desktop resolution, including
+native 1920x1080 output on a Full HD desktop. Projection follows the actual drawable
+pixel dimensions (including HiDPI), keeping the original vertical field of view:
+16:9 and ultrawide show more horizontally instead of stretching or cropping a 4:3 image.
+The same projection is used for terrain, models, shots, sights, effects and tunnels.
+The original terrain draw distance is unchanged.
+
+The new industrial corner HUD uses beveled metal frames, green bitmap lettering
+and orange accents, with an unobstructed center:
+
+- Top left: shield percentage and an orange gauge; afterburner fuel and a blue gauge.
+  The boost gauge fills at 120 fuel (one pickup); additional fuel is still counted,
+  and the BOOST label turns orange while burning.
+- Top right: a circular heading-up radar with nearby Arctic fighters and tanks;
+  a bright red dot on its rim points toward the active navigation target, including
+  static targets outside radar contact range. Ordinary contacts cannot cover this dot.
+- Bottom left: Plasma (`P.A.C.`) or `I.O.N.` and its remaining ammunition;
+  Plasma shows `AMMO INF`.
+- Bottom right: the original navigation type code (`TGT`, `TUN`, `CHK`, `DUN`,
+  `XIT`, `BOS`, `STR`) and distance. `DUN` is the mission goal, not a tunnel;
+  inside a tunnel the code is `XIT`. Large fuel/ammo counts use K/M/G.
+- Bottom center: the FPS counter, only in `--test-mode`.
+
+Panels retain their proportions and anchor to the drawable corners at 4:3, 16:10,
+16:9 and ultrawide. The HUD is drawn at the output resolution, independently of the
+original texture sizes; it no longer stretches `STATBAR.RAW` across the display.
+The menu is unchanged. Its future background will use the original game artwork;
+texture upscaling and native SDL3 migration remain separate steps.
+
+Distance uses 16 units per terrain tile, with vertical distance
 included for tunnel entrances. The first target point tracks its first live
 object. Target groups advance automatically once all their objects are destroyed;
 checkpoints advance when approached. The distance and navigation marker track
@@ -179,9 +204,9 @@ groups. N still cycles navigation points manually. Tunnel transitions and level
 completion remain incomplete: the route switches to XIT on entering and to
 the next target on leaving, but the final mission completion is not implemented.
 Mission notices use the original large bitmap font from
-`STARTUP.POD`; the other HUD text, marker projection and radar contacts are approximate; other enemy types
-and weapon selection are not implemented. The HUD
-shows PAC and INF for the default Plasma weapon and unlimited ammunition.
+`STARTUP.POD`, with aspect-preserving placement. The new HUD is a modernized
+layout, not a pixel-identical recreation of the DOS instruments. Radar contacts
+and enemy movement remain approximate.
 
 The Arctic tunnel has its original segment geometry and wall textures. Fly down
 into the dark entrance and steer through it with the usual flight controls.
@@ -191,7 +216,12 @@ the first tunnel segments. Crossing the entrance texture while facing into the
 terrain enters the tunnel. This rectangular trigger is an approximation, as
 are the exterior exit view, lighting and wall collision.
 Tunnel fighters use their original placements, models and weapon parameters, with
-approximate movement. The biting jaws use the original `JAW1.BIN`/`JAW2.BIN`
+approximate movement. Tunnel contents (pickups, enemies, shots, explosions and the
+chase-view ship) are drawn within the back-to-front segment pass, before each
+segment's foreground obstacle. Geometry crossing a segment boundary is clipped
+into slices, preserving visibility through openings without drawing through solid
+obstacle panels. This remains a painter renderer, not a general depth-buffer solution.
+The biting jaws use the original `JAW1.BIN`/`JAW2.BIN`
 models; the iris morphs between `IRIS1.BIN` and `IRIS4.BIN`, opening with a
 twisting, rounded aperture. These models inherit each segment's obstacle texture.
 Obstacles use independent starting phases, a four-game-second movement cycle
@@ -265,7 +295,7 @@ their `.DEF` firing interval, projectile speed, and the 2.5-tile horizontal
 range described in the engine notes. Projectiles move along the aircraft's
 heading, expire after two game seconds, and disappear below the terrain.
 Their red billboard appearance is an approximation, not the original model.
-The experimental green shield bar starts full; projectile hits use the original
+The player starts with full shields; projectile hits use the original
 1/16-tile per-axis hit box, the weapon's damage, and a one-second grace period.
 Shots pass through during grace. This currently uses normal-difficulty damage,
 and zero shields does not yet trigger death or disable controls. Moving-player

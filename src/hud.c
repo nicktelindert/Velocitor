@@ -1,130 +1,135 @@
 #include "hud.h"
-#include "tv_data.h"
-
-#include <stdio.h>
-#include <stdlib.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
-enum { HUD_WIDTH = 320, HUD_HEIGHT = 64 };
+static const SDL_Color metal = {74, 81, 83, 255}, dark = {18, 27, 26, 255};
+static const SDL_Color green = {172, 216, 164, 255}, orange = {226, 137, 65, 255};
+static const SDL_Color target_red = {255, 54, 42, 255};
 
-struct TvHud {
-    SDL_Texture *bar;
-    SDL_Texture *nav_texture;
-    TvModel nav_model;
-    unsigned char palette[768];
-};
-
-static int read_resource(const char *path, const TvPod *pod, const char *name,
-                         unsigned char *data, size_t size)
+TvHudLayout tv_hud_layout(int width, int height)
 {
-    const TvPodEntry *entry = tv_pod_find(pod, name);
-    if (!entry || entry->size != size || !tv_pod_read_entry(path, entry, data, size)) {
-        fprintf(stderr, "Cannot read HUD resource %s from %s\n", name, path);
-        return 0;
+    double scale = fmin(width / 1280.0, height / 720.0);
+    float w = (float)(width / scale), h = (float)(height / scale);
+    return (TvHudLayout){(float)scale, w, h,
+        {20, 20, 366, 88}, {w - 208, 20, 188, 188},
+        {20, h - 112, 290, 92}, {w - 268, h - 132, 248, 112}};
+}
+
+static int ink(SDL_Renderer *renderer, SDL_Color c)
+{
+    return SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a) == 0;
+}
+
+static int rect(SDL_Renderer *renderer, float x, float y, float w, float h, SDL_Color c)
+{
+    SDL_FRect r = {x, y, w, h};
+    return ink(renderer, c) && SDL_RenderFillRectF(renderer, &r) == 0;
+}
+
+static int line(SDL_Renderer *renderer, float x, float y, float xx, float yy, SDL_Color c)
+{
+    return ink(renderer, c) && SDL_RenderDrawLineF(renderer, x, y, xx, yy) == 0;
+}
+
+static int polygon(SDL_Renderer *renderer, const SDL_FPoint *points, int n, SDL_Color c)
+{
+    SDL_Vertex vertices[8];
+    int indices[18], i;
+    for (i = 0; i < n; ++i) vertices[i] = (SDL_Vertex){points[i], c, {0, 0}};
+    for (i = 1; i + 1 < n; ++i) {
+        indices[(i - 1) * 3] = 0;
+        indices[(i - 1) * 3 + 1] = i;
+        indices[(i - 1) * 3 + 2] = i + 1;
+    }
+    return SDL_RenderGeometry(renderer, NULL, vertices, n, indices, (n - 2) * 3) == 0;
+}
+
+static int bevel(SDL_Renderer *renderer, SDL_FRect r, float cut, SDL_Color c)
+{
+    const SDL_FPoint p[8] = {
+        {r.x + cut, r.y}, {r.x + r.w - cut, r.y}, {r.x + r.w, r.y + cut},
+        {r.x + r.w, r.y + r.h - cut}, {r.x + r.w - cut, r.y + r.h},
+        {r.x + cut, r.y + r.h}, {r.x, r.y + r.h - cut}, {r.x, r.y + cut}
+    };
+    return polygon(renderer, p, 8, c);
+}
+
+static int panel(SDL_Renderer *renderer, SDL_FRect r)
+{
+    SDL_FRect inset = {r.x + 2, r.y + 2, r.w - 4, r.h - 4};
+    SDL_FRect inside = {r.x + 12, r.y + 12, r.w - 24, r.h - 24};
+    int i;
+    if (!bevel(renderer, (SDL_FRect){r.x + 3, r.y + 4, r.w, r.h}, 12, (SDL_Color){5, 9, 10, 255})
+        || !bevel(renderer, r, 12, (SDL_Color){155, 160, 151, 255})
+        || !bevel(renderer, inset, 11, metal)) return 0;
+    for (i = 4; i < 11; ++i) {
+        Uint8 shade = (Uint8)(128 - i * 5);
+        if (!line(renderer, r.x + 12, r.y + i, r.x + r.w - 12, r.y + i,
+                  (SDL_Color){shade, shade, (Uint8)(shade - 5), 255})
+            || !line(renderer, r.x + 12, r.y + r.h - i, r.x + r.w - 12, r.y + r.h - i,
+                     (SDL_Color){(Uint8)(shade / 2), (Uint8)(shade / 2 + 5), (Uint8)(shade / 2 + 5), 255}))
+            return 0;
+    }
+    if (!bevel(renderer, (SDL_FRect){inside.x - 1, inside.y - 1, inside.w + 2, inside.h + 2}, 4,
+               (SDL_Color){6, 11, 12, 255})
+        || !bevel(renderer, inside, 3, dark)) return 0;
+    for (i = 0; i < 4; ++i) {
+        float x = i & 1 ? r.x + r.w - 12 : r.x + 6;
+        float y = i & 2 ? r.y + r.h - 12 : r.y + 6;
+        if (!bevel(renderer, (SDL_FRect){x, y, 6, 6}, 1, (SDL_Color){9, 14, 14, 255})
+            || !rect(renderer, x + 1, y + 1, 4, 4, (SDL_Color){135, 141, 132, 255})
+            || !line(renderer, x + 2, y + 2, x + 4, y + 4, (SDL_Color){28, 35, 33, 255})) return 0;
+    }
+    return line(renderer, r.x + 3, r.y + 14, r.x + 3, r.y + r.h - 14, (SDL_Color){115, 123, 116, 255})
+        && line(renderer, r.x + r.w - 3, r.y + 14, r.x + r.w - 3, r.y + r.h - 14, (SDL_Color){28, 38, 37, 255})
+        && line(renderer, r.x + 17, r.y + r.h - 5, r.x + 38, r.y + r.h - 5, orange)
+        && line(renderer, r.x + r.w - 38, r.y + 5, r.x + r.w - 17, r.y + 5, orange);
+}
+
+static int text(SDL_Renderer *renderer, float x, float y, float scale, const char *label, SDL_Color c)
+{
+    static const char chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.,%:/ ";
+    static const unsigned char glyphs[][5] = {
+        {31,17,17,17,31},{0,18,31,16,0},{29,21,21,21,23},{17,21,21,21,31},
+        {7,4,4,4,31},{23,21,21,21,29},{31,21,21,21,29},{1,1,1,1,31},
+        {31,21,21,21,31},{23,21,21,21,31},
+        {30,5,5,5,30},{31,21,21,21,10},{14,17,17,17,17},{31,17,17,17,14},
+        {31,21,21,21,17},{31,5,5,5,1},{14,17,21,21,29},{31,4,4,4,31},
+        {17,17,31,17,17},{8,16,16,16,15},{31,4,10,17,0},{31,16,16,16,16},
+        {31,2,4,2,31},{31,2,4,8,31},{14,17,17,17,14},{31,5,5,5,2},
+        {14,17,25,17,30},{31,5,13,21,18},{23,21,21,21,29},{1,1,31,1,1},
+        {15,16,16,16,15},{7,8,16,8,7},{31,8,4,8,31},{17,10,4,10,17},
+        {1,2,28,2,1},{17,25,21,19,17},
+        {4,4,4,4,4},{0,16,16,0,0},{0,16,8,0,0},{19,11,4,26,25},
+        {0,10,10,0,0},{16,8,4,2,1},{0,0,0,0,0}
+    };
+    size_t i;
+    for (i = 0; label[i]; ++i) {
+        const char *found = strchr(chars, label[i]);
+        SDL_FRect pixels[25];
+        int col, row, count = 0;
+        if (!found) {
+            fprintf(stderr, "Unsupported HUD character: %c\n", label[i]);
+            return 0;
+        }
+        for (col = 0; col < 5; ++col)
+            for (row = 0; row < 5; ++row)
+                if ((glyphs[found - chars][col] >> row) & 1)
+                    pixels[count++] = (SDL_FRect){x + ((float)i * 7 + col) * scale, y + row * scale, scale, scale};
+        if (count && (!ink(renderer, c) || SDL_RenderFillRectsF(renderer, pixels, count))) return 0;
     }
     return 1;
 }
 
-TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
+static int meter(SDL_Renderer *renderer, float x, float y, float width, double fraction, SDL_Color c)
 {
-    TvHud *hud = calloc(1, sizeof(*hud));
-    TvPod pod = {0};
-    SDL_Surface *surface = NULL;
-    unsigned char pixels[HUD_WIDTH * HUD_HEIGHT];
-    unsigned char nav_pixels[64 * 64];
-    unsigned char radar[HUD_WIDTH * HUD_HEIGHT] = {0};
-    int queue[HUD_WIDTH * HUD_HEIGHT], first = 0, last = 0;
-    int x, y;
-    if (!hud) {
-        fprintf(stderr, "Cannot allocate HUD\n");
-        return NULL;
-    }
-    if (!tv_pod_read(path, &pod)) {
-        fprintf(stderr, "Cannot open HUD archive: %s\n", path);
-        goto fail;
-    }
-    if (!read_resource(path, &pod, "ART\\STATBAR.RAW", pixels, sizeof(pixels))
-        || !read_resource(path, &pod, "ART\\VGA.ACT", hud->palette, sizeof(hud->palette))
-        || !read_resource(path, &pod, "ART\\NAVTAR01.RAW", nav_pixels, sizeof(nav_pixels))
-        || !tv_model_load(path, &pod, "NAVTARG.BIN", &hud->nav_model))
-        goto fail;
-    if (pixels[31 * HUD_WIDTH + 282] != 0) {
-        fprintf(stderr, "Unexpected HUD radar background\n");
-        goto fail;
-    }
-    queue[last++] = 31 * HUD_WIDTH + 282;
-    radar[queue[0]] = 1;
-    while (first < last) {
-        int pos = queue[first++], px = pos % HUD_WIDTH, py = pos / HUD_WIDTH;
-        const int ox[4] = {-1, 1, 0, 0}, oy[4] = {0, 0, -1, 1};
-        int direction;
-        for (direction = 0; direction < 4; ++direction) {
-            int nx = px + ox[direction], ny = py + oy[direction], n;
-            if (nx < 254 || nx >= 311 || ny < 7 || ny >= 54) continue;
-            n = ny * HUD_WIDTH + nx;
-            if (!radar[n] && pixels[n] == 0) {
-                radar[n] = 1;
-                queue[last++] = n;
-            }
-        }
-    }
-    surface = SDL_CreateRGBSurfaceWithFormat(0, HUD_WIDTH, HUD_HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) {
-        fprintf(stderr, "Cannot allocate HUD surface: %s\n", SDL_GetError());
-        goto fail;
-    }
-    for (y = 0; y < HUD_HEIGHT; ++y) {
-        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-        for (x = 0; x < HUD_WIDTH; ++x) {
-            int source_x = x == 0 ? 1 : x;
-            unsigned index = radar[y * HUD_WIDTH + source_x] ? 44 : pixels[y * HUD_WIDTH + source_x];
-            row[4 * x] = hud->palette[index * 3];
-            row[4 * x + 1] = hud->palette[index * 3 + 1];
-            row[4 * x + 2] = hud->palette[index * 3 + 2];
-            row[4 * x + 3] = index ? 255 : 0;
-        }
-    }
-    hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
-    if (!hud->bar || SDL_SetTextureBlendMode(hud->bar, SDL_BLENDMODE_BLEND)
-        || SDL_SetTextureScaleMode(hud->bar, SDL_ScaleModeNearest)) {
-        fprintf(stderr, "Cannot create HUD texture: %s\n", SDL_GetError());
-        goto fail;
-    }
-    SDL_FreeSurface(surface);
-    surface = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) {
-        fprintf(stderr, "Cannot allocate navigation texture: %s\n", SDL_GetError());
-        goto fail;
-    }
-    for (y = 0; y < 64; ++y) {
-        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-        for (x = 0; x < 64; ++x) {
-            unsigned index = nav_pixels[y * 64 + x];
-            memcpy(row + 4 * x, hud->palette + index * 3, 3);
-            row[4 * x + 3] = 255;
-        }
-    }
-    hud->nav_texture = SDL_CreateTextureFromSurface(renderer, surface);
-    if (!hud->nav_texture || SDL_SetTextureScaleMode(hud->nav_texture, SDL_ScaleModeNearest)) {
-        fprintf(stderr, "Cannot create navigation texture: %s\n", SDL_GetError());
-        goto fail;
-    }
-    for (x = 0; (size_t)x < hud->nav_model.face_count; ++x) {
-        const TvModelFace *face = &hud->nav_model.faces[x];
-        if (!face->textured || strcmp(face->texture, "NAVTAR01.RAW") != 0) {
-            fprintf(stderr, "Unexpected navigation model texture\n");
-            goto fail;
-        }
-    }
-    SDL_FreeSurface(surface);
-    tv_pod_free(&pod);
-    return hud;
-fail:
-    if (surface) SDL_FreeSurface(surface);
-    tv_pod_free(&pod);
-    tv_hud_free(hud);
-    return NULL;
+    float fill = width * (float)fmax(0, fmin(1, fraction));
+    if (!rect(renderer, x - 2, y - 2, width + 4, 16, (SDL_Color){89, 97, 88, 255})
+        || !rect(renderer, x - 1, y - 1, width + 2, 14, (SDL_Color){3, 10, 11, 255})) return 0;
+    return fill <= 0 || (rect(renderer, x, y, fill, 12, c)
+        && line(renderer, x, y + 1, x + fill, y + 1, (SDL_Color){205, 213, 181, 255})
+        && line(renderer, x, y + 11, x + fill, y + 11, (SDL_Color){36, 51, 48, 255}));
 }
 
 static double wrap_delta(double value)
@@ -132,220 +137,169 @@ static double wrap_delta(double value)
     return value - floor((value + 128.0) / 256.0) * 256.0;
 }
 
-static int pixel(SDL_Renderer *renderer, int width, int x, int y)
+static void count_label(char *label, size_t size, int value)
 {
-    SDL_Rect r = {x * width / HUD_WIDTH, y * width / HUD_WIDTH,
-                  (x + 1) * width / HUD_WIDTH - x * width / HUD_WIDTH,
-                  (y + 1) * width / HUD_WIDTH - y * width / HUD_WIDTH};
-    return SDL_RenderFillRect(renderer, &r) == 0;
+    if (value >= 1000000000) snprintf(label, size, "%.1fG", value / 1000000000.0);
+    else if (value >= 1000000) snprintf(label, size, "%dM", value / 1000000);
+    else if (value >= 1000) snprintf(label, size, "%dK", value / 1000);
+    else snprintf(label, size, "%d", value);
 }
 
-static int text(SDL_Renderer *renderer, int width, int center, int y, const char *s)
+static int circle(SDL_Renderer *renderer, float x, float y, float radius, SDL_Color c)
 {
-    static const char *chars = "0123456789,-.TGCUNXIDOSHKB RPAFLY";
-    static const unsigned char glyphs[][5] = {
-        {31,17,17,17,31},{0,18,31,16,0},{29,21,21,21,23},{17,21,21,21,31},
-        {7,4,4,4,31},{23,21,21,21,29},{31,21,21,21,29},{1,1,1,1,31},
-        {31,21,21,21,31},{23,21,21,21,31},{0,16,8,0,0},{4,4,4,4,4},
-        {0,16,16,0,0},{1,1,31,1,1},{31,17,21,21,29},{14,17,17,17,17},
-        {31,16,16,16,31},{31,2,4,8,31},{17,10,4,10,17},{0,17,31,17,0},
-        {31,17,17,10,4},        {31,17,17,17,31},{23,21,21,21,29},{31,4,4,4,31},{31,4,10,17,0},
-        {31,21,21,21,10},{0,0,0,0,0},{31,5,13,21,18},
-        {31,5,5,5,2},{30,5,5,5,30},{31,5,5,5,1},{31,16,16,16,16},{3,4,24,4,3}
-    };
-    int start = center - (int)strlen(s) * 6 / 2;
+    SDL_FPoint points[65];
+    int i;
+    for (i = 0; i <= 64; ++i) {
+        double angle = i * 6.283185307179586 / 64;
+        points[i] = (SDL_FPoint){x + radius * (float)cos(angle), y + radius * (float)sin(angle)};
+    }
+    return ink(renderer, c) && SDL_RenderDrawLinesF(renderer, points, 65) == 0;
+}
+
+static int radar(SDL_Renderer *renderer, SDL_FRect r, const TvHudState *state,
+                  int has_target, double bearing)
+{
+    float cx = r.x + r.w / 2, cy = r.y + r.h / 2, radius = r.w / 2 - 20;
+    SDL_Color grid = {55, 87, 68, 255};
+    const SDL_FPoint ship[3] = {{cx, cy - 7}, {cx - 5, cy + 5}, {cx + 5, cy + 5}};
     size_t i;
-    for (i = 0; s[i]; ++i) {
-        const char *found = strchr(chars, s[i]);
-        SDL_Rect pixels[25];
-        int count = 0;
-        int col, row;
-        if (!found) continue;
-        for (col = 0; col < 5; ++col)
-            for (row = 0; row < 5; ++row)
-                if ((glyphs[found - chars][col] >> row) & 1) {
-                    int x = start + (int)i * 6 + col, py = y + row;
-                    pixels[count++] = (SDL_Rect){x * width / HUD_WIDTH, py * width / HUD_WIDTH,
-                        (x + 1) * width / HUD_WIDTH - x * width / HUD_WIDTH,
-                        (py + 1) * width / HUD_WIDTH - py * width / HUD_WIDTH};
-                }
-        if (count && SDL_RenderFillRects(renderer, pixels, count)) return 0;
+    int ring;
+    for (ring = 1; ring <= 3; ++ring)
+        if (!circle(renderer, cx, cy, radius * ring / 3, grid)) return 0;
+    for (ring = 0; ring < 12; ++ring) {
+        double angle = ring * 6.283185307179586 / 12;
+        float dx = (float)cos(angle), dy = (float)sin(angle);
+        if (!line(renderer, cx + dx * (radius - 3), cy + dy * (radius - 3),
+                  cx + dx * (radius + 2), cy + dy * (radius + 2), green)) return 0;
     }
-    return 1;
-}
-
-static int color(const TvHud *hud, SDL_Renderer *renderer, unsigned index)
-{
-    return SDL_SetRenderDrawColor(renderer, hud->palette[index * 3],
-                                  hud->palette[index * 3 + 1], hud->palette[index * 3 + 2], 255) == 0;
-}
-
-int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps)
-{
-    int width, height;
-    char label[32];
-    SDL_Rect background;
-    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
-    snprintf(label, sizeof(label), "FPS %u", fps);
-    background = (SDL_Rect){width - 72 * width / HUD_WIDTH, height - 12 * width / HUD_WIDTH,
-                            70 * width / HUD_WIDTH, 10 * width / HUD_WIDTH};
-    if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-        || SDL_RenderFillRect(renderer, &background)
-        || SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)
-        || !text(renderer, width, 283, height * HUD_WIDTH / width - 10, label)) goto error;
-    return 1;
-error:
-    fprintf(stderr, "Cannot draw FPS counter: %s\n", SDL_GetError());
-    return 0;
-}
-
-static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, int width, double bearing)
-{
-    size_t i, j;
-    double c = cos(bearing), s = sin(bearing), scale = 26.0 / hud->nav_model.scale;
-    for (i = 0; i < hud->nav_model.face_count; ++i) {
-        const TvModelFace *face = &hud->nav_model.faces[i];
-        SDL_Vertex triangles[18];
-        int n = 0;
-        for (j = 1; j + 1 < face->corner_count; ++j) {
-            size_t indices[3] = {0, j, j + 1}, k;
-            for (k = 0; k < 3; ++k) {
-                const TvModelCorner *corner = &face->corners[indices[k]];
-                const TvModelVertex *vertex = &hud->nav_model.vertices[corner->vertex];
-                double px = -vertex->x * scale, py = -vertex->y * scale;
-                triangles[n++] = (SDL_Vertex){
-                    {(float)((282 + px * c - py * s) * width / HUD_WIDTH),
-                     (float)((30 + px * s + py * c) * width / HUD_WIDTH)},
-                    {255, 255, 255, 255},
-                    {(float)(corner->u / 16777216.0), (float)(corner->v / 16777216.0)}
-                };
-            }
-        }
-        if (SDL_RenderGeometry(renderer, hud->nav_texture, triangles, n, NULL, 0) != 0) return 0;
-    }
-    if (fabs(remainder(bearing, 6.283185307179586)) < 3.141592653589793 / 16) {
-        int row, x;
-        if (!color(hud, renderer, 138)) return 0;
-        for (row = 0; row < 3; ++row)
-            for (x = -(2 - row); x <= 2 - row; ++x)
-                if (!pixel(renderer, width, 282 + x, 8 + row)) return 0;
-    }
-    return 1;
-}
-
-int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *state)
-{
-    int width, height, x, length, throttle;
-    size_t i;
-    double target_x = 0, target_y = 0, target_z = 0;
-    int has_target = state->waypoint < state->mission->waypoint_count
-                  && tv_route_target_position(&state->mission->waypoints[state->waypoint],
-                                              state->objects, state->fighters, state->tanks,
-                                              &target_x, &target_y, &target_z);
-    char buf[32];
-    SDL_Rect dst;
-    if (state->tunnel_active) {
-        target_x = state->tunnel_exit_x;
-        target_y = state->tunnel_exit_y;
-        target_z = state->tunnel_exit_z;
-    }
-    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
-    (void)height;
-    dst = (SDL_Rect){0, 0, width, width * HUD_HEIGHT / HUD_WIDTH};
-    if (SDL_RenderCopy(renderer, hud->bar, NULL, &dst)) goto error;
-    length = state->health->shields * 73 / 65536;
-    for (x = 0; x < length;) {
-        unsigned index = 180 + (unsigned)(x * 11 / 73);
-        int end = x + 1;
-        while (end < length && 180 + (unsigned)(end * 11 / 73) == index) ++end;
-        SDL_Rect segment = {(175 + x) * width / HUD_WIDTH, 3 * width / HUD_WIDTH,
-                            (175 + end) * width / HUD_WIDTH - (175 + x) * width / HUD_WIDTH,
-                            3 * width / HUD_WIDTH};
-        if (SDL_SetRenderDrawColor(renderer, hud->palette[index * 3],
-                                   hud->palette[index * 3 + 1], hud->palette[index * 3 + 2], 255)
-            || SDL_RenderFillRect(renderer, &segment)) goto error;
-        x = end;
-    }
-    throttle = (int)(73 * (state->speed - TV_FLIGHT_MIN_SPEED)
-                     / (TV_FLIGHT_MAX_SPEED - TV_FLIGHT_MIN_SPEED));
-    if (throttle < 0) throttle = 0;
-    if (throttle > 73) throttle = 73;
-    for (x = 0; x < throttle;) {
-        unsigned index = 104 + (unsigned)(x * 23 / 73);
-        int end = x + 1;
-        SDL_Rect segment;
-        while (end < throttle && 104 + (unsigned)(end * 23 / 73) == index) ++end;
-        segment = (SDL_Rect){(175 + x) * width / HUD_WIDTH, 12 * width / HUD_WIDTH,
-                             (175 + end) * width / HUD_WIDTH - (175 + x) * width / HUD_WIDTH,
-                             15 * width / HUD_WIDTH - 12 * width / HUD_WIDTH};
-        if (!color(hud, renderer, index) || SDL_RenderFillRect(renderer, &segment)) goto error;
-        x = end;
-    }
-    if (!color(hud, renderer, 63)) goto error;
-    snprintf(buf, sizeof(buf), "%d,%d", (int)floor(state->player->x), (int)floor(state->player->z));
-    if (!text(renderer, width, 66, 6, buf)) goto error;
-    if (has_target) {
-        const TvWaypoint *waypoint = &state->mission->waypoints[state->waypoint];
-        double dx = target_x - state->player->x;
-        double dz = target_z - state->player->z;
-        double dy = (waypoint->type == 1 || state->tunnel_active) ? target_y - state->player->y : 0;
-        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
-        static const char *names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
-        double bearing = atan2(dx, dz) - state->player->yaw;
-        snprintf(buf, sizeof(buf), "%.0f", 16 * hypot(hypot(dx, dz), dy));
-        if (!text(renderer, width, 56, 17, buf)
-            || !text(renderer, width, 52, 28,
-                     waypoint->type >= 0 && waypoint->type <= 6 ? names[waypoint->type] : "---")) goto error;
-        if (!nav_marker(hud, renderer, width, bearing)) goto error;
-    } else {
-        if (!text(renderer, width, 56, 17, "---") || !text(renderer, width, 52, 28, "---")) goto error;
-    }
-    if (!color(hud, renderer, 63)) goto error;
-    if (state->afterburner && state->afterburner->active) {
-        snprintf(buf, sizeof(buf), "%d", state->afterburner->fuel);
-        if (!text(renderer, width, 153, 6, "FLY") || !text(renderer, width, 131, 17, buf)) goto error;
-    } else if (state->weapon && state->weapon->selected_ion) {
-        snprintf(buf, sizeof(buf), "%d", state->weapon->ion_ammo);
-        if (!text(renderer, width, 153, 6, "ION") || !text(renderer, width, 131, 17, buf)) goto error;
-    } else if (!text(renderer, width, 153, 6, "PAC") || !text(renderer, width, 131, 17, "INF"))
-        goto error;
+    if (!line(renderer, cx - radius, cy, cx + radius, cy, grid)
+        || !line(renderer, cx, cy - radius, cx, cy + radius, grid)
+        || !polygon(renderer, ship, 3, green)) return 0;
     for (i = 0; !state->tunnel_active && i < state->objects->object_count; ++i) {
         const TvObject *obj = &state->objects->objects[i];
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
-        double dx, dz, dy, right, forward;
-        int bx, by, j;
-        if (obj->strength <= 0 || obj->destroyed || (def->logic != 7 && def->logic != 10)) continue;
-        dx = tv_world_offset_to_map(obj->x, def->offset_x);
-        dz = tv_world_offset_to_map(obj->z, def->offset_z);
-        dy = obj->y / 1048576.0;
+        double x, z, y, dx, dz, right, forward;
+        if (obj->strength <= 0 || obj->destroyed) continue;
+        if (def->logic != 7 && def->logic != 10) continue;
+        x = tv_world_offset_to_map(obj->x, def->offset_x);
+        z = tv_world_offset_to_map(obj->z, def->offset_z);
+        y = obj->y / 1048576.0;
         if (state->fighters && state->fighters[i].enabled) {
-            dx = state->fighters[i].x; dz = state->fighters[i].z; dy = state->fighters[i].y;
+            x = state->fighters[i].x; y = state->fighters[i].y; z = state->fighters[i].z;
         } else if (state->tanks && state->tanks[i].pose.enabled) {
-            dx = state->tanks[i].pose.x; dz = state->tanks[i].pose.z; dy = state->tanks[i].pose.y;
+            x = state->tanks[i].pose.x; y = state->tanks[i].pose.y; z = state->tanks[i].pose.z;
         }
-        dx = wrap_delta(dx - state->player->x); dz = wrap_delta(dz - state->player->z);
+        dx = wrap_delta(x - state->player->x); dz = wrap_delta(z - state->player->z);
         right = dx * cos(state->player->yaw) - dz * sin(state->player->yaw);
         forward = dx * sin(state->player->yaw) + dz * cos(state->player->yaw);
-        bx = (int)lround(282 + right * 57 / 8);
-        by = (int)lround(30 - forward * 47 / 8);
-        if (fabs(right) >= 3.5 || fabs(forward) >= 3.5
-            || pow((bx - 282) / 24.0, 2) + pow((by - 30) / 19.0, 2) > 0.85) continue;
-        if (!color(hud, renderer, def->logic == 7 ? 148 : 63)) goto error;
-        for (j = -1; j <= 1; ++j) if (!pixel(renderer, width, bx + j, by)) goto error;
-        if (dy >= state->player->y)
-            for (j = -1; j <= 1; ++j) if (!pixel(renderer, width, bx, by + j)) goto error;
+        if (fabs(right) >= 3.5 || fabs(forward) >= 3.5 || hypot(right, forward) >= 3.7) continue;
+        {
+            float bx = cx + (float)(right / 4) * radius, by = cy - (float)(forward / 4) * radius;
+            SDL_Color c = def->logic == 10 ? green : orange;
+            if (!rect(renderer, bx - 2, by - 1, 5, 3, c)) return 0;
+            if (y >= state->player->y && !rect(renderer, bx - 1, by - 2, 3, 5, c)) return 0;
+        }
+    }
+    if (has_target) {
+        float x = cx + (float)sin(bearing) * (radius - 4), y = cy - (float)cos(bearing) * (radius - 4);
+        if (!rect(renderer, x - 5, y - 5, 10, 10, dark)
+            || !rect(renderer, x - 3, y - 3, 6, 6, target_red)) return 0;
     }
     return 1;
+}
+
+int tv_hud_draw(SDL_Renderer *renderer, const TvHudState *state)
+{
+    int width, height, ok = 0, has_target;
+    float old_x, old_y;
+    double tx = 0, ty = 0, tz = 0, distance = 0, bearing = 0;
+    TvHudLayout layout;
+    SDL_FRect vitals, weapon, nav;
+    const TvWaypoint *waypoint = state->waypoint < state->mission->waypoint_count
+                              ? &state->mission->waypoints[state->waypoint] : NULL;
+    const char *target = "---";
+    char buf[64];
+    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
+    layout = tv_hud_layout(width, height);
+    SDL_RenderGetScale(renderer, &old_x, &old_y);
+    if (SDL_RenderSetScale(renderer, layout.scale, layout.scale)) goto error;
+    vitals = layout.vitals; weapon = layout.weapon; nav = layout.navigation;
+    has_target = state->tunnel_active || (waypoint && tv_route_target_position(waypoint,
+        state->objects, state->fighters, state->tanks, &tx, &ty, &tz));
+    if (state->tunnel_active) {
+        tx = state->tunnel_exit_x; ty = state->tunnel_exit_y; tz = state->tunnel_exit_z;
+    }
+    if (has_target) {
+        double dx = tx - state->player->x, dz = tz - state->player->z;
+        double dy = state->tunnel_active || (waypoint && waypoint->type == 1) ? ty - state->player->y : 0;
+        static const char *names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
+        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
+        distance = 16 * hypot(hypot(dx, dz), dy);
+        bearing = atan2(dx, dz) - state->player->yaw;
+        target = state->tunnel_active ? "XIT"
+              : waypoint && waypoint->type >= 0 && waypoint->type <= 6 ? names[waypoint->type] : "---";
+    }
+    if (!panel(renderer, vitals) || !panel(renderer, layout.radar)
+        || !panel(renderer, weapon) || !panel(renderer, nav)) goto restore;
+    snprintf(buf, sizeof(buf), "%d%%", (int)lround(state->health->shields * 100.0 / 65535));
+    if (!text(renderer, vitals.x + 22, vitals.y + 24, 2, "SHIELDS", green)
+        || !meter(renderer, vitals.x + 134, vitals.y + 22, 140, state->health->shields / 65535.0, orange)
+        || !text(renderer, vitals.x + 290, vitals.y + 24, 2, buf, green)
+        || !text(renderer, vitals.x + 22, vitals.y + 54, 2, "BOOST",
+                 state->afterburner && state->afterburner->active ? orange : green)
+        || !meter(renderer, vitals.x + 134, vitals.y + 52, 140,
+                  state->afterburner ? state->afterburner->fuel / 120.0 : 0, (SDL_Color){59, 160, 201, 255}))
+        goto restore;
+    count_label(buf, sizeof(buf), state->afterburner ? state->afterburner->fuel : 0);
+    if (!text(renderer, vitals.x + 290, vitals.y + 54, 2, buf, green)) goto restore;
+    {
+        const SDL_FPoint icon[3] = {{weapon.x + 54, weapon.y + 34},
+            {weapon.x + 80, weapon.y + 46}, {weapon.x + 54, weapon.y + 58}};
+        int ion = state->weapon && state->weapon->selected_ion;
+        if (!polygon(renderer, icon, 3, green)
+            || !rect(renderer, weapon.x + 24, weapon.y + 40, 34, 3, green)
+            || !rect(renderer, weapon.x + 24, weapon.y + 49, 34, 3, green)
+            || !line(renderer, weapon.x + 94, weapon.y + 22, weapon.x + 94, weapon.y + 70, green)
+            || !text(renderer, weapon.x + 110, weapon.y + 26, 2, ion ? "I.O.N." : "P.A.C.", green)) goto restore;
+        if (ion) {
+            char ammo[16];
+            count_label(ammo, sizeof(ammo), state->weapon->ion_ammo);
+            snprintf(buf, sizeof(buf), "AMMO %s", ammo);
+        } else snprintf(buf, sizeof(buf), "AMMO INF");
+        if (!text(renderer, weapon.x + 110, weapon.y + 54, 2, buf, green)) goto restore;
+    }
+    if (!text(renderer, nav.x + 24, nav.y + 22, 2, "TARGET", green)
+        || !line(renderer, nav.x + 24, nav.y + 39, nav.x + nav.w - 24, nav.y + 39, (SDL_Color){73, 101, 77, 255})
+        || !text(renderer, nav.x + 24, nav.y + 49, 2, target, green)) goto restore;
+    if (has_target) snprintf(buf, sizeof(buf), "DIST %.0f", distance);
+    else snprintf(buf, sizeof(buf), "DIST ---");
+    if (!text(renderer, nav.x + 24, nav.y + 76, 2, buf, green)
+        || !radar(renderer, layout.radar, state, has_target, bearing)) goto restore;
+    ok = 1;
+restore:
+    if (SDL_RenderSetScale(renderer, old_x, old_y)) ok = 0;
+    if (ok) return 1;
 error:
     fprintf(stderr, "Cannot draw HUD: %s\n", SDL_GetError());
     return 0;
 }
 
-void tv_hud_free(TvHud *hud)
+int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps)
 {
-    if (!hud) return;
-    if (hud->bar) SDL_DestroyTexture(hud->bar);
-    if (hud->nav_texture) SDL_DestroyTexture(hud->nav_texture);
-    tv_model_free(&hud->nav_model);
-    free(hud);
+    int width, height, ok;
+    float old_x, old_y;
+    char label[32];
+    TvHudLayout layout;
+    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
+    layout = tv_hud_layout(width, height);
+    SDL_RenderGetScale(renderer, &old_x, &old_y);
+    if (SDL_RenderSetScale(renderer, layout.scale, layout.scale)) goto error;
+    snprintf(label, sizeof(label), "FPS %u", fps);
+    ok = rect(renderer, layout.width / 2 - 82, layout.height - 30, 164, 20, (SDL_Color){6, 14, 13, 255})
+        && text(renderer, layout.width / 2 - 76, layout.height - 24, 2, label, green);
+    if (SDL_RenderSetScale(renderer, old_x, old_y)) ok = 0;
+    if (ok) return 1;
+error:
+    fprintf(stderr, "Cannot draw FPS counter: %s\n", SDL_GetError());
+    return 0;
 }

@@ -43,6 +43,10 @@ int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamer
 int tv_tunnel_projectile_hit(TvTunnelFlight *flight, const TvFlightCamera *previous,
                              TvFlightCamera *position, int32_t damage);
 int tv_tunnel_player_damage(const TvTunnelFlight *flight, TvPlayerHealth *health);
+typedef int (*TvTunnelDrawContents)(void *context, SDL_Renderer *renderer,
+                                    const TvFlightCamera *slice);
+int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer,
+                            const TvFlightCamera *camera, TvTunnelDrawContents draw, void *context);
 int tv_tunnel_draw(const TvTunnelFlight *flight, SDL_Renderer *renderer, const TvFlightCamera *camera);
 int tv_tunnel_draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                          const TvTerrain *terrain, const TvFlightCamera *camera);

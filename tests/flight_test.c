@@ -12,7 +12,7 @@
 int main(void)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
-    TvFlightCamera camera = {0, 5, 255, 0, 0, 0};
+    TvFlightCamera camera = {.y = 5, .z = 255};
     TvFlightDrawItem items[] = {
         {4, 0, 0, 0, 0}, {16, 0, 0, 0, 1}
     };
@@ -39,7 +39,7 @@ int main(void)
         CHECK(!tv_flight_tile_in_window(&window, 0, 261));
     }
     {
-        TvFlightCamera right = {0, 10, 0, 0, 0, 0}, left = right;
+        TvFlightCamera right = {.y = 10}, left = right;
         TvFlightControls rc = {0}, lc = {0};
         size_t step;
         tv_flight_controlled_advance(&right, &rc, terrain, 0.1, 1, 0, 0);
@@ -59,7 +59,7 @@ int main(void)
     }
     {
         const double pi = 3.141592653589793;
-        TvFlightCamera loop = {0, 100, 0, 0, 0, 0};
+        TvFlightCamera loop = {.y = 100};
         TvFlightCamera inverted, view;
         TvFlightVertex ahead, above;
         size_t step;
@@ -88,7 +88,7 @@ int main(void)
     }
     {
         const double pi = 3.141592653589793;
-        TvFlightCamera loop = {0, 100, 0, 0, 0, 0};
+        TvFlightCamera loop = {.y = 100};
         TvFlightControls controls = {0};
         size_t step;
         for (step = 0; step < 120; ++step)
@@ -117,7 +117,7 @@ int main(void)
         CHECK(tv_afterburner_step(&burner, speed, 1, 1, 0.01) > 3 && burner.active && !burner.fuel);
         CHECK(tv_afterburner_step(&burner, speed, 1, 1, 0.01) == speed && !burner.active);
         {
-            TvFlightCamera start = {0, 10, 0, 0, 0, 0};
+            TvFlightCamera start = {.y = 10};
             tv_flight_advance(&start, terrain, 10, 0, 0, speed);
             CHECK(fabs(start.z - 5.0575) < 1e-10);
         }
@@ -152,7 +152,7 @@ int main(void)
     CHECK(tv_flight_fog_level(-1) == 0);
     CHECK(tv_flight_fog_level(100) == 15);
     {
-        TvFlightCamera view = {0, 0, 0, 0, 0, 0};
+        TvFlightCamera view = {0};
         CHECK(tv_flight_sphere_visible(&view, 0, 0, 1, 0.1));
         CHECK(!tv_flight_sphere_visible(&view, 0, 0, -1, 0.1));
         CHECK(!tv_flight_sphere_visible(&view, 10, 0, 1, 0.1));
@@ -163,7 +163,22 @@ int main(void)
         CHECK(!tv_flight_sphere_visible(&view, -1, 0, 0, 0.1));
     }
     {
-        TvFlightCamera player = {0, 5, 0, 0, 0, 0};
+        TvFlightCamera view = {0}, wide = {.width = 1920, .height = 1080};
+        TvFlightProjection reference = tv_flight_projection(&view), fullhd = tv_flight_projection(&wide);
+        CHECK(reference.width == 1024 && reference.height == 768 && reference.focal == 330);
+        CHECK(fabs(reference.focal/reference.height-fullhd.focal/fullhd.height)<1e-12);
+        CHECK(!tv_flight_sphere_visible(&view, 2, 0, 1, 0));
+        CHECK(tv_flight_sphere_visible(&wide, 2, 0, 1, 0));
+        CHECK(!tv_flight_sphere_visible(&wide, 2.1, 0, 1, 0));
+        CHECK(tv_flight_sphere_visible(&view, 0, 1.16, 1, 0));
+        CHECK(tv_flight_sphere_visible(&wide, 0, 1.16, 1, 0));
+        CHECK(!tv_flight_sphere_visible(&view, 0, 1.17, 1, 0));
+        CHECK(!tv_flight_sphere_visible(&wide, 0, 1.17, 1, 0));
+        CHECK(tv_flight_chase_camera(&wide).width == 1920);
+        CHECK(tv_flight_chase_camera(&wide).height == 1080);
+    }
+    {
+        TvFlightCamera player = {.y = 5};
         TvFlightCamera view = tv_flight_chase_camera(&player);
         CHECK(fabs(view.z + 0.24) < 1e-10 && fabs(view.y - 5.06) < 1e-10);
         CHECK(player.z == 0 && player.y == 5);
@@ -200,7 +215,7 @@ int main(void)
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
-    camera = (TvFlightCamera){0, 0, 0, 0, 0, 0};
+    camera = (TvFlightCamera){0};
     {
         SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 64, 1, 32, SDL_PIXELFORMAT_RGBA32);
         SDL_Texture *texture;
@@ -346,6 +361,75 @@ int main(void)
     CHECK(pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0);
     SDL_DestroyRenderer(renderer);
     SDL_FreeSurface(surface);
+    {
+        const int sizes[][2] = {{1024, 768}, {1920, 1080}, {1280, 800}, {2560, 1080}};
+        size_t size;
+        for (size = 0; size < sizeof(sizes) / sizeof(sizes[0]); ++size) {
+            TvFlightCamera view = {.width = sizes[size][0], .height = sizes[size][1]};
+            TvFlightProjection projection = tv_flight_projection(&view);
+            TvFlightVertex square[] = {
+                {-.2, -.2, 1, 0, 0}, {.2, -.2, 1, 1, 0}, {.2, .2, 1, 1, 1}, {-.2, .2, 1, 0, 1}
+            };
+            TvFlightVertex edge[] = {
+                {1.9, -.1, 1, 0, 0}, {2.02, -.1, 1, 1, 0}, {2.02, .1, 1, 1, 1}, {1.9, .1, 1, 0, 1}
+            };
+            SDL_Surface *sample = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+            SDL_Texture *texture;
+            TvFlightBatch batch;
+            unsigned char *pixels = malloc((size_t)view.width * view.height * 4);
+            int mode;
+            surface = SDL_CreateRGBSurfaceWithFormat(0, view.width, view.height, 32, SDL_PIXELFORMAT_RGBA32);
+            CHECK(sample && surface && pixels);
+            renderer = SDL_CreateSoftwareRenderer(surface);
+            CHECK(renderer);
+            CHECK(SDL_FillRect(sample, NULL, SDL_MapRGBA(sample->format, 255, 255, 255, 255)) == 0);
+            texture = SDL_CreateTextureFromSurface(renderer, sample);
+            CHECK(texture && tv_flight_batch_init(&batch, renderer, texture));
+            for (mode = 0; mode < 4; ++mode) {
+                int x, y, min_x = view.width, max_x = 0, min_y = view.height, max_y = 0;
+                CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+                if (mode == 0) CHECK(tv_flight_polygon(renderer, NULL, &view, square, 4,
+                                                      (SDL_Color){255, 255, 255, 255}));
+                if (mode == 1) CHECK(tv_flight_perspective_polygon(renderer, texture, &view, square, 4,
+                                                                  (SDL_Color){255, 255, 255, 255}));
+                if (mode == 2) CHECK(tv_flight_tunnel_polygon(renderer, texture, &view, square, 4,
+                                                             (SDL_Color){255, 255, 255, 255}));
+                if (mode == 3) {
+                    CHECK(tv_flight_polygon_batch(&batch, texture, &view, square, 4,
+                                                  (SDL_Color){255, 255, 255, 255}));
+                    CHECK(tv_flight_batch_flush(&batch));
+                }
+                CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, view.width * 4) == 0);
+                for (y = 0; y < view.height; ++y) for (x = 0; x < view.width; ++x)
+                    if (pixels[4 * ((size_t)y * view.width + x)] == 255) {
+                        if (x < min_x) min_x = x;
+                        if (x > max_x) max_x = x;
+                        if (y < min_y) min_y = y;
+                        if (y > max_y) max_y = y;
+                    }
+                CHECK(abs((max_x - min_x) - (max_y - min_y)) <= 1);
+                CHECK(fabs((min_x + max_x + 1) / 2.0 - view.width / 2.0) <= 1);
+                CHECK(fabs((min_y + max_y + 1) / 2.0 - view.height / 2.0) <= 1);
+                CHECK(fabs(max_y - min_y + 1 - projection.focal * .4) <= 2);
+            }
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+            CHECK(tv_flight_tunnel_polygon(renderer, texture, &view, edge, 4, (SDL_Color){255, 255, 255, 255}));
+            if ((double)view.width / view.height >= 16.0 / 9) {
+                SDL_Rect point = {(int)(view.width / 2 + projection.focal * 1.95), view.height / 2, 1, 1};
+                CHECK(SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+                CHECK(pixel[0] == 255);
+            } else {
+                CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){view.width - 1, view.height / 2, 1, 1},
+                                           SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+                CHECK(pixel[0] == 0);
+            }
+            free(pixels);
+            SDL_DestroyTexture(texture);
+            SDL_FreeSurface(sample);
+            SDL_DestroyRenderer(renderer);
+            SDL_FreeSurface(surface);
+        }
+    }
     SDL_Quit();
     free(terrain);
     return 0;

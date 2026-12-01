@@ -12,7 +12,7 @@ int main(int argc, char **argv)
     SDL_Renderer *renderer;
     SDL_Texture *textures[3];
     TvEffects effects = {0};
-    TvFlightCamera camera = {0, 10, 0, 0, 0, 0};
+    TvFlightCamera camera = {.y = 10};
     TvWeaponImpact impact = {.y = 9, .z = 2, .size = 0.5,
                              .destroyed = 1, .type = TV_IMPACT_GROUND};
     unsigned char pixel[4];

@@ -12,7 +12,7 @@ int main(void)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvPlayerWeapon weapon = {0};
-    TvFlightCamera player = {0, 5, 0, 0, 0, 0};
+    TvFlightCamera player = {.y = 5};
     TvObject object = {.strength = 8192};
     TvObjectDefinition definition = {0};
     TvObjects objects = {.definitions = &definition, .definition_count = 1, .objects = &object, .object_count = 1};

@@ -22,6 +22,7 @@ typedef struct {
 
 int tv_route_init(TvRoute *route, const TvMission *mission);
 void tv_route_free(TvRoute *route);
+int32_t tv_route_target_object(const TvWaypoint *waypoint, const TvObjects *objects);
 int tv_route_target_position(const TvWaypoint *waypoint, const TvObjects *objects,
                              const TvFighter *fighters, const TvTank *tanks,
                              double *x, double *y, double *z);

@@ -155,6 +155,138 @@ static int check_obstacle_texture(SDL_Renderer *renderer)
     return 0;
 }
 
+typedef struct {
+    TvFlightVertex quad[4];
+    SDL_Texture *texture;
+    int calls;
+} OcclusionScene;
+
+static int draw_occlusion_scene(void *context, SDL_Renderer *renderer, const TvFlightCamera *slice)
+{
+    OcclusionScene *scene = context;
+    TvFlightBatch batch = {.renderer = renderer};
+    ++scene->calls;
+    return tv_flight_polygon_batch(&batch, scene->texture, slice, scene->quad, 4,
+                                   (SDL_Color){255, 255, 255, 255})
+        && tv_flight_batch_flush(&batch);
+}
+
+static int check_occlusion(SDL_Renderer *renderer)
+{
+    TvTunnelSegment segments[3];
+    TvTunnelFlight tunnel = {.tunnel = {segments, 3}};
+    TvFlightCamera camera = {.z = -1};
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Texture *wall, *obstacle, *object;
+    OcclusionScene scene = {.quad = {{-.9, -.9, 1.5, 0, 0}, {.9, -.9, 1.5, 1, 0},
+                                     {.9, .9, 1.5, 1, 1}, {-.9, .9, 1.5, 0, 1}}};
+    unsigned char pixel[4];
+    size_t i;
+    CHECK(surface);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 20, 20, 20, 255)) == 0);
+    wall = SDL_CreateTextureFromSurface(renderer, surface);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 220, 0, 0, 255)) == 0);
+    obstacle = SDL_CreateTextureFromSurface(renderer, surface);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 0, 240, 0, 255)) == 0);
+    object = SDL_CreateTextureFromSurface(renderer, surface);
+    CHECK(wall && obstacle && object);
+    scene.texture = object;
+    tunnel.textures[0] = wall; tunnel.textures[1] = obstacle;
+    for (i = 0; i < 3; ++i)
+        segments[i] = (TvTunnelSegment){.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
+            .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096, .obstacle_texture = 1};
+    /* A framed opening reveals only the part behind its hole. */
+    segments[1].obstacle = 1;
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occlusion_scene, &scene));
+    CHECK(scene.calls == 3);
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 0 && pixel[1] == 240);
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){610, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 220 && pixel[1] == 0);
+    /* Solid barriers hide contents, including segments beyond the barrier. */
+    segments[1].obstacle = 2;
+    scene.calls = 0;
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occlusion_scene, &scene));
+    CHECK(scene.calls == 2);
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 220 && pixel[1] == 0);
+    segments[1].obstacle = 3;
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occlusion_scene, &scene));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 0 && pixel[1] == 240);
+    segments[1].obstacle = 2;
+    for (i = 0; i < 4; ++i) scene.quad[i].z = .5;
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occlusion_scene, &scene));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 0 && pixel[1] == 240);
+    /* Crossing geometry is split: near half visible, far half hidden. */
+    scene.quad[1].z = scene.quad[2].z = 1.5;
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occlusion_scene, &scene));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){460, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 0 && pixel[1] == 240);
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){564, 384, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 220 && pixel[1] == 0);
+    SDL_DestroyTexture(wall); SDL_DestroyTexture(obstacle); SDL_DestroyTexture(object);
+    SDL_FreeSurface(surface);
+    return 0;
+}
+
+typedef struct {
+    TvModelScene *models;
+    const TvTerrain *terrain;
+    const TvObjects *objects;
+    size_t index;
+    TvFighter pose;
+} ModelOcclusionScene;
+
+static int draw_occluded_model(void *context, SDL_Renderer *renderer, const TvFlightCamera *slice)
+{
+    const ModelOcclusionScene *scene = context;
+    return tv_model_scene_draw_flight_object(scene->models, renderer, scene->terrain,
+                                             scene->objects, scene->index, slice, &scene->pose);
+}
+
+static int check_model_occlusion(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                 TvModelScene *models, const TvObjects *objects, size_t index)
+{
+    TvTunnelSegment segments[4];
+    TvTunnelFlight tunnel = {.tunnel = {segments, 4}};
+    TvFlightCamera camera = {.z = -.5};
+    ModelOcclusionScene scene = {.models = models, .terrain = terrain, .objects = objects,
+                                 .index = index, .pose = {.enabled = 1, .z = 2}};
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Texture *texture;
+    unsigned char *baseline = malloc(1024 * 768 * 4), *image = malloc(1024 * 768 * 4);
+    size_t i, changed;
+    CHECK(surface && baseline && image);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 37, 19, 53, 255)) == 0);
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    CHECK(texture);
+    tunnel.textures[0] = texture;
+    for (i = 0; i < 4; ++i)
+        segments[i] = (TvTunnelSegment){.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
+            .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096};
+    segments[1].obstacle = 2;
+    CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, baseline, 1024 * 4) == 0);
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occluded_model, &scene));
+    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, image, 1024 * 4) == 0);
+    CHECK(memcmp(baseline, image, 1024 * 768 * 4) == 0);
+    segments[1].obstacle = 3;
+    CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, baseline, 1024 * 4) == 0);
+    CHECK(tv_tunnel_draw_contents(&tunnel, renderer, &camera, draw_occluded_model, &scene));
+    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, image, 1024 * 4) == 0);
+    changed = 0;
+    for (i = 0; i < 1024 * 768; ++i)
+        if (memcmp(baseline + 4 * i, image + 4 * i, 4)) ++changed;
+    CHECK(changed > 20);
+    SDL_DestroyTexture(texture);
+    SDL_FreeSurface(surface);
+    free(baseline); free(image);
+    return 0;
+}
+
 static int check_near_wall(SDL_Renderer *renderer)
 {
     TvTunnelSegment segments[10];
@@ -530,6 +662,19 @@ static int real_data(SDL_Renderer *renderer)
     CHECK(terrain != NULL && tv_terrain_load("TV/CDROM.POD", terrain));
     CHECK(check_shipped_tunnels() == 0);
     CHECK(tv_tunnel_flight_load(&tunnel, "TV/CDROM.POD", renderer, terrain));
+    {
+        TvObjectDefinition defs[] = {{.model = "POWERANT.BIN"}, {.model = "POWERSHE.BIN"},
+                                      {.model = "POWERZAP.BIN"}};
+        TvObject placed[] = {{.strength = 1}, {.definition = 1, .strength = 1},
+                             {.definition = 2, .strength = 1}};
+        TvObjects pickups = {.definitions = defs, .definition_count = 3,
+                              .objects = placed, .object_count = 3};
+        TvModelScene *models = tv_model_scene_create("TV/STARTUP.POD", renderer, terrain, &pickups);
+        CHECK(models);
+        for (i = 0; i < 3; ++i)
+            CHECK(check_model_occlusion(renderer, terrain, models, &pickups, i) == 0);
+        tv_model_scene_free(models);
+    }
     memset(tunnel.phase, 0, sizeof(tunnel.phase));
     CHECK(tunnel.tunnel.count == 32 && tunnel.texture_count == 8);
     CHECK(tunnel.jaw[0].vertex_count == 28 && tunnel.jaw[1].vertex_count == 28);
@@ -624,6 +769,7 @@ static int real_data(SDL_Renderer *renderer)
         player = (TvFlightCamera){.x = fighter.x, .y = fighter.y, .z = fighter.z - 1};
         scene = tv_model_scene_create("TV/CDROM.POD", renderer, terrain, &enemies);
         CHECK(scene != NULL);
+        CHECK(check_model_occlusion(renderer, terrain, scene, &enemies, 0) == 0);
         CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0);
         CHECK(SDL_RenderClear(renderer) == 0);
         CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &enemies, 0, &player, &fighter));
@@ -743,6 +889,8 @@ int main(int argc, char **argv)
     TvFlightControls controls = {0};
     SDL_Surface *surface;
     SDL_Renderer *renderer;
+    SDL_Window *window = NULL;
+    int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan-occlusion");
     CHECK(terrain != NULL);
     CHECK(check_obstacle_rules() == 0);
     CHECK(check_obstacle_combat() == 0);
@@ -783,12 +931,23 @@ int main(int argc, char **argv)
     CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
     surface = SDL_CreateRGBSurfaceWithFormat(0, 1024, 768, 32, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);
-    renderer = SDL_CreateSoftwareRenderer(surface);
+    if (vulkan) {
+        SDL_RendererInfo info;
+        CHECK(SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE));
+        CHECK(SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "gpu", SDL_HINT_OVERRIDE));
+        window = SDL_CreateWindow("Tunnel occlusion regression", 0, 0, 1024, 768, SDL_WINDOW_HIDDEN);
+        CHECK(window);
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        CHECK(renderer && SDL_GetRendererInfo(renderer, &info) == 0);
+        CHECK(!strcmp(info.name, "gpu") && (info.flags & SDL_RENDERER_ACCELERATED));
+    } else renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
-    CHECK(check_obstacle_texture(renderer) == 0);
-    CHECK(check_near_wall(renderer) == 0);
+    if (!vulkan) CHECK(check_obstacle_texture(renderer) == 0);
+    CHECK(check_occlusion(renderer) == 0);
+    if (!vulkan) CHECK(check_near_wall(renderer) == 0);
     if (argc > 1 && strcmp(argv[1], "--real-data") == 0) CHECK(real_data(renderer) == 0);
     SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
     SDL_FreeSurface(surface);
     SDL_Quit();
     free(terrain);

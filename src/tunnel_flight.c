@@ -801,7 +801,8 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     return 1;
 }
 
-int tv_tunnel_draw(const TvTunnelFlight *flight, SDL_Renderer *renderer, const TvFlightCamera *camera)
+int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer,
+                            const TvFlightCamera *camera, TvTunnelDrawContents draw, void *context)
 {
     int first = (int)floor(camera->z) - 1, last = (int)floor(camera->z) + 5, k;
     if (first < 0) first = 0;
@@ -841,12 +842,23 @@ int tv_tunnel_draw(const TvTunnelFlight *flight, SDL_Renderer *renderer, const T
             if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->faces[i]], camera, vertices, 4,
                                    (SDL_Color){255, 255, 255, 255})) goto error;
         }
+        if (draw) {
+            TvFlightCamera slice = *camera;
+            slice.clip_z_min = k;
+            slice.clip_z_max = k + 1;
+            if (!draw(context, renderer, &slice)) goto error;
+        }
         if (!draw_obstacle(flight, renderer, camera, s, k)) goto error;
     }
     return 1;
 error:
     fprintf(stderr, "Cannot draw tunnel: %s\n", SDL_GetError());
     return 0;
+}
+
+int tv_tunnel_draw(const TvTunnelFlight *flight, SDL_Renderer *renderer, const TvFlightCamera *camera)
+{
+    return tv_tunnel_draw_contents(flight, renderer, camera, NULL, NULL);
 }
 
 static int draw_through_opening(SDL_Renderer *renderer, SDL_Texture *texture,

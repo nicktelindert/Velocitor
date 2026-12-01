@@ -17,7 +17,7 @@ int main(void)
     TvModel model = {.scale = 1, .vertices = vertices, .vertex_count = 2};
     TvTank tank;
     TvFighterShot shot;
-    TvFlightCamera player = {0, 2, 2, 0, 0, 0};
+    TvFlightCamera player = {.y = 2, .z = 2};
     TvPlayerHealth health = {.shields = 65535};
     CHECK(terrain != NULL);
     def.logic = 10;
@@ -49,7 +49,7 @@ int main(void)
     CHECK(!tv_tank_step(&tank, &def, &player, 0, 0.5));
     CHECK(fabs(tank.pose.yaw - 0.7853981633974483) < 1e-10);
     tank.pose.yaw = 0;
-    player = (TvFlightCamera){0, 2, 2, 1.5707963267948966, 0, 0};
+    player = (TvFlightCamera){.y = 2, .z = 2, .yaw = 1.5707963267948966};
     CHECK(!tv_tank_step(&tank, &def, &player, 1, 0.1));
     CHECK(tank.pose.yaw > 0);
     player.x = 10;
