@@ -1022,6 +1022,15 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
             origin.z + right.z * x + up.z * y - forward.z * 0.01,
             (float)((corners[i][0] + 1) / 2), (float)((corners[i][1] + 1) / 2)};
     }
+    if (camera->clip_x_max > camera->clip_x_min && camera->clip_z_max > camera->clip_z_min) {
+        double min_x = quad[0].x, max_x = min_x, min_z = quad[0].z, max_z = min_z;
+        for (i = 1; i < 4; ++i) {
+            min_x = fmin(min_x, quad[i].x); max_x = fmax(max_x, quad[i].x);
+            min_z = fmin(min_z, quad[i].z); max_z = fmax(max_z, quad[i].z);
+        }
+        if (max_x <= camera->clip_x_min || min_x >= camera->clip_x_max
+            || max_z <= camera->clip_z_min || min_z >= camera->clip_z_max) return 1;
+    }
     if (!exit) {
         Vec center = {origin.x - forward.x * 0.01, origin.y - forward.y * 0.01,
                       origin.z - forward.z * 0.01};

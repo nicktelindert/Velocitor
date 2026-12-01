@@ -9,6 +9,7 @@ typedef struct {
     double x, y, z, yaw, pitch, roll;
     int width, height; /* Drawable pixels; zero preserves the 1024x768 reference view. */
     double clip_z_min, clip_z_max; /* World-space slice, enabled when max > min. */
+    double clip_x_min, clip_x_max;
     double near_clip; /* Zero preserves the normal 0.15-tile near plane. */
 } TvFlightCamera;
 
@@ -82,6 +83,9 @@ int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
 int tv_flight_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
                             const TvFlightCamera *camera, const TvFlightVertex *points,
                             size_t count, SDL_Color color);
+int tv_flight_perspective_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
+                                        const TvFlightCamera *camera, const TvFlightVertex *points,
+                                        size_t count, SDL_Color color);
 int tv_flight_perspective_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                                   const TvFlightCamera *camera, const TvFlightVertex *points,
                                   size_t count, SDL_Color color);

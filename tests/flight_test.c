@@ -9,6 +9,50 @@
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
 } } while (0)
 
+static int check_stable_texture_planes(SDL_Renderer *renderer)
+{
+    TvFlightVertex quad[4] = {{-.8,-.4,-.05,0,0},{.9,-.3,1.8,1,0},
+                             {.6,.8,2.4,1,1},{-.7,.7,.4,0,1}};
+    TvFlightVertex triangles[2][3] = {{quad[0],quad[1],quad[2]},{quad[0],quad[2],quad[3]}};
+    SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Texture *texture;
+    unsigned char *reference = malloc(1024 * 768 * 4), *image = malloc(1024 * 768 * 4);
+    int x, y, test, mode;
+    CHECK(gradient && reference && image);
+    for (y = 0; y < 64; ++y) for (x = 0; x < 64; ++x)
+        ((Uint32 *)((unsigned char *)gradient->pixels + y * gradient->pitch))[x]
+            = SDL_MapRGBA(gradient->format, x * 4, y * 4, 100, 255);
+    texture = SDL_CreateTextureFromSurface(renderer, gradient);
+    CHECK(texture);
+    for (test = 0; test < 4; ++test) {
+        TvFlightCamera eye = {.x = test * .07, .yaw = test * .03, .roll = test * .1,
+                               .near_clip = test == 0 ? .15 : .005};
+        for (mode = 0; mode < 3; ++mode) {
+            TvFlightBatch batch = {.renderer = renderer};
+            CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+            if (mode == 0) {
+                for (int i = 0; i < 2; ++i)
+                    CHECK(tv_flight_perspective_polygon(renderer, texture, &eye, triangles[i], 3,
+                                                       (SDL_Color){255,255,255,255}));
+            } else if (mode == 1) {
+                CHECK(tv_flight_perspective_polygon(renderer, texture, &eye, quad, 4,
+                                                   (SDL_Color){255,255,255,255}));
+            } else {
+                CHECK(tv_flight_perspective_polygon_batch(&batch, texture, &eye, quad, 4,
+                                                         (SDL_Color){255,255,255,255}));
+                CHECK(tv_flight_batch_flush(&batch));
+            }
+            CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, image, 1024 * 4));
+            if (!mode) memcpy(reference, image, 1024 * 768 * 4);
+            else CHECK(!memcmp(reference, image, 1024 * 768 * 4));
+        }
+    }
+    SDL_DestroyTexture(texture);
+    SDL_FreeSurface(gradient);
+    free(reference); free(image);
+    return 0;
+}
+
 int main(void)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
@@ -215,6 +259,7 @@ int main(void)
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
+    CHECK(check_stable_texture_planes(renderer) == 0);
     camera = (TvFlightCamera){0};
     {
         SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 64, 1, 32, SDL_PIXELFORMAT_RGBA32);

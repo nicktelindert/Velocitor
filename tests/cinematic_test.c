@@ -5,10 +5,88 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
 } } while (0)
+
+static void put32(unsigned char *p, uint32_t value)
+{
+    for (int i = 0; i < 4; ++i) p[i] = (unsigned char)(value >> (i * 8));
+}
+
+static int check_model_face_order(SDL_Renderer *renderer, int crossing)
+{
+    const int cube[8][3] = {{-16,-16,-16},{16,-16,-16},{16,16,-16},{-16,16,-16},
+                           {-16,-16,16},{16,-16,16},{16,16,16},{-16,16,16}};
+    const int planes[8][3] = {{-16,-16,-12},{16,-16,12},{16,16,12},{-16,16,-12},
+                             {-16,-16,0},{16,-16,0},{16,16,0},{-16,16,0}};
+    const int (*vertices)[3] = crossing ? planes : cube;
+    const int faces[6][4] = {{0,1,2,3},{4,5,6,7},{0,3,7,4},{1,2,6,5},{3,2,6,7},{0,1,5,4}};
+    const unsigned char colors[6][3] = {{230,20,20},{20,230,20},{20,20,230},
+                                      {230,230,20},{230,20,230},{20,230,230}};
+    const TvFlightCamera eyes[] = {
+        {.z = -4}, {.z = 4, .yaw = 3.141592653589793},
+        {.x = -4, .yaw = 1.5707963267948966}, {.x = 4, .yaw = -1.5707963267948966},
+        {.y = 4, .pitch = -1.5707963267948966}, {.y = -4, .pitch = 1.5707963267948966}
+    };
+    unsigned char header[124] = {0}, data[408] = {0}, pixel[4];
+    char path[] = "/tmp/velocitor-face-order-XXXXXX";
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvObjectDefinition def = {.model = "CUBE.BIN"};
+    TvObject obj = {.strength = 1};
+    TvObjects objects = {.definitions = &def, .definition_count = 1, .objects = &obj, .object_count = 1};
+    TvModelScene *scene;
+    int fd = mkstemp(path);
+    FILE *file;
+    size_t i, k, pos = 116;
+    CHECK(terrain && fd >= 0);
+    file = fdopen(fd, "wb");
+    CHECK(file);
+    put32(header, 1);
+    memcpy(header + 84, "MODELS\\CUBE.BIN", 15);
+    put32(header + 116, sizeof(data)); put32(header + 120, sizeof(header));
+    put32(data, 0x14); put32(data + 4, 1); put32(data + 8, 2); put32(data + 16, 8);
+    for (i = 0; i < 8; ++i) for (k = 0; k < 3; ++k)
+        put32(data + 20 + i * 12 + k * 4, (uint32_t)vertices[i][k]);
+    for (i = 0; i < (crossing ? 2 : 6); ++i) {
+        memcpy(terrain->palette + (i + 1) * 3, colors[i], 3);
+        put32(data + pos, 0x0a); put32(data + pos + 4, (uint32_t)-(int32_t)(i + 1));
+        put32(data + pos + 8, 0x19); put32(data + pos + 12, 4);
+        for (k = 0; k < 4; ++k) put32(data + pos + 32 + k * 4, faces[i][k]);
+        pos += 48;
+    }
+    CHECK(pos + 4 <= sizeof(data));
+    CHECK(fwrite(header, 1, sizeof(header), file) == sizeof(header));
+    CHECK(fwrite(data, 1, sizeof(data), file) == sizeof(data));
+    CHECK(!fclose(file));
+    scene = tv_model_scene_create(path, renderer, terrain, &objects);
+    CHECK(!unlink(path) && scene);
+    for (i = 0; i < (crossing ? 4 : 6); ++i) {
+        TvFlightCamera eye = eyes[crossing ? i % 2 : i];
+        TvFighter pose = {.enabled = 1};
+        if (crossing && i >= 2) {
+            pose.yaw = 1.5707963267948966;
+            eye.x = eye.z; eye.z = 0; eye.yaw += pose.yaw;
+        }
+        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
+        if (crossing) {
+            for (int side = 0; side < 2; ++side) {
+                CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){448 + side * 128,384,1,1},
+                                             SDL_PIXELFORMAT_RGBA32, pixel, 4));
+                CHECK(!memcmp(pixel, colors[side], 3));
+            }
+        } else {
+            CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            CHECK(!memcmp(pixel, colors[i], 3));
+        }
+    }
+    tv_model_scene_free(scene);
+    free(terrain);
+    return 0;
+}
 
 static int check_render(int vulkan)
 {
@@ -38,20 +116,31 @@ static int check_render(int vulkan)
         CHECK(renderer && SDL_GetRendererInfo(renderer, &info) == 0 && !strcmp(info.name, "gpu"));
     } else renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer);
+    CHECK(check_model_face_order(renderer, 0) == 0);
+    CHECK(check_model_face_order(renderer, 1) == 0);
     models = tv_model_scene_create("TV/STARTUP.POD", renderer, terrain, &objects);
     CHECK(models && tv_model_scene_load_player(models, "TV/STARTUP.POD", renderer, terrain));
     CHECK(tv_model_scene_load_departure(models, "TV/STARTUP.POD", renderer, terrain));
-    CHECK(tv_model_scene_load_briefing(models, "TV/STARTUP.POD", "TV/CDROM.POD",
-                                       renderer, terrain, "GLOBE.BIN", "MARK32.RAW"));
     {
-        size_t i, colored = 0;
+        const char *names[] = {"GLOBE.BIN", "SHIP.BIN", "GLOBE.BIN"};
+        uint64_t globe_hash = 0;
         const unsigned char *pixels = surface->pixels;
-        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
-        CHECK(tv_model_scene_draw_briefing(models, renderer, terrain, 1024, 768, 2));
-        CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch));
-        for (i = 0; i < 1024 * 768; ++i)
-            if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
-        CHECK(colored > 5000);
+        for (size_t t = 0; t < 3; ++t) {
+            size_t colored = 0;
+            uint64_t hash = UINT64_C(14695981039346656037);
+            CHECK(tv_model_scene_load_briefing(models, "TV/STARTUP.POD", "TV/CDROM.POD",
+                                               renderer, terrain, names[t], "MARK32.RAW"));
+            CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+            CHECK(tv_model_scene_draw_briefing(models, renderer, terrain, 1024, 768, 2));
+            CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch));
+            for (size_t i = 0; i < 1024 * 768; ++i) {
+                if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
+                for (int c = 0; c < 3; ++c) hash = (hash ^ pixels[4 * i + c]) * UINT64_C(1099511628211);
+            }
+            CHECK(colored > 5000);
+            if (!t) globe_hash = hash;
+            else CHECK((hash == globe_hash) == (t == 2));
+        }
     }
     goal = &mission.waypoints[mission.waypoint_count - 1];
     CHECK(goal->type == 3);

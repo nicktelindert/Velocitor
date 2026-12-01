@@ -30,7 +30,198 @@ struct TvModelScene {
     int plasma_loaded;
     int ion_loaded;
     int departure_loaded;
+    struct ModelBsp *geometry;
 };
+
+typedef struct BspTriangle {
+    TvFlightVertex vertices[3];
+    size_t face;
+    struct BspTriangle *next;
+} BspTriangle;
+
+typedef struct BspNode {
+    double nx, ny, nz, offset;
+    BspTriangle *triangles;
+    struct BspNode *front, *back;
+} BspNode;
+
+typedef struct ModelBsp {
+    const TvModel *model;
+    BspNode *root;
+    struct ModelBsp *next;
+} ModelBsp;
+
+static void triangle_list_free(BspTriangle *triangles)
+{
+    while (triangles) {
+        BspTriangle *next = triangles->next;
+        free(triangles);
+        triangles = next;
+    }
+}
+
+static void bsp_free(BspNode *node)
+{
+    if (!node) return;
+    bsp_free(node->front);
+    bsp_free(node->back);
+    triangle_list_free(node->triangles);
+    free(node);
+}
+
+static double plane_distance(const BspNode *plane, TvFlightVertex p)
+{
+    return plane->nx * p.x + plane->ny * p.y + plane->nz * p.z - plane->offset;
+}
+
+static int triangle_plane(const TvFlightVertex points[3], BspNode *plane)
+{
+    double ax = points[1].x - points[0].x, ay = points[1].y - points[0].y, az = points[1].z - points[0].z;
+    double bx = points[2].x - points[0].x, by = points[2].y - points[0].y, bz = points[2].z - points[0].z;
+    double nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    double length = hypot(hypot(nx, ny), nz);
+    if (length < 1e-14) return 0;
+    plane->nx = nx / length; plane->ny = ny / length; plane->nz = nz / length;
+    plane->offset = plane->nx * points[0].x + plane->ny * points[0].y + plane->nz * points[0].z;
+    return 1;
+}
+
+static int triangle_sides(const BspTriangle *triangle, const BspNode *plane)
+{
+    int sides = 0;
+    for (int i = 0; i < 3; ++i) {
+        double d = plane_distance(plane, triangle->vertices[i]);
+        if (d > 1e-9) sides |= 1;
+        if (d < -1e-9) sides |= 2;
+    }
+    return sides;
+}
+
+static int triangle_append(BspTriangle **list, const TvFlightVertex points[3], size_t face,
+                            size_t *fragments)
+{
+    BspTriangle *triangle;
+    BspNode plane;
+    if (!triangle_plane(points, &plane)) return 1;
+    if (++*fragments > 131072) {
+        fprintf(stderr, "Model BSP exceeds geometry limit\n"); return 0;
+    }
+    triangle = malloc(sizeof(*triangle));
+    if (!triangle) { fprintf(stderr, "Cannot allocate model BSP triangle\n"); return 0; }
+    memcpy(triangle->vertices, points, sizeof(triangle->vertices));
+    triangle->face = face; triangle->next = *list;
+    *list = triangle;
+    return 1;
+}
+
+static int split_triangle(const BspTriangle *triangle, const BspNode *plane,
+                           BspTriangle **front, BspTriangle **back, size_t *fragments)
+{
+    TvFlightVertex polygon[2][4];
+    int count[2] = {0, 0};
+    for (int i = 0; i < 3; ++i) {
+        TvFlightVertex a = triangle->vertices[i], b = triangle->vertices[(i + 1) % 3];
+        double da = plane_distance(plane, a), db = plane_distance(plane, b);
+        if (da >= -1e-9) polygon[0][count[0]++] = a;
+        if (da <= 1e-9) polygon[1][count[1]++] = a;
+        if ((da > 1e-9 && db < -1e-9) || (da < -1e-9 && db > 1e-9)) {
+            double t = da / (da - db);
+            TvFlightVertex p = {a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
+                a.z + t * (b.z - a.z), (float)(a.u + t * (b.u - a.u)), (float)(a.v + t * (b.v - a.v))};
+            polygon[0][count[0]++] = p;
+            polygon[1][count[1]++] = p;
+        }
+    }
+    for (int side = 0; side < 2; ++side) for (int i = 1; i + 1 < count[side]; ++i) {
+        TvFlightVertex points[3] = {polygon[side][0], polygon[side][i], polygon[side][i + 1]};
+        if (!triangle_append(side ? back : front, points, triangle->face, fragments)) return 0;
+    }
+    return 1;
+}
+
+static BspNode *bsp_build(BspTriangle *triangles, unsigned depth, size_t *fragments, int *ok)
+{
+    BspNode *node;
+    BspTriangle *front = NULL, *back = NULL, *candidate;
+    size_t best = SIZE_MAX;
+    unsigned tested = 0;
+    if (!triangles) return NULL;
+    if (depth > 2048 || !(node = calloc(1, sizeof(*node)))) {
+        fprintf(stderr, "Cannot build model BSP (depth %u)\n", depth);
+        triangle_list_free(triangles); *ok = 0; return NULL;
+    }
+    for (candidate = triangles; candidate && tested < 16; candidate = candidate->next, ++tested) {
+        BspNode plane = {0};
+        size_t f = 0, b = 0, splits = 0, score;
+        triangle_plane(candidate->vertices, &plane);
+        for (BspTriangle *t = triangles; t; t = t->next) {
+            int sides = triangle_sides(t, &plane);
+            f += sides == 1; b += sides == 2; splits += sides == 3;
+        }
+        score = 4 * splits + (f > b ? f - b : b - f);
+        if (score < best) { best = score; *node = plane; }
+    }
+    while (triangles) {
+        BspTriangle *t = triangles;
+        int sides = triangle_sides(t, node);
+        triangles = t->next;
+        if (!sides) {
+            BspTriangle **position = &node->triangles;
+            while (*position && (*position)->face <= t->face) position = &(*position)->next;
+            t->next = *position; *position = t;
+        } else if (sides == 1) {
+            t->next = front; front = t;
+        } else if (sides == 2) {
+            t->next = back; back = t;
+        } else {
+            int split = split_triangle(t, node, &front, &back, fragments);
+            free(t);
+            if (!split) {
+                triangle_list_free(triangles); triangle_list_free(front); triangle_list_free(back);
+                bsp_free(node); *ok = 0; return NULL;
+            }
+        }
+    }
+    node->front = bsp_build(front, depth + 1, fragments, ok);
+    if (*ok) node->back = bsp_build(back, depth + 1, fragments, ok);
+    else triangle_list_free(back);
+    if (!*ok) { bsp_free(node); return NULL; }
+    return node;
+}
+
+static ModelBsp *model_geometry(TvModelScene *scene, const TvModel *model)
+{
+    ModelBsp *geometry;
+    BspTriangle *triangles = NULL;
+    size_t fragments = 0;
+    int ok = 1;
+    for (geometry = scene->geometry; geometry; geometry = geometry->next)
+        if (geometry->model == model) return geometry;
+    geometry = calloc(1, sizeof(*geometry));
+    if (!geometry) { fprintf(stderr, "Cannot allocate model BSP cache\n"); return NULL; }
+    for (size_t j = 0; j < model->face_count; ++j) {
+        const TvModelFace *face = &model->faces[j];
+        TvFlightVertex points[8];
+        for (size_t k = 0; k < face->corner_count; ++k) {
+            const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
+            points[k] = (TvFlightVertex){v->x / (model->scale * 16.0), v->y / (model->scale * 16.0),
+                v->z / (model->scale * 16.0), face->corners[k].u / 16777216.0f,
+                face->corners[k].v / 16777216.0f};
+        }
+        for (size_t k = 1; k + 1 < face->corner_count; ++k) {
+            TvFlightVertex triangle[3] = {points[0], points[k], points[k + 1]};
+            if (!triangle_append(&triangles, triangle, j, &fragments)) {
+                triangle_list_free(triangles); free(geometry); return NULL;
+            }
+        }
+    }
+    geometry->root = bsp_build(triangles, 0, &fragments, &ok);
+    if (!ok) { free(geometry); return NULL; }
+    geometry->model = model;
+    geometry->next = scene->geometry;
+    scene->geometry = geometry;
+    return geometry;
+}
 
 static double model_radius(const TvModel *model)
 {
@@ -42,6 +233,21 @@ static double model_radius(const TvModel *model)
         radius = fmax(radius, hypot(hypot(v->x, v->y), v->z) / model->scale / 16.0);
     }
     return radius;
+}
+
+double tv_model_scene_object_radius(const TvModelScene *scene, const TvObject *object)
+{
+    return object->destroyed ? scene->wreck_radii[object->definition] : scene->radii[object->definition];
+}
+
+double tv_model_scene_player_radius(const TvModelScene *scene)
+{
+    return model_radius(&scene->player);
+}
+
+double tv_model_scene_departure_radius(const TvModelScene *scene)
+{
+    return model_radius(&scene->departure);
 }
 
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
@@ -245,53 +451,82 @@ int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Render
                               &scene->player, &scene->player_loaded);
 }
 
+typedef struct {
+    TvModelScene *scene;
+    const TvModel *model;
+    const TvTerrain *terrain;
+    const TvFlightCamera *camera;
+    TvFlightBatch batch;
+    double x, y, z, cy, sy, cp, sp, cr, sr;
+    TvFlightVertex eye;
+} ModelDraw;
+
+static int draw_bsp(const BspNode *node, ModelDraw *draw)
+{
+    int front;
+    if (!node) return 1;
+    front = plane_distance(node, draw->eye) >= 0;
+    if (!draw_bsp(front ? node->back : node->front, draw)) return 0;
+    for (const BspTriangle *triangle = node->triangles; triangle; triangle = triangle->next) {
+        const TvModelFace *face = &draw->model->faces[triangle->face];
+        TvFlightVertex points[3];
+        SDL_Texture *texture = NULL;
+        SDL_Color color = {255, 255, 255, 255};
+        if (face->textured) {
+            texture = lookup_texture(draw->scene, face->texture, face->masked);
+            if (!texture) return 0;
+        } else {
+            int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
+            color.r = draw->terrain->palette[index * 3];
+            color.g = draw->terrain->palette[index * 3 + 1];
+            color.b = draw->terrain->palette[index * 3 + 2];
+        }
+        for (size_t k = 0; k < 3; ++k) {
+            TvFlightVertex p = triangle->vertices[k];
+            double rx = p.x * draw->cr - p.y * draw->sr, ry = p.x * draw->sr + p.y * draw->cr;
+            double y = ry * draw->cp + p.z * draw->sp, z = p.z * draw->cp - ry * draw->sp;
+            points[k] = (TvFlightVertex){draw->x + rx * draw->cy + z * draw->sy, draw->y + y,
+                draw->z - rx * draw->sy + z * draw->cy, p.u, p.v};
+        }
+        if (!tv_flight_perspective_polygon_batch(&draw->batch, texture, draw->camera, points, 3, color))
+            return 0;
+    }
+    return draw_bsp(front ? node->front : node->back, draw);
+}
+
 static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
                              const TvTerrain *terrain, const TvModel *model,
                              const TvFlightCamera *camera, double x, double h, double z,
                              double angle, double pitch, double roll)
 {
-    size_t j, k;
-    TvFlightBatch batch = {.renderer = renderer};
-    double cy = cos(angle), sy = sin(angle), cp = cos(pitch), sp = sin(pitch);
-    double cr = cos(roll), sr = sin(roll);
-    for (j = 0; j < model->face_count; ++j) {
-        const TvModelFace *face = &model->faces[j];
-        TvFlightVertex points[8];
-        SDL_Texture *texture = NULL;
-        SDL_Color color = {255, 255, 255, 255};
-        if (face->textured) {
-            texture = lookup_texture(scene, face->texture, face->masked);
-            if (!texture) return 0;
-        } else {
-            int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
-            color.r = terrain->palette[index * 3];
-            color.g = terrain->palette[index * 3 + 1];
-            color.b = terrain->palette[index * 3 + 2];
-        }
-        for (k = 0; k < face->corner_count; ++k) {
-            const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
-            double vx = (double)v->x / model->scale / 16.0;
-            double vy = (double)v->y / model->scale / 16.0;
-            double vz = (double)v->z / model->scale / 16.0;
-            double rx = vx * cr - vy * sr, ry = vx * sr + vy * cr;
-            double rotated_y = ry * cp + vz * sp;
-            double rotated_z = vz * cp - ry * sp;
-            points[k] = (TvFlightVertex){x + rx * cy + rotated_z * sy, h + rotated_y,
-                z - rx * sy + rotated_z * cy, face->corners[k].u / 16777216.0f,
-                face->corners[k].v / 16777216.0f};
-        }
-        if (!tv_flight_polygon_batch(&batch, texture, camera, points, face->corner_count, color))
-            return 0;
-    }
-    return tv_flight_batch_flush(&batch);
+    ModelBsp *geometry = model_geometry(scene, model);
+    ModelDraw draw = {.scene = scene, .model = model, .terrain = terrain, .camera = camera,
+        .batch = {.renderer = renderer}, .x = x, .y = h, .z = z, .cy = cos(angle), .sy = sin(angle),
+        .cp = cos(pitch), .sp = sin(pitch), .cr = cos(roll), .sr = sin(roll)};
+    double dx = camera->x - x, dy = camera->y - h, dz = camera->z - z;
+    double rx = dx * draw.cy - dz * draw.sy, rz = dx * draw.sy + dz * draw.cy;
+    double ry = dy * draw.cp - rz * draw.sp;
+    if (!geometry) return 0;
+    draw.eye = (TvFlightVertex){rx * draw.cr + ry * draw.sr, ry * draw.cr - rx * draw.sr,
+        dy * draw.sp + rz * draw.cp, 0, 0};
+    return draw_bsp(geometry->root, &draw) && tv_flight_batch_flush(&draw.batch);
 }
 
 int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const char *texture_path, SDL_Renderer *renderer,
                                  const TvTerrain *terrain, const char *name, const char *texture)
 {
     TvPod pod = {0}, texture_pod = {0};
+    ModelBsp **geometry = &scene->geometry;
     size_t i;
     int ok = 0;
+    while (*geometry && (*geometry)->model != &scene->briefing) geometry = &(*geometry)->next;
+    if (*geometry) {
+        ModelBsp *old = *geometry;
+        *geometry = old->next;
+        bsp_free(old->root);
+        free(old);
+    }
+    tv_model_free(&scene->briefing);
     if (!tv_pod_read(path, &pod) || !tv_pod_read(texture_path, &texture_pod)
         || !tv_model_load(path, &pod, name, &scene->briefing)) {
         fprintf(stderr, "Cannot load briefing model: %s\n", name); goto done;
@@ -570,6 +805,12 @@ void tv_model_scene_free(TvModelScene *scene)
 {
     size_t i;
     if (!scene) return;
+    while (scene->geometry) {
+        ModelBsp *next = scene->geometry->next;
+        bsp_free(scene->geometry->root);
+        free(scene->geometry);
+        scene->geometry = next;
+    }
     tv_model_free(&scene->player);
     tv_model_free(&scene->plasma);
     tv_model_free(&scene->ion);

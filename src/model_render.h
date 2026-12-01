@@ -18,6 +18,9 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
 void tv_model_scene_free(TvModelScene *scene);
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
 const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
+double tv_model_scene_object_radius(const TvModelScene *scene, const TvObject *object);
+double tv_model_scene_player_radius(const TvModelScene *scene);
+double tv_model_scene_departure_radius(const TvModelScene *scene);
 int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
                                const TvTerrain *terrain);
 int tv_model_scene_load_departure(TvModelScene *scene, const char *path, SDL_Renderer *renderer,

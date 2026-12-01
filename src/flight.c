@@ -301,6 +301,9 @@ static int terrain_triangle(TvFlightBatch *batch, CameraVertex a, CameraVertex b
         double error = 0.5 * fabs(p.z - q.z) / (p.z + q.z)
                      * fmax(batch->texture_width * fabs(p.u - q.u),
                             batch->texture_height * fabs(p.v - q.v));
+        double screen_error = 0.5 * fabs(p.z - q.z) / (p.z + q.z) * view.focal
+            * hypot(p.x / p.z - q.x / q.z, p.y / p.z - q.y / q.z);
+        error = fmax(error, screen_error);
         left &= sx < 0; right &= sx >= view.width;
         top &= sy < 0; bottom &= sy >= view.height;
         if (error > best) { best = error; edge = i; }
@@ -388,26 +391,40 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
     double sp = sin(camera->pitch), cp = cos(camera->pitch);
     double sr = sin(camera->roll), cr = cos(camera->roll);
     if (count < 3 || count > 8) return 0;
-    if (camera->clip_z_max > camera->clip_z_min) {
+    /* Keep the original triangle planes when clipping non-planar quads. */
+    if (perspective && texture && count > 3) {
+        for (i = 1; i + 1 < count; ++i) {
+            TvFlightVertex triangle[3] = {points[0], points[i], points[i + 1]};
+            if (!flight_polygon(renderer, texture, camera, triangle, 3, color,
+                                perspective, near_plane, shared_batch)) return 0;
+        }
+        return 1;
+    }
+    if (camera->clip_z_max > camera->clip_z_min || camera->clip_x_max > camera->clip_x_min) {
         int side;
-        for (side = 0; side < 2; ++side) {
-            double plane = side ? camera->clip_z_max : camera->clip_z_min;
+        for (side = 0; side < 4; ++side) {
+            double low = side < 2 ? camera->clip_x_min : camera->clip_z_min;
+            double high = side < 2 ? camera->clip_x_max : camera->clip_z_max;
+            double plane = side % 2 ? high : low;
             size_t j, length = 0;
+            if (high <= low) continue;
             for (j = 0; j < count; ++j) {
                 TvFlightVertex a = points[j], b = points[(j + 1) % count];
-                int inside_a = side ? a.z < plane : a.z >= plane;
-                int inside_b = side ? b.z < plane : b.z >= plane;
-                if (inside_a) slice[side][length++] = a;
+                double da = side < 2 ? a.x : a.z, db = side < 2 ? b.x : b.z;
+                int inside_a = side % 2 ? da < plane : da >= plane;
+                int inside_b = side % 2 ? db < plane : db >= plane;
+                if (inside_a) slice[side % 2][length++] = a;
                 if (inside_a != inside_b) {
-                    double f = (plane - a.z) / (b.z - a.z);
-                    slice[side][length++] = (TvFlightVertex){
-                        a.x + f * (b.x - a.x), a.y + f * (b.y - a.y), plane,
+                    double f = (plane - da) / (db - da);
+                    slice[side % 2][length++] = (TvFlightVertex){
+                        side < 2 ? plane : a.x + f * (b.x - a.x), a.y + f * (b.y - a.y),
+                        side < 2 ? a.z + f * (b.z - a.z) : plane,
                         (float)(a.u + f * (b.u - a.u)), (float)(a.v + f * (b.v - a.v))
                     };
                 }
             }
             count = length;
-            points = slice[side];
+            points = slice[side % 2];
             if (count < 3) return 1;
         }
     }
@@ -454,6 +471,15 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
     if (perspective && texture) {
         TvFlightBatch local = {.renderer = renderer, .texture = texture, .color = color};
         TvFlightBatch *batch = shared_batch ? shared_batch : &local;
+        if (shared_batch && shared_batch->texture != texture) {
+            if (!tv_flight_batch_flush(shared_batch)) return 0;
+            shared_batch->texture = texture;
+            if (SDL_QueryTexture(texture, NULL, NULL, &batch->texture_width, &batch->texture_height)) {
+                fprintf(stderr, "Cannot query perspective batch texture: %s\n", SDL_GetError());
+                return 0;
+            }
+        }
+        batch->color = color;
         batch->projection = view;
         if (!shared_batch && SDL_QueryTexture(texture, NULL, NULL, &batch->texture_width, &batch->texture_height)) {
             fprintf(stderr, "Cannot query perspective texture: %s\n", SDL_GetError());
@@ -505,6 +531,13 @@ int tv_flight_perspective_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                                   size_t count, SDL_Color color)
 {
     return flight_polygon(renderer, texture, camera, points, count, color, 1, near_clip(camera), NULL);
+}
+
+int tv_flight_perspective_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
+                                        const TvFlightCamera *camera, const TvFlightVertex *points,
+                                        size_t count, SDL_Color color)
+{
+    return flight_polygon(batch->renderer, texture, camera, points, count, color, 1, near_clip(camera), batch);
 }
 
 int tv_flight_tunnel_polygon(SDL_Renderer *renderer, SDL_Texture *texture,

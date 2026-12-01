@@ -360,6 +360,9 @@ The entrance uses the transparent center of its original mouth texture to show
 the first tunnel segments. Crossing the entrance texture while facing into the
 terrain enters the tunnel. This rectangular trigger is an approximation, as
 are the exterior exit view, lighting and wall collision.
+On the surface, mouth geometry is clipped into terrain-tile footprints and
+drawn with those tiles, rather than over the completed scene. Foreground terrain
+can therefore hide an entrance; a hill behind it does not hide it.
 Tunnel fighters use their original placements, models and weapon parameters, with
 approximate movement. Tunnel contents (pickups, enemies, shots, explosions and the
 chase-view ship) are drawn within the back-to-front segment pass, before each
@@ -431,14 +434,41 @@ The experimental depth thresholds follow the independent
 [engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#32-terrain-draw-view-distance-fog-o)
 and need DOSBox comparison; models and sky are not fogged. The surface draw window
 is 11 by 11 tiles around the camera, matching the original terrain radius;
-object, pickup and projectile culling use the same window as an approximation.
+object, pickup and projectile bounds use the same window as an approximation.
 Flight controls, terrain collision, object heights and rendering order remain
-experimental. Terrain and objects are drawn approximately back-to-front;
-terrain triangles are subdivided to approximate perspective-correct texture
-mapping, reducing close-range warping without changing the model renderer.
-without a depth buffer some overlap artifacts remain.
+experimental. Surface models, including tactical previews and the cinematic
+aircraft, are clipped into terrain-tile footprints. Tiles are drawn in
+back-to-front Manhattan-distance order, with each tile's terrain before its
+model slices, so an adjacent terrain tile cannot erase an overhanging roof or
+aircraft nose. Bounds include all tiles touched by a model, not just its anchor.
+Each model caches a BSP of its original triangles, splitting intersecting
+triangles with interpolated UVs and traversing the result back-to-front from the
+current camera. This replaces average-face-depth sorting for concave and
+overlapping faces, including the briefing globe and building roofs.
+Terrain, model and tunnel triangles are
+subdivided to approximate perspective-correct texture mapping. The subdivision
+error estimate includes screen-space distortion as well as texture coordinates.
+Textured quads retain their original triangle planes before near-plane,
+viewport or world-slice clipping, avoiding camera-dependent texture deformation.
+Without a depth buffer some overlap artifacts remain, especially where separate
+models intersect or a model penetrates the terrain within one tile; this is not
+a general depth-buffer solution.
 full mission progression is not implemented. The raw `.DEF` logic value is stored with each loaded
 definition-specific model; it is not yet a verified enemy/friendly classification.
+
+Rendering regressions include six differently colored model sides viewed from
+all six directions, crossing planes viewed from both sides with rotated poses,
+and briefing-model cache reloads (`cinematic_real_data` / `cinematic_vulkan_models`).
+Real aircraft and building silhouettes are checked from sixteen shallow and
+steep views straddling tile boundaries (at most 1% plus one pixel may differ
+through clipped-edge rasterization), with zero visible
+pixels behind a foreground ridge and retained visibility in front of a distant
+ridge (`flight_model_occlusion` / `flight_vulkan_model_occlusion`).
+Additional checks cover pixel-exact
+agreement between clipped textured quads and their original triangles
+(`flight_test`), and a tunnel mouth that remains visible on flat ground or in
+front of a hill but has zero visible marker pixels behind a foreground ridge
+(`flight_portal_occlusion` / `flight_vulkan_portal_occlusion`).
 
 Experimental Arctic fighter movement is enabled by default. Live `logic = 7` aircraft approach a
 point ahead of the camera and break off using the two `.DEF` distance values.

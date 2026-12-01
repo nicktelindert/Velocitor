@@ -236,6 +236,35 @@ done:
     return ok;
 }
 
+typedef int (*SurfaceTileOverlay)(void *context, SDL_Renderer *renderer,
+                                   const TvTerrain *terrain, const TvFlightCamera *camera);
+
+static int surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *capacity,
+                             const TvFlightCamera *camera, double x, double z, double radius,
+                             size_t index, int kind)
+{
+    int cx = (int)floor(camera->x), cz = (int)floor(camera->z);
+    int left = (int)floor(fmax(cx - RANGE, x - radius));
+    int right = (int)floor(fmin(cx + RANGE, x + radius));
+    int top = (int)floor(fmax(cz - RANGE, z - radius));
+    int bottom = (int)floor(fmin(cz + RANGE, z + radius));
+    for (int tz = top; tz <= bottom; ++tz) for (int tx = left; tx <= right; ++tx) {
+        if (*count == *capacity) {
+            size_t next = *capacity ? *capacity * 2 : 256;
+            TvFlightDrawItem *grown;
+            if (next < *capacity || next > SIZE_MAX / sizeof(**items)) {
+                fprintf(stderr, "Too many surface geometry slices\n"); return 0;
+            }
+            grown = realloc(*items, next * sizeof(**items));
+            if (!grown) { fprintf(stderr, "Cannot allocate surface geometry slices\n"); return 0; }
+            *items = grown; *capacity = next;
+        }
+        /* Along a viewing ray, grid cells are visited in monotone Manhattan order. */
+        (*items)[(*count)++] = (TvFlightDrawItem){abs(tx - cx) + abs(tz - cz), tx, tz, index, kind};
+    }
+    return 1;
+}
+
 static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        SDL_Texture *textures, SDL_Texture *sky,
                        TvModelScene *models, const TvObjects *objects,
@@ -243,15 +272,14 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        const TvPickups *pickups, const TvFlightCamera *player,
                        const TvFighter *fighters, const TvTank *tanks,
                        const ShotList *shots, int third_person, const TvFlightCamera *eye,
-                       const TvMission *mission, int ship_visible)
+                       const TvMission *mission, int ship_visible,
+                       SurfaceTileOverlay overlay, void *overlay_context)
 {
-    const size_t tile_count = (2 * RANGE + 1) * (2 * RANGE + 1)
-                           + (mission ? mission->waypoint_count : 0);
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
     const TvFlightCamera *camera = &view;
-    TvFlightDrawItem *items;
+    TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
-    size_t count = 0, i;
+    size_t count = 0, capacity = 0, i;
     int x, z, ok = 0;
     TvFlightProjection projection = tv_flight_projection(camera);
     int width = (int)projection.width, height = (int)projection.height;
@@ -280,21 +308,9 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             }
         }
     }
-    if (objects->object_count > SIZE_MAX / sizeof(*items) - tile_count - 1
-        || shots->count > SIZE_MAX / sizeof(*items) - tile_count - 1 - objects->object_count
-        || pickups->count > SIZE_MAX / sizeof(*items) - tile_count - 1 - objects->object_count - shots->count) {
-        fprintf(stderr, "Too many objects to render\n");
-        return 0;
-    }
-    items = malloc((tile_count + objects->object_count + shots->count + pickups->count + 1) * sizeof(*items));
-    if (!items) {
-        fprintf(stderr, "Cannot allocate flight draw order\n");
-        return 0;
-    }
     for (z = (int)floor(camera->z) - RANGE; z <= (int)floor(camera->z) + RANGE; ++z) {
         for (x = (int)floor(camera->x) - RANGE; x <= (int)floor(camera->x) + RANGE; ++x) {
-            double dx = x + 0.5 - camera->x, dz = z + 0.5 - camera->z;
-            items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, x, z, 0, 0};
+            if (!surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0)) goto done;
         }
     }
     for (i = 0; i < objects->object_count; ++i) {
@@ -303,7 +319,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (mission && !strcasecmp(def->model, "JUMP-PNT.BIN")) continue;
         double dx = tv_world_offset_to_map(obj->x, def->offset_x) - camera->x;
         double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
-        int tile_x, tile_z;
+        double radius;
         if (fighters && fighters[i].enabled) {
             dx = fighters[i].x - camera->x;
             dz = fighters[i].z - camera->z;
@@ -313,38 +329,30 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
-        tile_x = (int)floor(camera->x + dx);
-        tile_z = (int)floor(camera->z + dz);
-        if (!obj->strength || !tv_flight_tile_in_window(camera, tile_x, tile_z)) continue;
-        dx = tile_x + 0.5 - camera->x;
-        dz = tile_z + 0.5 - camera->z;
-        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 1};
+        if (!obj->strength) continue;
+        radius = tv_model_scene_object_radius(models, obj);
+        if (!surface_item_add(&items, &count, &capacity, camera,
+                              camera->x + dx, camera->z + dz, radius, i, 1)) goto done;
     }
     for (i = 0; i < shots->count; ++i) {
         const TvFighterShot *shot = &shots->shots[i];
         double dx, dz;
-        int tile_x, tile_z;
         if (!shot->active) continue;
         dx = shot->x - camera->x; dz = shot->z - camera->z;
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
-        tile_x = (int)floor(camera->x + dx); tile_z = (int)floor(camera->z + dz);
-        if (!tv_flight_tile_in_window(camera, tile_x, tile_z)) continue;
-        dx = tile_x + 0.5 - camera->x; dz = tile_z + 0.5 - camera->z;
-        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 2};
+        if (!surface_item_add(&items, &count, &capacity, camera,
+                              camera->x + dx, camera->z + dz, .025, i, 2)) goto done;
     }
     for (i = 0; i < pickups->count; ++i) {
         const TvPickup *p = &pickups->items[i];
         double dx, dz;
-        int tile_x, tile_z;
         if (!p->active) continue;
         dx = p->x - camera->x; dz = p->z - camera->z;
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
-        tile_x = (int)floor(camera->x + dx); tile_z = (int)floor(camera->z + dz);
-        if (!tv_flight_tile_in_window(camera, tile_x, tile_z)) continue;
-        dx = tile_x + 0.5 - camera->x; dz = tile_z + 0.5 - camera->z;
-        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 4};
+        if (!surface_item_add(&items, &count, &capacity, camera,
+                              camera->x + dx, camera->z + dz, p->radius, i, 4)) goto done;
     }
     if (mission) {
         for (i = 0; i < mission->waypoint_count; ++i) {
@@ -355,18 +363,21 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             dz = tv_world_to_map(point->z) - camera->z;
             dx -= floor((dx + 128.0) / 256.0) * 256.0;
             dz -= floor((dz + 128.0) / 256.0) * 256.0;
-            if (!tv_flight_tile_in_window(camera, (int)floor(camera->x + dx),
-                                          (int)floor(camera->z + dz))) continue;
-            items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 5};
+            if (!surface_item_add(&items, &count, &capacity, camera, camera->x + dx, camera->z + dz,
+                                  tv_model_scene_departure_radius(models), i, 5)) goto done;
         }
     }
     if (ship_visible) {
-        double dx = player->x - camera->x, dz = player->z - camera->z;
-        items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, 0, 3};
+        double dx = remainder(player->x - camera->x, 256), dz = remainder(player->z - camera->z, 256);
+        if (!surface_item_add(&items, &count, &capacity, camera, camera->x + dx, camera->z + dz,
+                              tv_model_scene_player_radius(models), 0, 3)) goto done;
     }
     tv_flight_sort_items(items, count);
     for (i = 0; i < count; ++i) {
         int x0 = items[i].x, z0 = items[i].z;
+        TvFlightCamera slice = *camera;
+        slice.clip_x_min = x0; slice.clip_x_max = x0 + 1;
+        slice.clip_z_min = z0; slice.clip_z_max = z0 + 1;
         if (items[i].is_object == 1) {
             const TvFighter *pose = fighters && fighters[items[i].object_index].enabled
                                   ? &fighters[items[i].object_index]
@@ -377,7 +388,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (items[i].is_object && !tv_flight_batch_flush(&batch)) goto done;
         if (items[i].is_object == 5) {
             if (!tv_model_scene_draw_departure(models, renderer, terrain,
-                    &mission->waypoints[items[i].object_index], camera)) goto done;
+                    &mission->waypoints[items[i].object_index], &slice)) goto done;
             continue;
         }
         if (items[i].is_object == 4) {
@@ -386,15 +397,15 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                               .yaw = camera->yaw, .pitch = camera->pitch};
             size_t index = p->type == 2 ? 0 : p->type == 6 ? 1 : p->type == 11 ? 3 : 2;
             if (!tv_model_scene_draw_flight_object(pickup_models, renderer, terrain,
-                                                    pickup_objects, index, camera, &pose)) goto done;
+                                                    pickup_objects, index, &slice, &pose)) goto done;
             continue;
         }
         if (items[i].is_object == 3) {
-            if (!tv_model_scene_draw_player(models, renderer, terrain, player, camera)) goto done;
+            if (!tv_model_scene_draw_player(models, renderer, terrain, player, &slice)) goto done;
             continue;
         }
         if (items[i].is_object == 2) {
-            if (!draw_shot(renderer, terrain, camera, &shots->shots[items[i].object_index])) goto done;
+            if (!draw_shot(renderer, terrain, &slice, &shots->shots[items[i].object_index])) goto done;
             continue;
         }
         if (items[i].is_object == 1) {
@@ -402,7 +413,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                                   ? &fighters[items[i].object_index]
                                   : tanks ? &tanks[items[i].object_index].pose : NULL;
             if (!tv_model_scene_draw_flight_object(models, renderer, terrain, objects,
-                                                   items[i].object_index, camera, pose)) goto done;
+                                                   items[i].object_index, &slice, pose)) goto done;
             continue;
         }
         unsigned tx = (unsigned)x0 & 255, tz = (unsigned)z0 & 255;
@@ -417,6 +428,13 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         unsigned tex = terrain->tiles[tz * 256 + tx];
         if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, t1)
             || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
+        if (overlay) {
+            TvFlightCamera tile = *camera;
+            tile.clip_x_min = x0; tile.clip_x_max = x0 + 1;
+            tile.clip_z_min = z0; tile.clip_z_max = z0 + 1;
+            if (!tv_flight_batch_flush(&batch) || !overlay(overlay_context, renderer, terrain, &tile))
+                goto done;
+        }
     }
     if (!tv_flight_batch_flush(&batch)) goto done;
     ok = 1;
@@ -434,7 +452,8 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
                         const ShotList *shots, int third_person)
 {
     return draw_flight_view(renderer, terrain, textures, sky, models, objects, pickup_models,
-        pickup_objects, pickups, player, fighters, tanks, shots, third_person, NULL, NULL, third_person == 1);
+        pickup_objects, pickups, player, fighters, tanks, shots, third_person, NULL, NULL, third_person == 1,
+        NULL, NULL);
 }
 
 static int draw_shields(SDL_Renderer *renderer, const TvPlayerHealth *health)
@@ -619,7 +638,7 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
         eye.yaw = yaw;
         eye.pitch = -atan(.5);
         ok = draw_flight_view(renderer, p->terrain, p->textures, p->sky, p->models, p->objects,
-            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0);
+            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, NULL, NULL);
     } else {
         unsigned i;
         if (SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
@@ -727,6 +746,172 @@ static int tunnel_scene_draw_mouths(const TvTunnelFlight *active, const TunnelSc
     return 1;
 }
 
+typedef struct {
+    const TvTunnelFlight *active;
+    const TunnelScene *others;
+    size_t count;
+} TunnelMouths;
+
+static int draw_surface_tunnel_mouths(void *context, SDL_Renderer *renderer,
+                                      const TvTerrain *terrain, const TvFlightCamera *camera)
+{
+    const TunnelMouths *mouths = context;
+    return tunnel_scene_draw_mouths(mouths->active, mouths->others, mouths->count,
+                                    renderer, terrain, camera);
+}
+
+static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture *textures,
+                                 SDL_Texture *sky, TvTunnelFlight *tunnel)
+{
+    TvObjects objects = {0};
+    TvPickups pickups = {0};
+    ShotList shots = {0};
+    TunnelMouths mouths = {tunnel, NULL, 0};
+    TvTunnelPortal saved_portal = tunnel->portals.portals[0];
+    TvTunnelSegment saved_segment = tunnel->tunnel.segments[0];
+    SDL_Texture *saved_mouth = tunnel->mouth;
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+    unsigned char *pixels = NULL, *heights = NULL;
+    size_t bytes;
+    int test, ok = 0, width, height;
+    if (!surface || SDL_GetRendererOutputSize(renderer, &width, &height)) goto done;
+    bytes = (size_t)width * height * 4;
+    pixels = malloc(bytes);
+    heights = malloc(sizeof(terrain->heights));
+    if (heights) memcpy(heights, terrain->heights, sizeof(terrain->heights));
+    if (!pixels || !heights) { fprintf(stderr, "Cannot allocate portal occlusion check\n"); goto done; }
+    if (SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 251, 1, 253, 255))) goto done;
+    tunnel->mouth = SDL_CreateTextureFromSurface(renderer, surface);
+    if (!tunnel->mouth) goto done;
+    tunnel->portals.portals[0].entrance[0] = 0;
+    tunnel->portals.portals[0].entrance[2] = 3 * 1048576;
+    tunnel->portals.portals[0].exit_mode = 0;
+    tunnel->tunnel.segments[0].start_rx = tunnel->tunnel.segments[0].start_ry = 3072;
+    for (test = 0; test < 3; ++test) {
+        TvFlightCamera eye = {.y = 1.5, .pitch = -.4636476090008061, .width = width, .height = height};
+        size_t colored = 0, p;
+        memset(terrain->heights, 0, sizeof(terrain->heights));
+        if (test) memset(terrain->heights + (test == 1 ? 2 : 5) * 256, 128, 256);
+        if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
+                               &eye, NULL, NULL, &shots, 0, &eye, NULL, 0,
+                               draw_surface_tunnel_mouths, &mouths)
+            || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, width * 4)) goto done;
+        for (p = 0; p < (size_t)width * height; ++p)
+            colored += pixels[4 * p] == 251 && pixels[4 * p + 1] == 1 && pixels[4 * p + 2] == 253;
+        printf("Portal occlusion %d: %zu visible pixels\n", test, colored);
+        if ((test == 1 && colored) || (test != 1 && colored < 100)) {
+            fprintf(stderr, "Tunnel mouth visibility did not respect foreground terrain\n"); goto done;
+        }
+    }
+    ok = 1;
+done:
+    if (heights) memcpy(terrain->heights, heights, sizeof(terrain->heights));
+    if (tunnel->mouth != saved_mouth) SDL_DestroyTexture(tunnel->mouth);
+    tunnel->mouth = saved_mouth;
+    tunnel->portals.portals[0] = saved_portal;
+    tunnel->tunnel.segments[0] = saved_segment;
+    SDL_FreeSurface(surface);
+    free(pixels); free(heights);
+    if (!ok) fprintf(stderr, "Portal occlusion check failed: %s\n", SDL_GetError());
+    return ok;
+}
+
+static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
+                                TvModelScene *models, const TvObjects *objects)
+{
+    const unsigned char marker[3] = {251, 1, 253};
+    TvObjects empty = {0}, single = *objects;
+    TvObject object = {.strength = 1};
+    TvPickups pickups = {0};
+    ShotList shots = {0};
+    TvTerrain *terrain = malloc(sizeof(*terrain));
+    SDL_Surface *surface = NULL;
+    SDL_Texture *background = NULL;
+    unsigned char *reference = NULL, *pixels = NULL;
+    size_t bytes, definition = 0;
+    double largest = 0;
+    int width, height, ok = 0;
+    single.objects = &object; single.object_count = 1;
+    for (size_t i = 0; i < objects->definition_count; ++i) {
+        double radius;
+        object.definition = (int32_t)i;
+        radius = tv_model_scene_object_radius(models, &object);
+        if (radius > largest && radius <= .75 && !objects->definitions[i].motion_weapon.speed) {
+            largest = radius; definition = i;
+        }
+    }
+    object.definition = (int32_t)definition;
+    if (!largest || !terrain || SDL_GetRendererOutputSize(renderer, &width, &height)) goto done;
+    *terrain = *source;
+    memset(terrain->tiles, 0, sizeof(terrain->tiles));
+    surface = SDL_CreateRGBSurfaceWithFormat(0, TV_TILE_SIZE, TV_TILE_SIZE * TV_FOG_LEVELS,
+                                             32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface || SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, marker[0], marker[1], marker[2], 255)))
+        goto done;
+    background = SDL_CreateTextureFromSurface(renderer, surface);
+    if (!background) goto done;
+    bytes = (size_t)width * height * 4;
+    reference = malloc(bytes); pixels = malloc(bytes);
+    if (!reference || !pixels) {
+        fprintf(stderr, "Cannot allocate model occlusion check\n"); goto done;
+    }
+    for (int kind = 0; kind < 2; ++kind) for (int test = 0; test < 18; ++test) {
+        double radius = kind ? largest : tv_model_scene_player_radius(models);
+        double angle = test * 6.283185307179586 / 8;
+        double center = test < 8 ? .995 : 1.005;
+        TvFlightCamera ship = {.x = center, .y = radius + .02, .z = center, .yaw = .7, .roll = .2};
+        TvFlightCamera eye = {.x = center - 3 * radius * sin(angle), .y = ship.y + 1.5 * radius,
+            .z = center - 3 * radius * cos(angle), .yaw = angle, .pitch = -atan(.5),
+            .width = width, .height = height, .near_clip = .002};
+        TvFighter pose;
+        size_t visible = 0, expected = 0, changed = 0;
+        if (test >= 8 && test < 16) {
+            eye.x = center - 1.5 * radius * sin(angle);
+            eye.z = center - 1.5 * radius * cos(angle);
+            eye.y = ship.y + 3 * radius;
+            eye.pitch = -atan(2);
+        }
+        memset(terrain->heights, 0, sizeof(terrain->heights));
+        if (test >= 16) {
+            ship.x = .5; ship.z = 3.25;
+            eye.x = .5; eye.y = 1.5; eye.z = .25; eye.yaw = 0;
+            eye.pitch = atan((ship.y - eye.y) / (ship.z - eye.z));
+            memset(terrain->heights + (test == 16 ? 2 : 5) * 256, 255, 256);
+        }
+        pose = (TvFighter){.enabled = 1, .x = ship.x, .y = ship.y, .z = ship.z,
+                           .yaw = ship.yaw};
+        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || SDL_RenderClear(renderer)) goto done;
+        if (kind) {
+            if (!tv_model_scene_draw_flight_object(models, renderer, terrain, &single, 0, &eye, &pose))
+                goto done;
+        } else if (!tv_model_scene_draw_player(models, renderer, terrain, &ship, &eye)) goto done;
+        if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, reference, width * 4)
+            || !draw_flight_view(renderer, terrain, background, background, models, kind ? &single : &empty,
+                NULL, NULL, &pickups, &ship, kind ? &pose : NULL, NULL, &shots, 0, &eye,
+                NULL, !kind, NULL, NULL)
+            || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, width * 4)) goto done;
+        for (size_t p = 0; p < (size_t)width * height; ++p) {
+            int differs = memcmp(pixels + p * 4, marker, 3) != 0;
+            changed += differs;
+            if (reference[p * 4] > 16 || reference[p * 4 + 1] > 16 || reference[p * 4 + 2] > 16) {
+                ++expected; visible += differs;
+            }
+        }
+        printf("Surface model %s, view %d: %zu/%zu visible, %zu changed pixels\n",
+               kind ? objects->definitions[object.definition].model : "SHIP", test, visible, expected, changed);
+        if (expected < (test >= 16 ? 5 : 100)
+            || (test == 16 ? changed != 0 : expected - visible > expected / 100 + 1)) {
+            fprintf(stderr, "Model visibility did not respect terrain tile boundaries\n"); goto done;
+        }
+    }
+    ok = 1;
+done:
+    free(terrain); free(reference); free(pixels);
+    SDL_DestroyTexture(background); SDL_FreeSurface(surface);
+    if (!ok) fprintf(stderr, "Surface model occlusion check failed: %s\n", SDL_GetError());
+    return ok;
+}
+
 static int tunnel_scene_load(TunnelScene *scene, const char *path, const char *level, size_t index,
                              SDL_Renderer *renderer, const TvTerrain *terrain, const double radii[4])
 {
@@ -776,6 +961,7 @@ int main(int argc, char **argv)
     const char *level_name = "ARTIC.LVL";
     TvCampaign campaign = {0};
     int reload_level = 0, load_reason = 0, check_level = 0, loading_level = 0;
+    int check_portals = 0, check_models = 0;
     int saved_sound = 100, saved_music = 100, saved_fullscreen = 1;
     char previous_briefing[64] = "";
     char *startup_path = NULL;
@@ -860,6 +1046,8 @@ int main(int argc, char **argv)
 #ifdef TV_FLIGHT_CHECK
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
         else if (!strcmp(argv[i], "--check-level")) check_level = 1;
+        else if (!strcmp(argv[i], "--check-portals")) check_portals = 1;
+        else if (!strcmp(argv[i], "--check-models")) check_models = 1;
         else if (!strcmp(argv[i], "--level") && i + 1 < argc) level_name = argv[++i];
         else if (!strcmp(argv[i], "--check-cinematics")) check_cinematics = 1;
         else if (!strcmp(argv[i], "--check")) {
@@ -981,7 +1169,7 @@ load_level:
         }
         window = SDL_CreateWindow("Velocitor", SDL_WINDOWPOS_CENTERED,
                                   SDL_WINDOWPOS_CENTERED, output_width, output_height,
-                                  !check_fullscreen && (check || check_tunnel || check_afterburner || check_performance || check_widescreen || check_cinematics || check_frontend || check_level || output)
+                                  !check_fullscreen && (check || check_tunnel || check_afterburner || check_performance || check_widescreen || check_cinematics || check_frontend || check_level || check_portals || check_models || output)
                                   ? SDL_WINDOW_HIDDEN : SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI);
         if (!window) { fprintf(stderr, "Cannot create window: %s\n", SDL_GetError()); goto done; }
 #ifdef TV_FLIGHT_CHECK
@@ -1180,6 +1368,14 @@ load_level:
         ok = 1; goto done;
     }
     loading_level = 0;
+    if (check_portals) {
+        if (!check_surface_portal(renderer, terrain, textures, sky, &tunnel)) goto done;
+        ok = 1; goto done;
+    }
+    if (check_models) {
+        if (!check_surface_models(renderer, terrain, models, &objects)) goto done;
+        ok = 1; goto done;
+    }
     if (output && !check_cinematics && !check_frontend) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, camera.width, camera.height, 32, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate screenshot: %s\n", SDL_GetError()); goto done; }
@@ -1560,7 +1756,12 @@ run_loop:
                 if (output && !frontend_check_capture(renderer, output, ".briefing.bmp")) goto done;
                 key = SDLK_SPACE; ++frontend_stage;
             } else if (frontend_stage == 11 && front.screen == TV_FRONT_TACTICAL && front.time > 1) {
-                if (output && !frontend_check_capture(renderer, output, ".tactical.bmp")) goto done;
+                if (output) {
+                    char suffix[64];
+                    snprintf(suffix, sizeof(suffix), ".tactical-%zu.bmp", front.report_definition);
+                    if (!frontend_check_capture(renderer, output, ".tactical.bmp")
+                        || !frontend_check_capture(renderer, output, suffix)) goto done;
+                }
                 key = SDLK_SPACE;
             } else if (frontend_stage == 11 && front.screen == TV_FRONT_FLIGHT
                        && cinema.phase == TV_CINEMATIC_FLIGHT) {
@@ -2070,17 +2271,17 @@ run_loop:
             .player = &camera, .third_person = third_person
         };
         if (tunnel.active && third_person) tv_tunnel_constrain_position(&tunnel, &effect_camera);
+        TunnelMouths mouths = {&tunnel, other_tunnels, tunnel_count};
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
                                                     draw_tunnel_contents, &tunnel_scene)
                           : !draw_flight_view(renderer, terrain, textures, sky, models, &objects,
                                 pickup_models, &pickup_object_list, &surface_pickups, &camera,
                                 fighters, tanks, &shots, third_person, &effect_camera, &mission,
-                                cinematic ? cinema.ship_visible : third_person == 1)) goto done;
+                                cinematic ? cinema.ship_visible : third_person == 1,
+                                draw_surface_tunnel_mouths, &mouths)) goto done;
         if (check_performance && performance_frames >= 10)
             performance_scene += SDL_GetPerformanceCounter() - phase;
         if (check_performance) phase = SDL_GetPerformanceCounter();
-        if (!tunnel.active && !tunnel_scene_draw_mouths(&tunnel, other_tunnels, tunnel_count,
-                                                       renderer, terrain, &effect_camera)) goto done;
         if (check_performance && performance_frames >= 10)
             performance_mouth += SDL_GetPerformanceCounter() - phase;
         if (check_performance) phase = SDL_GetPerformanceCounter();

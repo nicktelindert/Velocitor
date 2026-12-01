@@ -133,6 +133,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
         add_test(NAME flight_menu COMMAND flight_viewer_check --check-menu --test-mode)
+        add_test(NAME flight_portal_occlusion COMMAND flight_viewer_check --check-portals --no-sound)
+        add_test(NAME flight_model_occlusion COMMAND flight_viewer_check --check-models --no-sound)
+        set_tests_properties(flight_portal_occlusion flight_model_occlusion PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
         set_tests_properties(frontend_real_data flight_menu PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         add_test(NAME effects_real_data COMMAND effects_test --real-data)
@@ -171,6 +175,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         if(TV_ENABLE_VULKAN_TESTS)
             add_test(NAME frontend_vulkan COMMAND frontend_test --vulkan "${CMAKE_CURRENT_BINARY_DIR}/menu-vulkan.bmp")
             add_test(NAME flight_vulkan_menu COMMAND flight_viewer_check --check-menu --test-mode)
+            add_test(NAME flight_vulkan_portal_occlusion COMMAND flight_viewer_check --check-portals --no-sound)
+            add_test(NAME flight_vulkan_model_occlusion COMMAND flight_viewer_check --check-models --no-sound)
+            set_tests_properties(flight_vulkan_portal_occlusion flight_vulkan_model_occlusion PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
             set_tests_properties(frontend_vulkan flight_vulkan_menu PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
             add_test(NAME cinematic_vulkan_models COMMAND cinematic_test --vulkan)
