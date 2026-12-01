@@ -114,13 +114,73 @@ the original light-face texture regions or tunnel lighting.
 The flight viewer loads the portal and tunnel segments and supports entry,
 flight through the tunnel and exit back to the surface. Its portal rendering,
 wall collision and transitions are approximations that still need comparison
-against the original game. Full mission completion is not implemented.
+against the original game. The DUN trigger, fly-out and Arctic debriefing are
+implemented; loading the next level is not yet implemented.
 See the [original-engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#6-tunnels)
 for the independent analysis of tunnel geometry and entry/exit behavior.
 
+## Menu and Arctic game flow
+
+Run `./build/flight_viewer` inside Distrobox. Startup now shows the original
+publisher and Terminal Reality logo screens, each with its own palette, followed
+by the title screen and the main menu. The logo holds are two game seconds each;
+the title holds for four, or until a key/click. Each press advances only one
+screen. This order and the still-image resources are verified in `GAME.EXE`:
+`0x1fa15` calls `0x2bcf0`, which displays the publisher via `0x2c790` and falls
+through to the developer-logo path at `0x2bd00`/`0x2c270`; `0x1fa24` displays
+the title before entering the menu at `0x1fa69`.
+The original video player tries `logo.tvi` before the developer-logo fallback;
+video playback is not implemented. Those video files are absent from the current
+data set. The still screens do not reproduce the DOS palette fades.
+
+The modern menu reuses the HUD's metal panels, green type and orange selection.
+Its background is the original `TITLE.RAW`, scaled with linear filtering and an
+aspect-preserving crop to fill the display. Intro images retain their complete
+4:3 presentation with sidebars as needed. This is runtime scaling of the original
+artwork, not a new texture-upscaling pipeline.
+
+- Up/Down wrap the selection; Enter selects; Esc returns to the parent.
+  Mouse hover/click also works. Esc on the main menu opens a quit confirmation.
+- **Play Game → New Game** starts Arctic directly. Episode/difficulty/pilot
+  selection is deferred, not presented as nonfunctional choices.
+- The level descriptor supplies the opening story and briefing. The sequence is
+  story → scrolling briefing and textured planet → tactical report → arrival.
+  Tactical entries follow definition order, require the original report flag,
+  and show the first placement and its description in an orbiting scene preview.
+  These previews do not advance combat.
+- Space continues; Esc skips the remainder of the briefing/report into arrival.
+  PgUp/PgDn scroll the briefing. Story typing and the report's two-orbit minimum
+  follow the original analysis; the panels and typography are modern layouts.
+- Esc during normal flight asks **Return to Menu?**. Choose Yes/Y to keep the
+  session, or No/N/Esc to resume. **Play Game → Resume Game** is preselected while
+  a session exists. Flight, projectiles, effects and damage timers pause in menus.
+  Starting another game requires confirmation and resets objects, pickups,
+  weapons, shields, route, tunnel state and active sounds.
+- **Options** changes sound/music volume (0–100%, in 25% steps) and switches
+  fullscreen/windowed mode. Settings last for the current process. Menu and level
+  music use the original modules; muted tracks continue advancing.
+- **Instructions** lists the current bindings and links to all seven original
+  manual pages. F1 in menus opens that manual. Historical ordering information
+  is omitted from the menu.
+- **Credits** identifies the original game and this port. High scores and
+  save/restore slots are not implemented or offered as working actions.
+
+After departure, the planet preview and debrief show destroyed air/ground/organic
+targets and the uniquely discovered Arctic tunnel. Continuing returns to the main
+menu; there is no completed mission to resume. Campaign progression and leave
+videos remain deferred.
+
+`frontend_test` covers screen transitions, held-key gating, keyboard/mouse input
+and original artwork/manual pages at 4:3, 16:10 and 1920×1080.
+The check-only `flight_viewer_check --check-menu --test-mode` exercises the full
+intro/menu/Arctic loop, including pause/resume and a clean new game after debrief.
+Adding `--output FILE.bmp` captures the main menu and adds `.briefing.bmp`,
+`.tactical.bmp` and `.debrief.bmp` companion captures. The Vulkan variants use
+the same flow and asset checks.
+
 ## Experimental flight view
 
-Run `./build/flight_viewer` inside Distrobox. The player starts at the first
+After choosing New Game, the player starts at the first
 type-6 navigation point, half a tile above the terrain, with its stored
 orientation. If the first point is not a start point, the fallback is the
 terrain origin with zero orientation. This generic mechanism follows the
@@ -146,8 +206,9 @@ There is no full stop or reverse in normal flight.
 
 For damage-free testing, run `./build/flight_viewer --test-mode`.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
-enemy damage and combat remain enabled. Test mode also shows an FPS counter
-and lets you collect Shield Restore even with full shields.
+enemy damage and combat remain enabled. Test mode starts with 100 afterburner
+fuel units, shows an FPS counter and lets you collect Shield Restore even with
+full shields.
 Omit the option for normal damage and no FPS counter.
 
 - Left/right arrows: turn.
@@ -159,7 +220,7 @@ Omit the option for normal damage and no FPS counter.
 - 1/2: select Plasma or ION when ION ammunition has been collected.
 - X: toggle the original flight sight.
 - N: select the next navigation point (experimental).
-- Escape or Q: quit.
+- Escape: confirm returning to the menu; Q: quit immediately during flight.
 
 Press C to switch to third-person. This loads the original
 `MODELS\SHIP.BIN` from `STARTUP.POD` next to the selected `CDROM.POD`.
@@ -192,21 +253,50 @@ and orange accents, with an unobstructed center:
 Panels retain their proportions and anchor to the drawable corners at 4:3, 16:10,
 16:9 and ultrawide. The HUD is drawn at the output resolution, independently of the
 original texture sizes; it no longer stretches `STATBAR.RAW` across the display.
-The menu is unchanged. Its future background will use the original game artwork;
-texture upscaling and native SDL3 migration remain separate steps.
+The menu uses the same visual language over the original game artwork;
+offline texture upscaling and native SDL3 migration remain separate steps.
 
 Distance uses 16 units per terrain tile, with vertical distance
 included for tunnel entrances. The first target point tracks its first live
 object. Target groups advance automatically once all their objects are destroyed;
 checkpoints advance when approached. The distance and navigation marker track
 the current live target or waypoint, and a short notice reports completed target
-groups. N still cycles navigation points manually. Tunnel transitions and level
-completion remain incomplete: the route switches to XIT on entering and to
-the next target on leaving, but the final mission completion is not implemented.
+groups. N still cycles navigation points manually. The route switches to XIT on
+entering a tunnel and to the next target on leaving.
 Mission notices use the original large bitmap font from
 `STARTUP.POD`, with aspect-preserving placement. The new HUD is a modernized
 layout, not a pixel-identical recreation of the DOS instruments. Radar contacts
 and enemy movement remain approximate.
+
+### Arrival and departure
+
+Normal play starts with the original fly-in (`GAME.EXE` routine `0x4a690`):
+the camera begins four tiles above the spawn's ground height, facing down, turns
+a quarter revolution per game second and descends one tile per game second. The
+ship stays at its spawn until the camera is within 1/16 tile; flight controls and
+the HUD then take over. Space, F1 or Esc skip the arrival without quitting.
+
+The original `JUMP-PNT.BIN` marks each DUN point on the ground. Approaching the
+active DUN within strictly 0.9375 tile horizontally ends the level; exhausting a
+nonempty route also ends it. Destroying the final target group before DUN shows
+"Mission Complete", but departure waits for the DUN approach.
+
+The fly-out (`0x4a1f0`, outside tunnels and with a living player) disables controls,
+levels roll, pitches the ship upwards and refills shields. The camera circles at
+a quarter revolution per game second, first rising and then lowering its viewing
+angle. The original executable's camera distance at data address `0x64cd8` is
+`0x20000` world units, **1/8 tile**, not two tiles; the cinematic near plane is
+0.002 tile so the original ship remains visible at this distance. At seven game
+seconds `BLAST4.WAV` plays; the camera stops following at eight, the jump flashes
+and jolts the view at 8.5, the ship disappears at nine, and the sequence ends at
+eleven. A game second is 0.98864 real seconds. Esc or F1 skip departure.
+
+Departure now leads to the Arctic debriefing and then the main menu. Leave videos,
+next-level loading and episode progression remain separate work.
+Existing render/benchmark checks bypass the menu and story/briefing. The check-only
+`--check-cinematics` option runs arrival, an automatic DUN approach and departure;
+`--output FILE.bmp` captures the fly-out. The unit tests cover camera timing,
+visibility, skip transitions and DUN boundary/wraparound behavior.
 
 The Arctic tunnel has its original segment geometry and wall textures. Fly down
 into the dark entrance and steer through it with the usual flight controls.
@@ -220,10 +310,20 @@ approximate movement. Tunnel contents (pickups, enemies, shots, explosions and t
 chase-view ship) are drawn within the back-to-front segment pass, before each
 segment's foreground obstacle. Geometry crossing a segment boundary is clipped
 into slices, preserving visibility through openings without drawing through solid
-obstacle panels. This remains a painter renderer, not a general depth-buffer solution.
+obstacle panels. Segment order and the wall/content/obstacle pass reverse when
+looking backwards, so preceding walls do not paint over obstacle sides.
+This remains a painter renderer, not a general depth-buffer solution.
 The biting jaws use the original `JAW1.BIN`/`JAW2.BIN`
 models; the iris morphs between `IRIS1.BIN` and `IRIS4.BIN`, opening with a
 twisting, rounded aperture. These models inherit each segment's obstacle texture.
+Fixed and rotating plates have textured sides and back faces at the existing
+1/8-tile obstacle depth, rather than a single flat front, with darker sides to
+distinguish their depth. The jaw halves retain their original model origins so
+the teeth interlock when closed. A stationary backing joins the iris to the
+actual polygonal tunnel section, leaving the collision-defined maximum circular
+aperture free while the original blades animate in front of it.
+The plate mesh completion and iris backing are visual reconstruction, not
+independently verified DOS geometry.
 Obstacles use independent starting phases, a four-game-second movement cycle
 (one game second is approximately 0.98864 real seconds) and a 1/8-tile collision
 depth. Aircraft and both friendly and hostile shots use the same obstacle rules.

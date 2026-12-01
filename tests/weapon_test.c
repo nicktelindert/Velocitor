@@ -24,6 +24,10 @@ int main(void)
     TvWeaponTarget bounds = {0};
     int shots = 0, i;
     CHECK(terrain != NULL);
+    CHECK(tv_weapon_impact_type(33) == TV_IMPACT_BILLOW);
+    CHECK(tv_weapon_impact_type(19) == TV_IMPACT_GROUND);
+    CHECK(tv_weapon_impact_type(9) == TV_IMPACT_GROUND);
+    CHECK(tv_weapon_impact_type(4) == TV_IMPACT_AIR);
     {
         TvPlayerWeapon ion_weapon = {.ion_ammo = 2, .selected_ion = 1};
         TvFlightCamera ion_player = {0};

@@ -30,5 +30,9 @@ typedef struct {
 
 int tv_hud_draw(SDL_Renderer *renderer, const TvHudState *state);
 int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps);
+int tv_hud_draw_panel(SDL_Renderer *renderer, SDL_FRect bounds);
+int tv_hud_draw_panel_outline(SDL_Renderer *renderer, SDL_FRect bounds, SDL_Color color);
+int tv_hud_draw_text(SDL_Renderer *renderer, float x, float y, float scale,
+                      const char *label, SDL_Color color);
 
 #endif

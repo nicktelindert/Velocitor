@@ -1,0 +1,593 @@
+#include "frontend.h"
+#include "flight.h"
+#include "hud.h"
+#include "text_resource.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { PUBLISHER, LOGO, TITLE, BRIEF, STORY, SAVE };
+static const SDL_Color green = {172, 216, 164, 255}, orange = {226, 137, 65, 255};
+
+static void screen(TvFrontend *f, TvFrontendScreen next)
+{
+    f->screen = next;
+    f->selection = f->page = 0;
+    f->time = f->scroll = 0;
+}
+
+void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
+{
+    *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
+        .sound_volume = 100, .music_volume = 100, .fullscreen = 1};
+}
+
+static int report_next(TvFrontend *f)
+{
+    size_t d, o;
+    for (d = f->report_definition; d < f->objects->definition_count; ++d) {
+        if (!f->objects->definitions[d].attributes[0]) continue;
+        for (o = 0; o < f->objects->object_count; ++o)
+            if ((size_t)f->objects->objects[o].definition == d) {
+                f->report_definition = d + 1;
+                f->report_object = o;
+                screen(f, TV_FRONT_TACTICAL);
+                return 1;
+            }
+    }
+    return 0;
+}
+
+static TvFrontendAction advance(TvFrontend *f)
+{
+    switch (f->screen) {
+    case TV_FRONT_PUBLISHER: screen(f, TV_FRONT_LOGO); break;
+    case TV_FRONT_LOGO: screen(f, TV_FRONT_TITLE); break;
+    case TV_FRONT_TITLE: screen(f, TV_FRONT_MAIN); break;
+    case TV_FRONT_STORY: screen(f, TV_FRONT_BRIEFING); break;
+    case TV_FRONT_BRIEFING:
+        f->report_definition = 0;
+        if (report_next(f)) break;
+        screen(f, TV_FRONT_FLIGHT);
+        return TV_FRONT_RESUME;
+    case TV_FRONT_TACTICAL:
+        if (report_next(f)) break;
+        screen(f, TV_FRONT_FLIGHT);
+        return TV_FRONT_RESUME;
+    case TV_FRONT_DEBRIEF:
+        f->has_game = 0;
+        screen(f, TV_FRONT_MAIN);
+        break;
+    default: break;
+    }
+    return TV_FRONT_NONE;
+}
+
+static double briefing_height(const TvFrontend *f)
+{
+    const char *p;
+    double height = 120;
+    for (p = f->briefing; p && *p; ++p) if (*p == '\n') height += 30;
+    return height;
+}
+
+TvFrontendAction tv_frontend_step(TvFrontend *f, double dt)
+{
+    f->time += dt / TV_GAME_SECOND;
+    if ((f->screen == TV_FRONT_PUBLISHER || f->screen == TV_FRONT_LOGO) && f->time >= 2)
+        return advance(f);
+    if (f->screen == TV_FRONT_TITLE && f->time >= 4) return advance(f);
+    if (f->screen == TV_FRONT_STORY && f->time >= 45) return advance(f);
+    if (f->screen == TV_FRONT_BRIEFING) {
+        f->scroll += dt * 20;
+        if (f->scroll >= briefing_height(f)) return advance(f);
+    }
+    if (f->screen == TV_FRONT_TACTICAL) {
+        const char *description = f->objects->definitions[
+            f->objects->objects[f->report_object].definition].description;
+        if (f->time >= fmax(8, strlen(description) / 24.0)) return advance(f);
+    }
+    return TV_FRONT_NONE;
+}
+
+void tv_frontend_return(TvFrontend *f)
+{
+    screen(f, TV_FRONT_RETURN);
+    f->selection = 1;
+}
+
+void tv_frontend_complete(TvFrontend *f, TvDebrief stats)
+{
+    f->debrief = stats;
+    f->has_game = 0;
+    screen(f, TV_FRONT_DEBRIEF);
+}
+
+static int item_count(const TvFrontend *f)
+{
+    switch (f->screen) {
+    case TV_FRONT_MAIN: return 5;
+    case TV_FRONT_PLAY: return f->has_game ? 3 : 2;
+    case TV_FRONT_OPTIONS: return 5;
+    case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
+    default: return 0;
+    }
+}
+
+SDL_FRect tv_frontend_button(int width, int height, int index, int count)
+{
+    float scale = (float)fmin(width / 1280.0, height / 720.0);
+    float h = height / scale;
+    return (SDL_FRect){80 * scale, (h * .38f + index * fminf(66, (h * .52f) / count)) * scale,
+        470 * scale, 54 * scale};
+}
+
+static TvFrontendAction new_game(TvFrontend *f)
+{
+    f->has_game = 1;
+    screen(f, TV_FRONT_STORY);
+    return TV_FRONT_NEW_GAME;
+}
+
+static TvFrontendAction choose(TvFrontend *f)
+{
+    switch (f->screen) {
+    case TV_FRONT_MAIN: {
+        static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
+            TV_FRONT_CONTROLS, TV_FRONT_CREDITS, TV_FRONT_QUIT};
+        screen(f, pages[f->selection]);
+        if (f->screen == TV_FRONT_CONTROLS) f->controls_parent = TV_FRONT_MAIN;
+        if (f->screen == TV_FRONT_PLAY && f->has_game) f->selection = 1;
+        if (f->screen == TV_FRONT_QUIT) f->selection = 1;
+        break;
+    }
+    case TV_FRONT_PLAY:
+        if (!f->selection) {
+            if (f->has_game) {
+                screen(f, TV_FRONT_RESTART);
+                f->selection = 1;
+            } else return new_game(f);
+        } else if (f->has_game && f->selection == 1) {
+            screen(f, TV_FRONT_FLIGHT);
+            return TV_FRONT_RESUME;
+        } else screen(f, TV_FRONT_MAIN);
+        break;
+    case TV_FRONT_OPTIONS:
+        if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
+        else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
+        else if (f->selection == 2) f->fullscreen = !f->fullscreen;
+        else if (f->selection == 3) {
+            f->controls_parent = TV_FRONT_OPTIONS;
+            screen(f, TV_FRONT_CONTROLS);
+        }
+        else screen(f, TV_FRONT_MAIN);
+        return TV_FRONT_SETTINGS;
+    case TV_FRONT_QUIT:
+        if (!f->selection) return TV_FRONT_EXIT;
+        screen(f, TV_FRONT_MAIN);
+        break;
+    case TV_FRONT_RETURN:
+        if (!f->selection) screen(f, TV_FRONT_MAIN);
+        else {
+            screen(f, TV_FRONT_FLIGHT);
+            return TV_FRONT_RESUME;
+        }
+        break;
+    case TV_FRONT_RESTART:
+        if (!f->selection) return new_game(f);
+        screen(f, TV_FRONT_PLAY);
+        f->selection = 1;
+        break;
+    case TV_FRONT_CONTROLS:
+        f->help_parent = TV_FRONT_CONTROLS;
+        f->help_selection = 0;
+        screen(f, TV_FRONT_HELP);
+        break;
+    case TV_FRONT_HELP:
+        if (f->page < 6) ++f->page;
+        else {
+            screen(f, f->help_parent);
+            f->selection = f->help_selection;
+        }
+        break;
+    case TV_FRONT_CREDITS: screen(f, TV_FRONT_MAIN); break;
+    default: return advance(f);
+    }
+    return TV_FRONT_NONE;
+}
+
+TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int h)
+{
+    SDL_Keycode key;
+    int count = item_count(f);
+    if (e->type == SDL_QUIT) return TV_FRONT_EXIT;
+    if (e->type == SDL_KEYUP && e->key.keysym.sym == f->held_key) {
+        f->held_key = SDLK_UNKNOWN;
+        return TV_FRONT_NONE;
+    }
+    if (e->type == SDL_MOUSEBUTTONUP) {
+        f->held_mouse = 0;
+        return TV_FRONT_NONE;
+    }
+    if (e->type == SDL_MOUSEMOTION && count) {
+        int i;
+        SDL_FPoint point = {(float)e->motion.x, (float)e->motion.y};
+        for (i = 0; i < count; ++i) {
+            SDL_FRect r = tv_frontend_button(w, h, i, count);
+            if (SDL_PointInFRect(&point, &r)) f->selection = i;
+        }
+    }
+    if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT && !f->held_mouse) {
+        f->held_mouse = 1;
+        if (count) {
+            int i;
+            SDL_FPoint p = {(float)e->button.x, (float)e->button.y};
+            for (i = 0; i < count; ++i) {
+                SDL_FRect r = tv_frontend_button(w, h, i, count);
+                if (SDL_PointInFRect(&p, &r)) { f->selection = i; return choose(f); }
+            }
+            return TV_FRONT_NONE;
+        }
+        return choose(f);
+    }
+    if (e->type != SDL_KEYDOWN || e->key.repeat || e->key.keysym.sym == f->held_key)
+        return TV_FRONT_NONE;
+    key = e->key.keysym.sym;
+    f->held_key = key;
+    if (f->screen <= TV_FRONT_TITLE) return advance(f);
+    if (key == SDLK_F1 && f->screen >= TV_FRONT_MAIN && f->screen <= TV_FRONT_RESTART) {
+        if (f->screen == TV_FRONT_HELP) return TV_FRONT_NONE;
+        f->help_parent = f->screen;
+        f->help_selection = f->selection;
+        screen(f, TV_FRONT_HELP);
+        return TV_FRONT_NONE;
+    }
+    if (key == SDLK_ESCAPE) {
+        switch (f->screen) {
+        case TV_FRONT_MAIN: screen(f, TV_FRONT_QUIT); f->selection = 1; break;
+        case TV_FRONT_FLIGHT: tv_frontend_return(f); break;
+        case TV_FRONT_RETURN: screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
+        case TV_FRONT_STORY: return advance(f);
+        case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL:
+            screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
+        case TV_FRONT_DEBRIEF: return advance(f);
+        case TV_FRONT_HELP:
+            screen(f, f->help_parent);
+            f->selection = f->help_selection;
+            break;
+        case TV_FRONT_CONTROLS: screen(f, f->controls_parent); break;
+        case TV_FRONT_RESTART: screen(f, TV_FRONT_PLAY); break;
+        default: screen(f, TV_FRONT_MAIN); break;
+        }
+    } else if ((key == SDLK_y || key == SDLK_n)
+               && (f->screen == TV_FRONT_RETURN || f->screen == TV_FRONT_QUIT
+                   || f->screen == TV_FRONT_RESTART)) {
+        f->selection = key == SDLK_y ? 0 : 1;
+        return choose(f);
+    } else if (count && (key == SDLK_UP || key == SDLK_DOWN)) {
+        f->selection = (f->selection + (key == SDLK_UP ? count - 1 : 1)) % count;
+    } else if (f->screen == TV_FRONT_HELP
+               && (key == SDLK_LEFT || key == SDLK_PAGEUP || key == SDLK_RIGHT || key == SDLK_PAGEDOWN)) {
+        f->page = SDL_clamp(f->page + (key == SDLK_LEFT || key == SDLK_PAGEUP ? -1 : 1), 0, 6);
+    } else if (f->screen == TV_FRONT_BRIEFING && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
+        f->scroll = fmax(0, fmin(briefing_height(f) - 120,
+                        f->scroll + (key == SDLK_PAGEUP ? -180 : 180)));
+    } else if (key == SDLK_RETURN || key == SDLK_SPACE
+               || (key == SDLK_F1 && (f->screen == TV_FRONT_BRIEFING || f->screen == TV_FRONT_TACTICAL))) {
+        return choose(f);
+    }
+    return TV_FRONT_NONE;
+}
+
+static SDL_Texture *picture(const char *path, const TvPod *pod, SDL_Renderer *renderer,
+                             const char *name, const unsigned char *palette, int width, int height)
+{
+    const TvPodEntry *entry = tv_pod_find(pod, name);
+    unsigned char *pixels = NULL;
+    SDL_Surface *surface = NULL;
+    SDL_Texture *texture = NULL;
+    int x, y;
+    if (!entry || entry->size != (unsigned)width * height) goto done;
+    pixels = malloc(entry->size);
+    surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!pixels || !surface || !tv_pod_read_entry(path, entry, pixels, entry->size)) goto done;
+    for (y = 0; y < height; ++y) {
+        Uint32 *row = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
+        for (x = 0; x < width; ++x) {
+            const unsigned char *rgb = &palette[pixels[y * width + x] * 3];
+            row[x] = SDL_MapRGBA(surface->format, rgb[0], rgb[1], rgb[2], 255);
+        }
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    if (texture && SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear)) {
+        SDL_DestroyTexture(texture);
+        texture = NULL;
+    }
+done:
+    if (!texture) fprintf(stderr, "Cannot load menu image %s: %s\n", name, SDL_GetError());
+    free(pixels);
+    SDL_FreeSurface(surface);
+    return texture;
+}
+
+static int read_palette(const char *path, const TvPod *pod, const char *name, unsigned char palette[768])
+{
+    const TvPodEntry *e = tv_pod_find(pod, name);
+    if (!e || e->size != 768 || !tv_pod_read_entry(path, e, palette, 768)) {
+        fprintf(stderr, "Cannot load menu palette: %s\n", name);
+        return 0;
+    }
+    return 1;
+}
+
+static char *read_body(TextFile *text)
+{
+    char line[512];
+    size_t length = 0;
+    char *body = calloc(text->size + 1, 1);
+    if (!body) { fprintf(stderr, "Cannot allocate briefing text\n"); return NULL; }
+    for (;;) {
+        size_t start = text->position;
+        size_t i;
+        if (!tv_next_line(text, line, sizeof(line))) {
+            if (text->position == start
+                || (text->position > start && text->data[text->position - 1] == 0x1a)) break;
+            fprintf(stderr, "Malformed or overlong briefing text line\n");
+            free(body);
+            return NULL;
+        }
+        if (!strcmp(line, ".")) break;
+        for (i = 0; line[i]; ++i) {
+            unsigned char c = (unsigned char)line[i];
+            if (c < 32 || c > 126) {
+                fprintf(stderr, "Unsupported briefing text character: %u\n", c);
+                free(body);
+                return NULL;
+            }
+            body[length++] = (char)toupper(c);
+        }
+        body[length++] = '\n';
+    }
+    return body;
+}
+
+int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
+                      const char *level, SDL_Renderer *renderer)
+{
+    static const char *names[] = {"ART\\PUBLISH.RAW", "ART\\TRILOGO.RAW", "ART\\TITLE.RAW",
+        "ART\\BRIEF.RAW", "ART\\VEL2.RAW", "ART\\SAVESC.RAW"};
+    TvPod pod = {0}, data = {0};
+    TextFile descriptor = {0}, text = {0};
+    unsigned char palette[768], special[768];
+    char name[33], line[128], briefing[64], story[64];
+    int i, ok = 0;
+    if (!tv_pod_read(startup, &pod) || !tv_pod_read(path, &data)) {
+        fprintf(stderr, "Cannot open frontend archives\n"); goto done;
+    }
+    if (!read_palette(startup, &pod, "ART\\VGA.ACT", palette)) goto done;
+    for (i = 0; i < 6; ++i) {
+        const unsigned char *colors = palette;
+        if (i < 2) {
+            if (!read_palette(startup, &pod, i ? "ART\\TRILOGO.ACT" : "ART\\PUBLISH.ACT", special))
+                goto done;
+            colors = special;
+        }
+        f->pictures[i] = picture(startup, &pod, renderer, names[i], colors, 320, 200);
+        if (!f->pictures[i]) goto done;
+    }
+    for (i = 0; i < 7; ++i) {
+        snprintf(name, sizeof(name), "ART\\HELP%d.RAW", i + 1);
+        f->help[i] = picture(startup, &pod, renderer, name, palette, 256, 108);
+        if (!f->help[i]) goto done;
+    }
+    if (!tv_resource_name(name, "LEVELS\\", level)
+        || !tv_read_text(path, &data, name, &descriptor)) goto done;
+    for (i = 0; i <= 26; ++i) {
+        if (!tv_next_line(&descriptor, line, sizeof(line))) {
+            fprintf(stderr, "Invalid frontend level descriptor: %s\n", level); goto done;
+        }
+        if (i == 1) SDL_strlcpy(briefing, line, sizeof(briefing));
+        if (i == 26) SDL_strlcpy(story, line, sizeof(story));
+    }
+    if (!tv_resource_name(name, "DATA\\", briefing)
+        || !tv_read_text(path, &data, name, &text)
+        || !tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
+        || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) goto done;
+    f->briefing = read_body(&text);
+    free(text.data);
+    text = (TextFile){0};
+    if (!f->briefing || !tv_resource_name(name, "DATA\\", story)
+        || !tv_read_text(path, &data, name, &text)) goto done;
+    f->story = read_body(&text);
+    if (!f->story) goto done;
+    ok = 1;
+done:
+    free(text.data);
+    free(descriptor.data);
+    tv_pod_free(&pod);
+    tv_pod_free(&data);
+    if (!ok) {
+        fprintf(stderr, "Cannot load Arctic frontend resources\n");
+        tv_frontend_free(f);
+    }
+    return ok;
+}
+
+void tv_frontend_free(TvFrontend *f)
+{
+    int i;
+    for (i = 0; i < 6; ++i) SDL_DestroyTexture(f->pictures[i]);
+    for (i = 0; i < 7; ++i) {
+        SDL_DestroyTexture(f->help[i]);
+    }
+    free(f->story);
+    free(f->briefing);
+    *f = (TvFrontend){0};
+}
+
+static int label(SDL_Renderer *r, float x, float y, float scale, const char *text, SDL_Color color)
+{
+    return tv_hud_draw_text(r, x, y, scale, text, color);
+}
+
+static int body(SDL_Renderer *r, const char *text, float x, float y,
+                 float width, float bottom, float scale, size_t limit)
+{
+    char line[128];
+    size_t pos = 0;
+    int columns = (int)(width / (7 * scale));
+    if (columns > 126) columns = 126;
+    while (text[pos] && pos < limit && y < bottom) {
+        size_t n = 0, last_space = 0, start = pos;
+        while (text[pos] && text[pos] != '\n' && n < (size_t)columns && pos < limit) {
+            if (text[pos] == ' ') last_space = n + 1;
+            line[n++] = (char)toupper((unsigned char)text[pos++]);
+        }
+        if (n == (size_t)columns && text[pos] && text[pos] != '\n' && last_space) {
+            n = last_space;
+            pos = start + n;
+        }
+        line[n] = 0;
+        if (y >= 0 && !label(r, x, y, scale, line, green)) return 0;
+        if (text[pos] == '\n') ++pos;
+        y += scale * 10;
+    }
+    return 1;
+}
+
+static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width, int height, int contain)
+{
+    float scale = (float)(contain ? fmin(width / 4.0, height / 3.0) : fmax(width / 4.0, height / 3.0));
+    SDL_FRect dst = {(width - 4 * scale) / 2, (height - 3 * scale) / 2, 4 * scale, 3 * scale};
+    return SDL_SetRenderDrawColor(r, 0, 0, 0, 255) == 0 && SDL_RenderClear(r) == 0
+        && SDL_RenderCopyF(r, f->pictures[image], NULL, &dst) == 0;
+}
+
+int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, void *context)
+{
+    int width, height, count = item_count(f), i, ok = 0;
+    float scale, vw, vh;
+    const char *title = "MAIN MENU";
+    char option[3][64], stats[256];
+    const char *items[5] = {0};
+    SDL_Rect clip = {0};
+    if (SDL_GetRendererOutputSize(r, &width, &height)) return 0;
+    if (f->screen <= TV_FRONT_TITLE)
+        return background(f, r, f->screen == TV_FRONT_PUBLISHER ? PUBLISHER :
+            f->screen == TV_FRONT_LOGO ? LOGO : TITLE, width, height, 1);
+    if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CREDITS ? STORY :
+            f->screen == TV_FRONT_HELP ? SAVE :
+            f->screen >= TV_FRONT_BRIEFING ? BRIEF : TITLE, width, height, 0)) return 0;
+    scale = (float)fmin(width / 1280.0, height / 720.0);
+    vw = width / scale; vh = height / scale;
+    if (SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
+        || SDL_SetRenderDrawColor(r, 4, 12, 14, 180) || SDL_RenderFillRect(r, NULL)
+        || SDL_RenderSetScale(r, scale, scale)) return 0;
+    if (!label(r, 80, 60, 7, "VELOCITOR", green)
+        || !label(r, 82, 116, 2, "FLIGHT OPERATIONS", orange)) goto done;
+    switch (f->screen) {
+    case TV_FRONT_MAIN:
+        items[0] = "PLAY GAME"; items[1] = "OPTIONS"; items[2] = "INSTRUCTIONS";
+        items[3] = "CREDITS"; items[4] = "QUIT";
+        break;
+    case TV_FRONT_PLAY:
+        title = "PLAY GAME - ARCTIC";
+        items[0] = "NEW GAME";
+        items[1] = f->has_game ? "RESUME GAME" : "BACK";
+        items[2] = "BACK";
+        break;
+    case TV_FRONT_OPTIONS:
+        title = "OPTIONS";
+        snprintf(option[0], sizeof(option[0]), "SOUND FX: %d%%", f->sound_volume);
+        snprintf(option[1], sizeof(option[1]), "MUSIC: %d%%", f->music_volume);
+        snprintf(option[2], sizeof(option[2]), "DISPLAY: %s", f->fullscreen ? "FULLSCREEN" : "WINDOWED");
+        items[0] = option[0]; items[1] = option[1]; items[2] = option[2];
+        items[3] = "CONTROLS"; items[4] = "BACK";
+        break;
+    case TV_FRONT_QUIT: title = "QUIT GAME?"; items[0] = "YES - QUIT"; items[1] = "NO - BACK"; break;
+    case TV_FRONT_RETURN: title = "RETURN TO MENU?"; items[0] = "YES"; items[1] = "NO"; break;
+    case TV_FRONT_RESTART: title = "REPLACE CURRENT GAME?"; items[0] = "YES - NEW GAME"; items[1] = "NO - BACK"; break;
+    case TV_FRONT_CONTROLS:
+        title = "CURRENT CONTROLS";
+        if (!body(r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n1 / 2: PLASMA / ION\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\nESC: RETURN TO MENU\n\nENTER: ORIGINAL MANUAL   ESC: BACK",
+                  80, 270, vw - 160, vh - 70, 2.4f, SIZE_MAX)) goto done;
+        break;
+    case TV_FRONT_HELP: {
+        SDL_FRect dest = {(vw - 800) / 2, 240, 800, 800 * 108 * 1.2f / 256};
+        title = "ORIGINAL MANUAL";
+        if (SDL_RenderCopyF(r, f->help[f->page], NULL, &dest)) goto done;
+        snprintf(stats, sizeof(stats), "PAGE %d / 7 - LEFT / RIGHT TO TURN - ESC BACK", f->page + 1);
+        if (!label(r, 80, vh - 65, 2, stats, green)) goto done;
+        break;
+    }
+    case TV_FRONT_CREDITS:
+        title = "CREDITS";
+        if (!body(r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\nCOPYRIGHT 1995 TERMINAL REALITY, INC.\n\nVELOCITOR\nA MODERN PORT USING YOUR ORIGINAL GAME DATA.\n\nHIGH SCORES ARE NOT IMPLEMENTED YET.\n\nENTER OR ESC: BACK",
+                  80, 280, vw - 160, vh - 70, 2.5f, SIZE_MAX)) goto done;
+        break;
+    case TV_FRONT_STORY:
+        title = "TRANSMISSION";
+        if (!body(r, f->story,         80, 265, vw - 160, vh - 90, 2.6f, (size_t)(f->time * 70))) goto done;
+        break;
+    case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL: case TV_FRONT_DEBRIEF: {
+        SDL_FRect frame = {vw - 480, 210, 400, 260};
+        SDL_Rect viewport = {(int)((frame.x + 14) * scale), (int)((frame.y + 14) * scale),
+            (int)((frame.w - 28) * scale), (int)((frame.h - 28) * scale)};
+        const char *text = f->briefing;
+        float y = 282, text_width = vw - 620, text_scale = 3;
+        size_t limit = SIZE_MAX;
+        title = f->screen == TV_FRONT_BRIEFING ? "MISSION BRIEFING - YMIR" :
+            f->screen == TV_FRONT_TACTICAL ? "TACTICAL REPORT" : "MISSION DEBRIEFING";
+        if (!tv_hud_draw_panel(r, frame)) goto done;
+        if (SDL_RenderSetScale(r, 1, 1)) goto done;
+        if (preview && !preview(context, r, f, viewport)) goto done;
+        if (SDL_RenderSetScale(r, scale, scale)) goto done;
+        if (f->screen == TV_FRONT_TACTICAL) {
+            text = f->objects->definitions[f->objects->objects[f->report_object].definition].description;
+            limit = (size_t)(f->time * 24);
+        } else if (f->screen == TV_FRONT_DEBRIEF) {
+            char organic[64] = "";
+            if (f->debrief.organic)
+                snprintf(organic, sizeof(organic), "ORGANIC ENTITIES DESTROYED: %u\n\n", f->debrief.organic);
+            snprintf(stats, sizeof(stats), "AIR TARGETS DESTROYED: %u\n\nGROUND TARGETS DESTROYED: %u\n\n%sTUNNELS FOUND: %u\n\nARCTIC COMPLETE.\nFURTHER MISSIONS FOLLOW LATER.",
+                f->debrief.air, f->debrief.ground, organic, f->debrief.tunnels);
+            text = stats;
+            text_scale = 2.6f;
+        } else {
+            y -= (float)f->scroll;
+        }
+        clip = (SDL_Rect){80, 270, (int)text_width, (int)(vh - 370)};
+        if (SDL_RenderSetClipRect(r, &clip)
+            || !body(r, text, 80, y, text_width, vh - 100, text_scale, limit)
+            || SDL_RenderSetClipRect(r, NULL)) goto done;
+        break;
+    }
+    default: break;
+    }
+    if (!label(r, 80, 205, 2.4f, title, orange)) goto done;
+    for (i = 0; i < count; ++i) {
+        SDL_FRect b = tv_frontend_button(width, height, i, count);
+        b.x /= scale; b.y /= scale; b.w /= scale; b.h /= scale;
+        if (!tv_hud_draw_panel(r, b)
+            || !label(r, b.x + 26, b.y + 20, 3, items[i], i == f->selection ? orange : green))
+            goto done;
+        if (i == f->selection) {
+            if (!tv_hud_draw_panel_outline(r, b, orange)) goto done;
+        }
+    }
+    if (f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_BRIEFING
+        || f->screen == TV_FRONT_TACTICAL || f->screen == TV_FRONT_DEBRIEF) {
+        if (!label(r, 80, vh - 60, 2, f->screen == TV_FRONT_DEBRIEF ?
+                "ENTER / SPACE - RETURN TO MENU" : "SPACE - CONTINUE   ESC - SKIP", green)) goto done;
+    } else if (count && !label(r, 80, vh - 32, 1.8f,
+                              "UP / DOWN - SELECT   ENTER - CONFIRM   ESC - BACK", green)) goto done;
+    ok = 1;
+done:
+    if (SDL_RenderSetClipRect(r, NULL) || SDL_RenderSetScale(r, 1, 1)
+        || SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    if (!ok) fprintf(stderr, "Cannot draw frontend screen %d: %s\n", f->screen, SDL_GetError());
+    return ok;
+}

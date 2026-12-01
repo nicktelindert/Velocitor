@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 15, AUDIO_CHANNELS = 4 };
+enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 16, AUDIO_CHANNELS = 4 };
 typedef struct {
     Uint8 *data;
     Uint32 length;
@@ -27,6 +27,7 @@ struct TvAudio {
     unsigned hit_index;
     openmpt_module *music;
     int music_failed;
+    int sound_volume, music_volume, effects_paused;
 };
 
 static void mix_audio(void *userdata, Uint8 *stream, int length)
@@ -47,19 +48,19 @@ static void mix_audio(void *userdata, Uint8 *stream, int length)
             }
         }
         for (j = 0; j < count; ++j) {
-            int left = (size_t)j < decoded ? music[j * 2] / 2 : 0;
-            int right = (size_t)j < decoded ? music[j * 2 + 1] / 2 : 0;
+            int left = (size_t)j < decoded ? music[j * 2] * audio->music_volume / 200 : 0;
+            int right = (size_t)j < decoded ? music[j * 2 + 1] * audio->music_volume / 200 : 0;
             for (ch = 0; ch < AUDIO_CHANNELS; ++ch) {
                 Voice *voice = &audio->voices[ch];
                 const Sint16 *samples;
-                if (!voice->sound) continue;
+                if (!voice->sound || audio->effects_paused) continue;
                 if (voice->position + 4 > voice->sound->length) {
                     if (!voice->loop) continue;
                     voice->position = 0;
                 }
                 samples = (const Sint16 *)(voice->sound->data + voice->position);
-                left += samples[0] * voice->left / 64;
-                right += samples[1] * voice->right / 64;
+                left += samples[0] * voice->left / 64 * audio->sound_volume / 100;
+                right += samples[1] * voice->right / 64 * audio->sound_volume / 100;
                 voice->position += 4;
             }
             out[2 * (i + j)] = (Sint16)SDL_clamp(left, -32768, 32767);
@@ -69,7 +70,7 @@ static void mix_audio(void *userdata, Uint8 *stream, int length)
     }
 }
 
-int tv_audio_start_music(TvAudio *audio, const char *path, const char *level)
+static int start_music(TvAudio *audio, const char *path, const char *level)
 {
     TvPod pod = {0};
     TextFile descriptor = {0};
@@ -82,14 +83,18 @@ int tv_audio_start_music(TvAudio *audio, const char *path, const char *level)
     if (!tv_pod_read(path, &pod)) {
         fprintf(stderr, "Cannot open music archive: %s\n", path); goto done;
     }
-    if (!tv_resource_name(level_name, "LEVELS\\", level)
-        || !tv_read_text(path, &pod, level_name, &descriptor)) goto done;
-    for (i = 0; i <= 14; ++i) {
-        if (!tv_next_line(&descriptor, line, sizeof(line))) {
-            fprintf(stderr, "Invalid level music descriptor: %s\n", level_name); goto done;
+    if (level) {
+        if (!tv_resource_name(level_name, "LEVELS\\", level)
+            || !tv_read_text(path, &pod, level_name, &descriptor)) goto done;
+        for (i = 0; i <= 14; ++i) {
+            if (!tv_next_line(&descriptor, line, sizeof(line))) {
+                fprintf(stderr, "Invalid level music descriptor: %s\n", level_name); goto done;
+            }
         }
+        if (!tv_resource_name(music_name, "MUSIC\\", line)) goto done;
+    } else {
+        SDL_strlcpy(music_name, "MUSIC\\SEX.MOD", sizeof(music_name));
     }
-    if (!tv_resource_name(music_name, "MUSIC\\", line)) goto done;
     entry = tv_pod_find(&pod, music_name);
     if (!entry || !entry->size) {
         fprintf(stderr, "Missing level music: %s\n", music_name); goto done;
@@ -123,6 +128,43 @@ done:
     free(descriptor.data);
     tv_pod_free(&pod);
     return ok;
+}
+
+int tv_audio_start_music(TvAudio *audio, const char *path, const char *level)
+{
+    return start_music(audio, path, level);
+}
+
+int tv_audio_start_menu_music(TvAudio *audio, const char *path)
+{
+    return start_music(audio, path, NULL);
+}
+
+int tv_audio_set_volume(TvAudio *audio, int sound, int music)
+{
+    if (sound < 0 || sound > 100 || music < 0 || music > 100) {
+        fprintf(stderr, "Invalid audio volume: %d/%d\n", sound, music);
+        return 0;
+    }
+    SDL_LockAudioDevice(audio->device);
+    audio->sound_volume = sound;
+    audio->music_volume = music;
+    SDL_UnlockAudioDevice(audio->device);
+    return 1;
+}
+
+void tv_audio_pause_effects(TvAudio *audio, int paused)
+{
+    SDL_LockAudioDevice(audio->device);
+    audio->effects_paused = paused;
+    SDL_UnlockAudioDevice(audio->device);
+}
+
+void tv_audio_stop_effects(TvAudio *audio)
+{
+    SDL_LockAudioDevice(audio->device);
+    SDL_memset(audio->voices, 0, sizeof(audio->voices));
+    SDL_UnlockAudioDevice(audio->device);
 }
 
 static int load_sound(const char *path, const TvPod *pod, const char *name, Sound *sound)
@@ -176,13 +218,14 @@ TvAudio *tv_audio_load(const char *path)
         "SOUND\\EXP2.WAV", "SOUND\\EXP3.WAV", "SOUND\\EXP4.WAV", "SOUND\\EXP5.WAV",
         "SOUND\\LASER2.WAV", "SOUND\\LASER4.WAV", "SOUND\\POWER-1.WAV",
         "SOUND\\BLAST7.WAV", "SOUND\\ENGINE4.WAV", "SOUND\\SHUT-DN7.WAV",
-        "SOUND\\SCRAPE.WAV", "SOUND\\ELECTRIC.WAV"
+        "SOUND\\SCRAPE.WAV", "SOUND\\ELECTRIC.WAV", "SOUND\\BLAST4.WAV"
     };
     TvAudio *audio = calloc(1, sizeof(*audio));
     TvPod pod = {0};
     SDL_AudioSpec desired = {0};
     int i;
     if (!audio) { fprintf(stderr, "Cannot allocate audio\n"); return NULL; }
+    audio->sound_volume = audio->music_volume = 100;
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "Cannot initialize audio: %s\n", SDL_GetError()); goto fail;
     }
@@ -219,6 +262,7 @@ void tv_audio_play_ion_shot(TvAudio *audio) { play(audio, 0, 8, 63, 63); }
 void tv_audio_play_pickup(TvAudio *audio) { play(audio, 1, 9, 63, 63); }
 void tv_audio_play_scrape(TvAudio *audio) { play(audio, 2, 13, 63, 63); }
 void tv_audio_play_electric(TvAudio *audio) { play(audio, 2, 14, 63, 63); }
+void tv_audio_play_departure(TvAudio *audio) { play(audio, 3, 15, 63, 63); }
 void tv_audio_afterburner(TvAudio *audio, int active)
 {
     SDL_LockAudioDevice(audio->device);

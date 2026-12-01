@@ -10,7 +10,8 @@ typedef enum {
     TV_ROUTE_CHECKPOINT,
     TV_ROUTE_SHIELD_RESTORE,
     TV_ROUTE_ION,
-    TV_ROUTE_AFTERBURNER
+    TV_ROUTE_AFTERBURNER,
+    TV_ROUTE_MISSION_COMPLETE
 } TvRouteNotice;
 
 typedef struct {
@@ -18,6 +19,7 @@ typedef struct {
     TvRouteNotice notice;
     double notice_time;
     unsigned char *completed;
+    int finished;
 } TvRoute;
 
 int tv_route_init(TvRoute *route, const TvMission *mission);

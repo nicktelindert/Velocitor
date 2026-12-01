@@ -45,14 +45,29 @@ static int polygon(SDL_Renderer *renderer, const SDL_FPoint *points, int n, SDL_
     return SDL_RenderGeometry(renderer, NULL, vertices, n, indices, (n - 2) * 3) == 0;
 }
 
-static int bevel(SDL_Renderer *renderer, SDL_FRect r, float cut, SDL_Color c)
+static void bevel_points(SDL_FPoint p[9], SDL_FRect r, float cut)
 {
-    const SDL_FPoint p[8] = {
+    const SDL_FPoint corners[9] = {
         {r.x + cut, r.y}, {r.x + r.w - cut, r.y}, {r.x + r.w, r.y + cut},
         {r.x + r.w, r.y + r.h - cut}, {r.x + r.w - cut, r.y + r.h},
-        {r.x + cut, r.y + r.h}, {r.x, r.y + r.h - cut}, {r.x, r.y + cut}
+        {r.x + cut, r.y + r.h}, {r.x, r.y + r.h - cut}, {r.x, r.y + cut},
+        {r.x + cut, r.y}
     };
+    memcpy(p, corners, sizeof(corners));
+}
+
+static int bevel(SDL_Renderer *renderer, SDL_FRect r, float cut, SDL_Color c)
+{
+    SDL_FPoint p[9];
+    bevel_points(p, r, cut);
     return polygon(renderer, p, 8, c);
+}
+
+int tv_hud_draw_panel_outline(SDL_Renderer *renderer, SDL_FRect bounds, SDL_Color color)
+{
+    SDL_FPoint points[9];
+    bevel_points(points, (SDL_FRect){bounds.x + 2, bounds.y + 2, bounds.w - 4, bounds.h - 4}, 11);
+    return ink(renderer, color) && SDL_RenderDrawLinesF(renderer, points, 9) == 0;
 }
 
 static int panel(SDL_Renderer *renderer, SDL_FRect r)
@@ -89,7 +104,7 @@ static int panel(SDL_Renderer *renderer, SDL_FRect r)
 
 static int text(SDL_Renderer *renderer, float x, float y, float scale, const char *label, SDL_Color c)
 {
-    static const char chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.,%:/ ";
+    static const char chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.,%:/ '!?()&;+\"=$<>_|";
     static const unsigned char glyphs[][5] = {
         {31,17,17,17,31},{0,18,31,16,0},{29,21,21,21,23},{17,21,21,21,31},
         {7,4,4,4,31},{23,21,21,21,29},{31,21,21,21,29},{1,1,1,1,31},
@@ -102,7 +117,12 @@ static int text(SDL_Renderer *renderer, float x, float y, float scale, const cha
         {15,16,16,16,15},{7,8,16,8,7},{31,8,4,8,31},{17,10,4,10,17},
         {1,2,28,2,1},{17,25,21,19,17},
         {4,4,4,4,4},{0,16,16,0,0},{0,16,8,0,0},{19,11,4,26,25},
-        {0,10,10,0,0},{16,8,4,2,1},{0,0,0,0,0}
+        {0,10,10,0,0},{16,8,4,2,1},{0,0,0,0,0},
+        {0,3,0,0,0},{0,0,23,0,0},{1,1,21,5,2},
+        {0,14,17,0,0},{0,0,17,14,0},{10,21,21,10,16},
+        {0,26,10,0,0},{4,4,31,4,4},{0,3,0,3,0},
+        {10,10,10,10,10},{18,21,31,21,9},{4,10,17,0,0},
+        {0,0,17,10,4},{16,16,16,16,16},{0,0,31,0,0}
     };
     size_t i;
     for (i = 0; label[i]; ++i) {
@@ -120,6 +140,17 @@ static int text(SDL_Renderer *renderer, float x, float y, float scale, const cha
         if (count && (!ink(renderer, c) || SDL_RenderFillRectsF(renderer, pixels, count))) return 0;
     }
     return 1;
+}
+
+int tv_hud_draw_panel(SDL_Renderer *renderer, SDL_FRect bounds)
+{
+    return panel(renderer, bounds);
+}
+
+int tv_hud_draw_text(SDL_Renderer *renderer, float x, float y, float scale,
+                      const char *label, SDL_Color color)
+{
+    return text(renderer, x, y, scale, label, color);
 }
 
 static int meter(SDL_Renderer *renderer, float x, float y, float width, double fraction, SDL_Color c)

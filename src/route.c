@@ -76,13 +76,19 @@ void tv_route_step(TvRoute *route, const TvMission *mission, const TvObjects *ob
     if (dt <= 0) return;
     route->notice_time = fmax(0, route->notice_time - dt);
     if (!route->notice_time) route->notice = TV_ROUTE_NO_NOTICE;
-    if (route->waypoint >= mission->waypoint_count) return;
+    if (route->finished) return;
+    if (route->waypoint >= mission->waypoint_count) {
+        route->finished = mission->waypoint_count > 0;
+        return;
+    }
     waypoint = &mission->waypoints[route->waypoint];
     if (waypoint->type == 0
         && !tv_route_target_position(waypoint, objects, NULL, NULL, &x, &y, &z)) {
         if (!route->completed[route->waypoint]) {
             route->completed[route->waypoint] = 1;
-            route->notice = TV_ROUTE_TARGET_DESTROYED;
+            route->notice = route->waypoint + 1 < mission->waypoint_count
+                && mission->waypoints[route->waypoint + 1].type == 3
+                ? TV_ROUTE_MISSION_COMPLETE : TV_ROUTE_TARGET_DESTROYED;
             route->notice_time = 1.0;
         }
         ++route->waypoint;
@@ -92,7 +98,12 @@ void tv_route_step(TvRoute *route, const TvMission *mission, const TvObjects *ob
         ++route->waypoint;
         route->notice = TV_ROUTE_CHECKPOINT;
         route->notice_time = 1.0;
+    } else if (waypoint->type == 3
+               && hypot(delta(tv_world_to_map(waypoint->x) - player->x),
+                        delta(tv_world_to_map(waypoint->z) - player->z)) < .9375) {
+        route->finished = 1;
     }
+    if (route->waypoint >= mission->waypoint_count) route->finished = 1;
 }
 
 void tv_route_next(TvRoute *route, const TvMission *mission)

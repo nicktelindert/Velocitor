@@ -11,7 +11,7 @@ int main(int argc, char **argv)
     Sint16 input[] = {10000, -10000, 20000, -20000};
     Sint16 output[4] = {0};
     Sound sound = {(Uint8 *)input, sizeof(input)};
-    TvAudio audio = {0};
+    TvAudio audio = {.sound_volume = 100, .music_volume = 100};
     audio.voices[0] = (Voice){&sound, 0, 64, 32, 0};
     audio.voices[1] = (Voice){&sound, 0, 64, 32, 0};
     mix_audio(&audio, (Uint8 *)output, sizeof(output));
@@ -22,11 +22,27 @@ int main(int argc, char **argv)
     audio.voices[1] = (Voice){0};
     mix_audio(&audio, (Uint8 *)output, sizeof(output));
     CHECK(output[0] == 10000 && output[2] == 20000);
+    audio.sound_volume = 25;
+    mix_audio(&audio, (Uint8 *)output, sizeof(output));
+    CHECK(output[0] == 2500 && output[2] == 5000);
+    audio.sound_volume = 0;
+    mix_audio(&audio, (Uint8 *)output, sizeof(output));
+    CHECK(output[0] == 0 && output[2] == 0);
+    audio.effects_paused = 1;
+    audio.sound_volume = 100;
+    audio.voices[0].position = 0;
+    mix_audio(&audio, (Uint8 *)output, sizeof(output));
+    CHECK(!audio.voices[0].position && output[0] == 0);
     if (argc > 1 && strcmp(argv[1], "--real-data") == 0) {
         TvAudio *real = tv_audio_load("TV/STARTUP.POD");
         TvFlightCamera camera = {0};
         size_t i;
         CHECK(real != NULL);
+        CHECK(tv_audio_set_volume(real, 25, 50));
+        SDL_LockAudioDevice(real->device);
+        CHECK(real->sound_volume == 25 && real->music_volume == 50);
+        SDL_UnlockAudioDevice(real->device);
+        CHECK(tv_audio_set_volume(real, 100, 100));
         for (i = 0; i < SAMPLE_COUNT; ++i)
             CHECK(real->sounds[i].data != NULL && real->sounds[i].length > 0);
         tv_audio_play_projectile(real, 0, 0.5, 0, &camera);
@@ -59,6 +75,14 @@ int main(int argc, char **argv)
         SDL_LockAudioDevice(real->device);
         CHECK(real->voices[2].sound == &real->sounds[14]);
         SDL_UnlockAudioDevice(real->device);
+        tv_audio_play_departure(real);
+        SDL_LockAudioDevice(real->device);
+        CHECK(real->voices[3].sound == &real->sounds[15] && !real->voices[3].loop);
+        SDL_UnlockAudioDevice(real->device);
+        tv_audio_stop_effects(real);
+        SDL_LockAudioDevice(real->device);
+        for (i = 0; i < AUDIO_CHANNELS; ++i) CHECK(!real->voices[i].sound);
+        SDL_UnlockAudioDevice(real->device);
         if (argc > 2 && strcmp(argv[2], "--music") == 0) {
             double position;
             Sint16 music_buffer[44100 * 2];
@@ -85,6 +109,16 @@ int main(int argc, char **argv)
             for (sample = 0; sample < sizeof(music_buffer) / sizeof(*music_buffer); ++sample)
                 if (music_buffer[sample]) ++nonzero;
             CHECK(nonzero > 1000);
+            SDL_UnlockAudioDevice(real->device);
+            CHECK(tv_audio_start_menu_music(real, "TV/STARTUP.POD"));
+            CHECK(tv_audio_set_volume(real, 0, 0));
+            tv_audio_pause_effects(real, 1);
+            SDL_LockAudioDevice(real->device);
+            CHECK(real->music && openmpt_module_get_repeat_count(real->music) == -1);
+            mix_audio(real, (Uint8 *)music_buffer, sizeof(music_buffer));
+            for (sample = 0; sample < sizeof(music_buffer) / sizeof(*music_buffer); ++sample)
+                CHECK(music_buffer[sample] == 0);
+            CHECK(!real->music_failed);
             SDL_UnlockAudioDevice(real->device);
         }
         tv_audio_free(real);

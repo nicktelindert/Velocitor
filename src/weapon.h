@@ -47,6 +47,7 @@ void tv_weapon_target_bounds(TvWeaponTarget *target, const TvModel *model, int l
 int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
                    double speed, int firing, int alive, double dt);
 void tv_weapon_clear_projectiles(TvPlayerWeapon *weapon);
+TvImpactType tv_weapon_impact_type(int logic);
 int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
                    TvTank *tanks, const TvWeaponTarget *targets,
                    const TvTerrain *terrain, double dt);

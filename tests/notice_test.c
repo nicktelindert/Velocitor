@@ -64,6 +64,8 @@ int main(int argc, char **argv)
         const TvPodEntry *entry;
         unsigned char real_palette[768];
         CHECK(real != NULL && real->target_width == 194 && real->checkpoint_width == 121);
+        CHECK(real->complete && real->complete_width > 100 && real->complete_width < 320);
+        CHECK(tv_notice_draw(real, renderer, TV_ROUTE_MISSION_COMPLETE));
         CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
         entry = tv_pod_find(&pod, "ART\\VGA.ACT");
         CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, real_palette, sizeof(real_palette)));

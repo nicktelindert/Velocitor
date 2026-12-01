@@ -12,12 +12,15 @@
 #include "effects.h"
 #include "tunnel_flight.h"
 #include "pickup.h"
+#include "cinematic.h"
+#include "frontend.h"
 
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
@@ -231,16 +234,18 @@ done:
     return ok;
 }
 
-static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
+static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        SDL_Texture *textures, SDL_Texture *sky,
                        TvModelScene *models, const TvObjects *objects,
                        TvModelScene *pickup_models, const TvObjects *pickup_objects,
                        const TvPickups *pickups, const TvFlightCamera *player,
                        const TvFighter *fighters, const TvTank *tanks,
-                       const ShotList *shots, int third_person)
+                       const ShotList *shots, int third_person, const TvFlightCamera *eye,
+                       const TvMission *mission, int ship_visible)
 {
-    const size_t tile_count = (2 * RANGE + 1) * (2 * RANGE + 1);
-    TvFlightCamera view = third_person ? tv_flight_chase_camera(player) : *player;
+    const size_t tile_count = (2 * RANGE + 1) * (2 * RANGE + 1)
+                           + (mission ? mission->waypoint_count : 0);
+    TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items;
     TvFlightBatch batch;
@@ -293,6 +298,7 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
     for (i = 0; i < objects->object_count; ++i) {
         const TvObject *obj = &objects->objects[i];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
+        if (mission && !strcasecmp(def->model, "JUMP-PNT.BIN")) continue;
         double dx = tv_world_offset_to_map(obj->x, def->offset_x) - camera->x;
         double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
         int tile_x, tile_z;
@@ -338,7 +344,21 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         dx = tile_x + 0.5 - camera->x; dz = tile_z + 0.5 - camera->z;
         items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 4};
     }
-    if (third_person == 1) {
+    if (mission) {
+        for (i = 0; i < mission->waypoint_count; ++i) {
+            const TvWaypoint *point = &mission->waypoints[i];
+            double dx, dz;
+            if (point->type != 3) continue;
+            dx = tv_world_to_map(point->x) - camera->x;
+            dz = tv_world_to_map(point->z) - camera->z;
+            dx -= floor((dx + 128.0) / 256.0) * 256.0;
+            dz -= floor((dz + 128.0) / 256.0) * 256.0;
+            if (!tv_flight_tile_in_window(camera, (int)floor(camera->x + dx),
+                                          (int)floor(camera->z + dz))) continue;
+            items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, i, 5};
+        }
+    }
+    if (ship_visible) {
         double dx = player->x - camera->x, dz = player->z - camera->z;
         items[count++] = (TvFlightDrawItem){dx * dx + dz * dz, 0, 0, 0, 3};
     }
@@ -353,6 +373,11 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
                                                        items[i].object_index, camera, pose)) continue;
         }
         if (items[i].is_object && !tv_flight_batch_flush(&batch)) goto done;
+        if (items[i].is_object == 5) {
+            if (!tv_model_scene_draw_departure(models, renderer, terrain,
+                    &mission->waypoints[items[i].object_index], camera)) goto done;
+            continue;
+        }
         if (items[i].is_object == 4) {
             const TvPickup *p = &pickups->items[items[i].object_index];
             TvFighter pose = {.enabled = 1, .x = p->x, .y = p->y, .z = p->z,
@@ -396,6 +421,18 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
 done:
     free(items);
     return ok;
+}
+
+static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
+                        SDL_Texture *textures, SDL_Texture *sky,
+                        TvModelScene *models, const TvObjects *objects,
+                        TvModelScene *pickup_models, const TvObjects *pickup_objects,
+                        const TvPickups *pickups, const TvFlightCamera *player,
+                        const TvFighter *fighters, const TvTank *tanks,
+                        const ShotList *shots, int third_person)
+{
+    return draw_flight_view(renderer, terrain, textures, sky, models, objects, pickup_models,
+        pickup_objects, pickups, player, fighters, tanks, shots, third_person, NULL, NULL, third_person == 1);
 }
 
 static int draw_shields(SDL_Renderer *renderer, const TvPlayerHealth *health)
@@ -543,15 +580,127 @@ static int tunnel_shot_collision(void *context, const TvFlightCamera *previous,
     return tv_tunnel_projectile_hit(context, previous, position, damage);
 }
 
+typedef struct {
+    const TvTerrain *terrain;
+    SDL_Texture *textures, *sky;
+    TvModelScene *models;
+    const TvObjects *objects;
+} FrontendPreview;
+
+static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
+                                  const TvFrontend *front, SDL_Rect viewport)
+{
+    FrontendPreview *p = context;
+    int ok = 0;
+    if (SDL_RenderSetViewport(renderer, &viewport)
+        || SDL_SetRenderDrawColor(renderer, 2, 5, 10, 255)
+        || SDL_RenderFillRect(renderer, NULL)) goto done;
+    if (front->screen == TV_FRONT_TACTICAL) {
+        const TvObject *obj = &p->objects->objects[front->report_object];
+        const TvObjectDefinition *def = &p->objects->definitions[obj->definition];
+        const TvModel *model = tv_model_scene_model(p->models, obj->definition);
+        double radius = 0, yaw = front->time * 6.283185307179586 / 4;
+        size_t i;
+        TvFlightCamera eye = {.width = viewport.w, .height = viewport.h, .near_clip = .002};
+        TvPickups pickups = {0};
+        ShotList shots = {0};
+        if (!model) goto done;
+        for (i = 0; i < model->vertex_count; ++i) {
+            const TvModelVertex *v = &model->vertices[i];
+            radius = fmax(radius, hypot(hypot(v->x, v->y), v->z) / model->scale / 16);
+        }
+        radius = fmax(radius, .02);
+        eye.x = tv_world_offset_to_map(obj->x, def->offset_x) - 2 * radius * sin(yaw);
+        eye.z = tv_world_offset_to_map(obj->z, def->offset_z) - 2 * radius * cos(yaw);
+        eye.y = tv_terrain_height(p->terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
+              + def->offset_y / 1048576.0 + radius;
+        eye.yaw = yaw;
+        eye.pitch = -atan(.5);
+        ok = draw_flight_view(renderer, p->terrain, p->textures, p->sky, p->models, p->objects,
+            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0);
+    } else {
+        unsigned i;
+        if (SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
+        for (i = 0; i < 180; ++i)
+            if (SDL_RenderDrawPoint(renderer, (int)((i * 197 + 31) % (unsigned)viewport.w),
+                                    (int)((i * 83 + 17) % (unsigned)viewport.h))) goto done;
+        ok = tv_model_scene_draw_briefing(p->models, renderer, p->terrain,
+                                          viewport.w, viewport.h, front->time);
+    }
+done:
+    if (SDL_RenderSetViewport(renderer, NULL)) ok = 0;
+    return ok;
+}
+
+static void debrief_objects(TvDebrief *stats, const TvObjects *objects)
+{
+    size_t i;
+    for (i = 0; i < objects->object_count; ++i) {
+        const TvObject *o = &objects->objects[i];
+        TvImpactType type = tv_weapon_impact_type(objects->definitions[o->definition].logic);
+        if (o->initial_strength <= 0 || (o->strength > 0 && !o->destroyed)) continue;
+        if (type == TV_IMPACT_BILLOW) ++stats->organic;
+        else if (type == TV_IMPACT_GROUND) ++stats->ground;
+        else ++stats->air;
+    }
+}
+
+static int frontend_check_key(SDL_Keycode key)
+{
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_KEYDOWN;
+    event.key.keysym.sym = key;
+    event.key.keysym.scancode = SDL_GetScancodeFromKey(key);
+    event.key.state = SDL_PRESSED;
+    if (SDL_PushEvent(&event) != 1) {
+        fprintf(stderr, "Cannot queue frontend key press: %s\n", SDL_GetError());
+        return 0;
+    }
+    event.type = SDL_KEYUP;
+    event.key.state = SDL_RELEASED;
+    if (SDL_PushEvent(&event) != 1) {
+        fprintf(stderr, "Cannot queue frontend key release: %s\n", SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
+static int frontend_check_capture(SDL_Renderer *renderer, const char *path, const char *suffix)
+{
+    SDL_Surface *surface = NULL;
+    char *filename = NULL;
+    int width, height, ok = 0;
+    if (SDL_asprintf(&filename, "%s%s", path, suffix) < 0
+        || SDL_GetRendererOutputSize(renderer, &width, &height)) goto done;
+    surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32,
+            surface->pixels, surface->pitch) || SDL_SaveBMP(surface, filename)) goto done;
+    ok = 1;
+done:
+    if (!ok) fprintf(stderr, "Cannot capture frontend screen: %s\n", SDL_GetError());
+    SDL_FreeSurface(surface);
+    SDL_free(filename);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = "TV/CDROM.POD", *output = NULL;
     char *startup_path = NULL;
     int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
+    int afterburner_start_fuel = 0;
     int pickup_check_stage = 0;
     int check_performance = 0, performance_frames = 0;
     int output_width = WIDTH, output_height = HEIGHT, check_widescreen = 0, check_fullscreen = 0;
+    int check_cinematics = 0, cinematic_frames = 0, cinematic_departed = 0, cinematic_captured = 0;
+    int frontend_enabled = 1, check_frontend = 0, frontend_stage = 0, frontend_frames = 0;
+    int frontend_new_game = 0, frontend_music = -1;
+    unsigned tunnels_found = 0;
+    TvFrontend front = {0};
+    TvFlightCamera frontend_paused = {0};
+    TvDebrief frontend_expected = {0};
     Uint64 performance_start = 0;
     Uint64 performance_scene = 0, performance_mouth = 0, performance_overlay = 0, performance_present = 0;
     unsigned fps = 0, fps_frames = 0;
@@ -563,6 +712,8 @@ int main(int argc, char **argv)
     TvObjects objects = {0};
     TvFlightCamera camera;
     TvFlightControls flight_controls = {0};
+    TvCinematic cinema = {0};
+    SDL_Keycode cinematic_skip_key = SDLK_UNKNOWN;
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
     int software_check = 0;
@@ -607,8 +758,14 @@ int main(int argc, char **argv)
     Uint64 last, fps_start;
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "--test-mode")) test_mode = health.invulnerable = 1;
+        if (!strcmp(argv[i], "--test-mode")) {
+            test_mode = health.invulnerable = 1;
+            afterburner.fuel = 100;
+        }
+
 #ifdef TV_FLIGHT_CHECK
+        else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
+        else if (!strcmp(argv[i], "--check-cinematics")) check_cinematics = 1;
         else if (!strcmp(argv[i], "--check")) {
             check = 1;
             fighter_ai = tank_ai = show_hud = 0;
@@ -648,7 +805,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "--check-widescreen requires --output and cannot be combined with other checks\n");
         goto done;
     }
-    if (health.invulnerable) puts("Test mode enabled: player damage disabled.");
+    afterburner_start_fuel = afterburner.fuel;
+#ifdef TV_FLIGHT_CHECK
+    frontend_enabled = check_frontend;
+#endif
+    if (health.invulnerable) puts("Test mode enabled: player damage disabled, 100 afterburner fuel.");
     {
         const char *slash = strrchr(path, '/');
         size_t directory = slash ? (size_t)(slash - path + 1) : 0;
@@ -662,6 +823,7 @@ int main(int argc, char **argv)
         || !tv_objects_validate_targets(&objects, &mission)) goto done;
     if (fog_enabled && !tv_terrain_load_fog(path, "ARTIC.LVL", terrain)) goto done;
     camera = tv_flight_spawn(&mission, terrain);
+    tv_frontend_init(&front, &objects);
     if (!tv_route_init(&route, &mission)) goto done;
     hud_state.waypoint = route.waypoint;
     if (!mission.waypoint_count || mission.waypoints[0].type != 6)
@@ -695,14 +857,14 @@ int main(int argc, char **argv)
         puts("Experimental fighter movement and shields enabled.");
     }
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto done; }
-    if (!no_sound && ((!check && !output) || check_audio)) {
+    if (!no_sound && ((!check && !output) || check_audio || check_frontend)) {
         audio = tv_audio_load(startup_path);
         if (!audio) goto done;
-        if (!no_music && !tv_audio_start_music(audio, path, "ARTIC.LVL")) goto done;
+        if (!no_music && !frontend_enabled && !tv_audio_start_music(audio, path, "ARTIC.LVL")) goto done;
     }
-    window = SDL_CreateWindow("Velocitor - Arctic flight experiment", SDL_WINDOWPOS_CENTERED,
+    window = SDL_CreateWindow("Velocitor", SDL_WINDOWPOS_CENTERED,
                               SDL_WINDOWPOS_CENTERED, output_width, output_height,
-                              !check_fullscreen && (check || check_tunnel || check_afterburner || check_performance || check_widescreen || output)
+                              !check_fullscreen && (check || check_tunnel || check_afterburner || check_performance || check_widescreen || check_cinematics || check_frontend || output)
                               ? SDL_WINDOW_HIDDEN : SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!window) { fprintf(stderr, "Cannot create window: %s\n", SDL_GetError()); goto done; }
     {
@@ -884,14 +1046,19 @@ int main(int argc, char **argv)
             }
         }
     }
-    if (!models || (third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain))
+    if (!models || !tv_model_scene_load_player(models, startup_path, renderer, terrain)
+        || !tv_model_scene_load_departure(models, startup_path, renderer, terrain)
         || !draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)
         || (!check && !draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                           &weapon, &sight, sight_palette, sight_enabled, sight_time))
         || (!check && (show_hud ? !tv_hud_draw(renderer, &hud_state)
                            : (fighters || tanks) && !draw_shields(renderer, &health)))
         || (!check && test_mode && !tv_hud_draw_fps(renderer, 0))) goto done;
-    if (output) {
+    if (frontend_enabled
+        && (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)
+            || !tv_model_scene_load_briefing(models, startup_path, path, renderer, terrain,
+                                             front.briefing_model, front.briefing_texture))) goto done;
+    if (output && !check_cinematics && !check_frontend) {
         SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, camera.width, camera.height, 32, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate screenshot: %s\n", SDL_GetError()); goto done; }
         if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch)
@@ -1202,7 +1369,7 @@ int main(int argc, char **argv)
         }
         ok = 1; goto done;
     }
-    if (output) { ok = 1; goto done; }
+    if (output && !check_cinematics && !check_frontend) { ok = 1; goto done; }
     if (check_tunnel) {
         camera.x = tv_world_to_map(tunnel.portals.portals[0].entrance[0]);
         camera.z = tv_world_to_map(tunnel.portals.portals[0].entrance[2]);
@@ -1211,6 +1378,8 @@ int main(int argc, char **argv)
         camera.pitch = -1.5707963267948966;
         speed = 0.5;
     }
+    if ((!check_tunnel && !check_afterburner && !check_performance) || check_cinematics)
+        tv_cinematic_arrive(&cinema, &camera, terrain);
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
         SDL_Event event;
@@ -1224,11 +1393,174 @@ int main(int argc, char **argv)
             fps_start = now;
             fps_frames = 0;
         }
-        if (check_tunnel || check_afterburner || check_performance) dt = 1.0 / 60.0;
+        if (check_tunnel || check_afterburner || check_performance || check_cinematics || check_frontend)
+            dt = 1.0 / 60.0;
         if (dt > 0.1) dt = 0.1;
+        if (frontend_enabled && front.screen == TV_FRONT_FLIGHT && cinema.phase == TV_CINEMATIC_COMPLETE) {
+            TvDebrief stats = {.tunnels = tunnels_found};
+            debrief_objects(&stats, &objects);
+            debrief_objects(&stats, &tunnel_objects);
+            tv_frontend_complete(&front, stats);
+        }
+        if (check_frontend) {
+            SDL_Keycode key = SDLK_UNKNOWN;
+            if (++frontend_frames > 2400) {
+                fprintf(stderr, "Menu flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);
+                goto done;
+            }
+            if ((frontend_stage == 0 && front.screen == TV_FRONT_PUBLISHER && front.time > .1)
+                || (frontend_stage == 1 && front.screen == TV_FRONT_LOGO && front.time > .1)
+                || (frontend_stage == 2 && front.screen == TV_FRONT_TITLE && front.time > .1)) {
+                key = SDLK_SPACE;
+                ++frontend_stage;
+            } else if (frontend_stage == 3 && front.screen == TV_FRONT_MAIN && front.time > .1) {
+                if (output && !frontend_check_capture(renderer, output, "")) goto done;
+                if (!frontend_check_key(SDLK_DOWN)) goto done;
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 4 && front.screen == TV_FRONT_OPTIONS) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 5 && front.screen == TV_FRONT_OPTIONS) {
+                if (front.sound_volume != 0) { fprintf(stderr, "Sound option was not applied\n"); goto done; }
+                if (!frontend_check_key(SDLK_DOWN)) goto done;
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 6 && front.screen == TV_FRONT_OPTIONS) {
+                if (front.music_volume != 0) { fprintf(stderr, "Music option was not applied\n"); goto done; }
+                key = SDLK_ESCAPE; ++frontend_stage;
+            } else if (frontend_stage == 7 && front.screen == TV_FRONT_MAIN) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 8 && front.screen == TV_FRONT_PLAY) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 9 && front.screen == TV_FRONT_STORY && front.time > .1) {
+                key = SDLK_SPACE; ++frontend_stage;
+            } else if (frontend_stage == 10 && front.screen == TV_FRONT_BRIEFING && front.time > 1) {
+                if (output && !frontend_check_capture(renderer, output, ".briefing.bmp")) goto done;
+                key = SDLK_SPACE; ++frontend_stage;
+            } else if (frontend_stage == 11 && front.screen == TV_FRONT_TACTICAL && front.time > 1) {
+                if (output && !frontend_check_capture(renderer, output, ".tactical.bmp")) goto done;
+                key = SDLK_SPACE;
+            } else if (frontend_stage == 11 && front.screen == TV_FRONT_FLIGHT
+                       && cinema.phase == TV_CINEMATIC_FLIGHT) {
+                frontend_paused = camera;
+                key = SDLK_ESCAPE; ++frontend_stage;
+            } else if (frontend_stage == 12 && front.screen == TV_FRONT_RETURN && front.time > .2) {
+                if (memcmp(&camera, &frontend_paused, sizeof(camera))) {
+                    fprintf(stderr, "Flight advanced while paused\n"); goto done;
+                }
+                key = SDLK_n; ++frontend_stage;
+            } else if (frontend_stage == 13 && front.screen == TV_FRONT_FLIGHT) {
+                key = SDLK_ESCAPE; ++frontend_stage;
+            } else if (frontend_stage == 14 && front.screen == TV_FRONT_RETURN) {
+                key = SDLK_y; ++frontend_stage;
+            } else if (frontend_stage == 15 && front.screen == TV_FRONT_MAIN) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 16 && front.screen == TV_FRONT_PLAY) {
+                if (!front.has_game || front.selection != 1) {
+                    fprintf(stderr, "Resume Game was not preserved/preselected\n"); goto done;
+                }
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 17 && front.screen == TV_FRONT_FLIGHT) {
+                const TvWaypoint *goal = &mission.waypoints[mission.waypoint_count - 1];
+                size_t n;
+                for (n = 0; n < objects.object_count; ++n) {
+                    TvObject *obj = &objects.objects[n];
+                    TvImpactType type = tv_weapon_impact_type(objects.definitions[obj->definition].logic);
+                    unsigned *count = type == TV_IMPACT_GROUND ? &frontend_expected.ground :
+                        type == TV_IMPACT_BILLOW ? &frontend_expected.organic : &frontend_expected.air;
+                    if (*count || obj->initial_strength <= 0) continue;
+                    obj->strength = 0;
+                    obj->destroyed = 1;
+                    if (fighters) fighters[n].enabled = 0;
+                    if (tanks) tanks[n].pose.enabled = 0;
+                    ++*count;
+                }
+                route.waypoint = mission.waypoint_count - 1;
+                camera.x = tv_world_to_map(goal->x);
+                camera.z = tv_world_to_map(goal->z);
+                camera.y = tv_terrain_height(terrain, camera.x, camera.z) + .5;
+                ++frontend_stage;
+            } else if (frontend_stage == 18 && front.screen == TV_FRONT_DEBRIEF && front.time > .1) {
+                if (output && !frontend_check_capture(renderer, output, ".debrief.bmp")) goto done;
+                if (!route.finished || cinema.phase != TV_CINEMATIC_COMPLETE || front.has_game
+                    || !frontend_expected.air || !frontend_expected.ground
+                    || front.debrief.air != frontend_expected.air
+                    || front.debrief.ground != frontend_expected.ground
+                    || front.debrief.organic != frontend_expected.organic) {
+                    fprintf(stderr, "Departure did not reach a completed debriefing\n"); goto done;
+                }
+                key = SDLK_SPACE; ++frontend_stage;
+            } else if (frontend_stage == 19 && front.screen == TV_FRONT_MAIN) {
+                objects.objects[0].strength = 0;
+                objects.objects[0].destroyed = 1;
+                weapon.ion_ammo = 5;
+                afterburner.fuel = 7;
+                health.shields = 7;
+                tunnel.active = 1;
+                tunnel.phase[0] = 3;
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 20 && front.screen == TV_FRONT_PLAY) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 21 && front.screen == TV_FRONT_STORY && front.time > .1) {
+                if (route.finished || route.waypoint != 1 || afterburner.fuel != 100
+                    || health.shields != 65535 || tunnel.active || weapon.ion_ammo
+                    || cinema.phase != TV_CINEMATIC_ARRIVAL || tunnel.phase[0]
+                    || objects.objects[0].destroyed
+                    || objects.objects[0].strength != objects.objects[0].initial_strength) {
+                    fprintf(stderr, "New Game did not reset the Arctic session\n"); goto done;
+                }
+                puts("Intro, menu, options, briefing, tactical report, pause/resume, departure, debrief and restart completed.");
+                running = 0;
+                break;
+            }
+            if (key != SDLK_UNKNOWN && !frontend_check_key(key)) {
+                fprintf(stderr, "Cannot queue menu check input: %s\n", SDL_GetError()); goto done;
+            }
+        }
         while (SDL_PollEvent(&event)) {
+            if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
+                int ww, wh;
+                int was_fullscreen = front.fullscreen;
+                TvFrontendAction action;
+                SDL_GetWindowSize(window, &ww, &wh);
+                action = tv_frontend_event(&front, &event, ww, wh);
+                if (action == TV_FRONT_EXIT) running = 0;
+                if (action == TV_FRONT_NEW_GAME) frontend_new_game = 1;
+                if (action == TV_FRONT_RESUME) {
+                    cinematic_skip_key = front.held_key;
+                    flight_controls = (TvFlightControls){0};
+                    accumulator = 0;
+                }
+                if (action == TV_FRONT_SETTINGS) {
+                    if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
+                    if (front.fullscreen != was_fullscreen
+                        && SDL_SetWindowFullscreen(window, front.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)) {
+                        fprintf(stderr, "Cannot change display mode: %s\n", SDL_GetError()); goto done;
+                    }
+                }
+                continue;
+            }
+            if (event.type == SDL_KEYUP && event.key.keysym.sym == cinematic_skip_key) {
+                cinematic_skip_key = SDLK_UNKNOWN;
+                continue;
+            }
+            if (event.type == SDL_KEYDOWN && event.key.keysym.sym == cinematic_skip_key) continue;
+            if (event.type == SDL_KEYDOWN && !event.key.repeat
+                && (cinema.phase == TV_CINEMATIC_ARRIVAL || cinema.phase == TV_CINEMATIC_DEPARTURE)
+                && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_F1
+                    || (cinema.phase == TV_CINEMATIC_ARRIVAL && event.key.keysym.sym == SDLK_SPACE))) {
+                tv_cinematic_skip(&cinema);
+                cinematic_skip_key = event.key.keysym.sym;
+                flight_controls = (TvFlightControls){0};
+                continue;
+            }
+            if (frontend_enabled && event.type == SDL_KEYDOWN && !event.key.repeat
+                && event.key.keysym.sym == SDLK_ESCAPE) {
+                tv_frontend_return(&front);
+                front.held_key = SDLK_ESCAPE;
+                continue;
+            }
             if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN
                 && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_q))) running = 0;
+            if (cinema.phase != TV_CINEMATIC_FLIGHT) continue;
             if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_c) {
                 if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
                 third_person = !third_person;
@@ -1245,10 +1577,102 @@ int main(int argc, char **argv)
             }
         }
         if (!running) break;
+        if (frontend_new_game) {
+            size_t n;
+            frontend_new_game = 0;
+            camera = tv_flight_spawn(&mission, terrain);
+            flight_controls = (TvFlightControls){0};
+            weapon = (TvPlayerWeapon){0};
+            health = (TvPlayerHealth){.shields = 65535, .invulnerable = test_mode};
+            afterburner = (TvAfterburner){.fuel = test_mode ? 100 : 0};
+            speed = actual_speed = TV_FLIGHT_START_SPEED;
+            sight_time = accumulator = 0;
+            tunnels_found = 0;
+            shots.count = 0;
+            free(shots.shots);
+            shots.shots = NULL;
+            tv_effects_clear(effects);
+            tv_route_free(&route);
+            if (!tv_route_init(&route, &mission)) goto done;
+            tv_pickups_free(&surface_pickups);
+            tv_pickups_free(&tunnel_pickups);
+            if (!tv_pickups_load(path, "ARTIC.LVL", &surface_pickups)
+                || !tv_pickups_load(path, tunnel.portals.portals[0].level, &tunnel_pickups)) goto done;
+            for (n = 0; n < surface_pickups.count; ++n)
+                surface_pickups.items[n].radius = pickup_radii[surface_pickups.items[n].type == 2 ? 0 :
+                    surface_pickups.items[n].type == 6 ? 1 : 2];
+            for (n = 0; n < tunnel_pickups.count; ++n)
+                tunnel_pickups.items[n].radius = pickup_radii[tunnel_pickups.items[n].type == 2 ? 0 :
+                    tunnel_pickups.items[n].type == 6 ? 1 : 2];
+            tunnel.active = tunnel.contact = tunnel.electric_sounds = 0;
+            tunnel.time = 0;
+            tunnel.impact_count = 0;
+            memset(tunnel.phase, 0, sizeof(tunnel.phase));
+            for (n = 0; n < objects.object_count; ++n) {
+                TvObject *obj = &objects.objects[n];
+                const TvObjectDefinition *def = &objects.definitions[obj->definition];
+                obj->strength = obj->initial_strength;
+                obj->destroyed = 0;
+                tv_weapon_target_bounds(&weapon_targets[n], tv_model_scene_model(models, obj->definition),
+                                         def->logic);
+                if (fighters) tv_fighter_init(&fighters[n], obj, def, terrain);
+                if (tanks) {
+                    tanks[n] = (TvTank){0};
+                    if (def->logic == 10 && !tv_tank_init(&tanks[n], obj, def, terrain,
+                            tv_model_scene_model(models, obj->definition))) goto done;
+                }
+            }
+            for (n = 0; n < tunnel_objects.object_count; ++n) {
+                TvObject *obj = &tunnel_objects.objects[n];
+                obj->strength = obj->initial_strength;
+                obj->destroyed = 0;
+                tv_fighter_init_tunnel(&tunnel_fighters[n], obj, &tunnel_objects.definitions[obj->definition]);
+                tv_weapon_target_bounds(&tunnel_targets[n],
+                    tv_model_scene_model(tunnel_models, obj->definition),
+                    tunnel_objects.definitions[obj->definition].logic);
+            }
+            if (audio) tv_audio_stop_effects(audio);
+            tv_cinematic_arrive(&cinema, &camera, terrain);
+        }
+        if (frontend_enabled) {
+            int menu_music = front.screen <= TV_FRONT_RESTART;
+            if (audio) {
+                tv_audio_pause_effects(audio, front.screen != TV_FRONT_FLIGHT);
+                if (!no_music && front.screen >= TV_FRONT_MAIN && menu_music != frontend_music) {
+                    if (!(menu_music ? tv_audio_start_menu_music(audio, startup_path)
+                                     : tv_audio_start_music(audio, path, "ARTIC.LVL"))) goto done;
+                    frontend_music = menu_music;
+                }
+            }
+            if (front.screen != TV_FRONT_FLIGHT) {
+                FrontendPreview preview = {terrain, textures, sky, models, &objects};
+                TvFrontendAction action = tv_frontend_step(&front, dt);
+                if (action == TV_FRONT_RESUME) {
+                    flight_controls = (TvFlightControls){0};
+                    accumulator = 0;
+                } else {
+                    if (!tv_frontend_draw(&front, renderer, draw_frontend_preview, &preview)) goto done;
+                    SDL_RenderPresent(renderer);
+                    SDL_Delay(1);
+                    continue;
+                }
+            }
+        }
         if (SDL_GetRendererOutputSize(renderer, &camera.width, &camera.height)) {
             fprintf(stderr, "Cannot update drawable size: %s\n", SDL_GetError()); goto done;
         }
         keys = SDL_GetKeyboardState(NULL);
+        if (check_cinematics && cinema.phase == TV_CINEMATIC_FLIGHT && !cinematic_departed) {
+            const TvWaypoint *goal = &mission.waypoints[mission.waypoint_count - 1];
+            if (goal->type != 3 || cinematic_frames < 100) {
+                fprintf(stderr, "Arrival did not complete through the top-down sequence\n"); goto done;
+            }
+            route.waypoint = mission.waypoint_count - 1;
+            camera.x = tv_world_to_map(goal->x);
+            camera.z = tv_world_to_map(goal->z);
+            camera.y = tv_terrain_height(terrain, camera.x, camera.z) + .5;
+            cinematic_departed = 1;
+        }
         if (check_afterburner && afterburner_frames == 1) {
             if (surface_pickups.count != 1 || !surface_pickups.items[0].active
                 || surface_pickups.items[0].type != 10) {
@@ -1296,12 +1720,14 @@ int main(int argc, char **argv)
                 ++pickup_check_stage;
             }
         }
+        if (cinema.phase == TV_CINEMATIC_FLIGHT) {
         speed = tv_flight_adjust_speed(speed,
                 (int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S], dt);
         {
             int was_active = afterburner.active;
             actual_speed = tv_afterburner_step(&afterburner, speed,
-                            (check_afterburner && afterburner.fuel > 0)
+                            (check_afterburner && surface_pickups.count == 1
+                             && !surface_pickups.items[0].active)
                             || keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT], health.shields > 0, dt);
             if (audio && was_active != afterburner.active) tv_audio_afterburner(audio, afterburner.active);
             if (was_active && !afterburner.active && !afterburner.fuel) weapon.selected_ion = 0;
@@ -1324,6 +1750,7 @@ int main(int argc, char **argv)
                 tv_flight_controlled_advance_surface(&camera, &flight_controls, terrain, clearance,
                                                      dt, turn, pitch, actual_speed);
                 if (tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera)) {
+                    tunnels_found = 1;
                     if (!tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[0].level)) goto done;
                     tv_weapon_clear_projectiles(&weapon);
                     shots.count = 0;
@@ -1353,7 +1780,8 @@ int main(int argc, char **argv)
                 tv_player_health_step(&health, 1.0 / 60.0);
                 {
                     int ion = weapon.selected_ion;
-                    if (tv_weapon_fire(&weapon, &camera, actual_speed, !afterburner.active && (check_tunnel || keys[SDL_SCANCODE_SPACE]),
+                    if (tv_weapon_fire(&weapon, &camera, actual_speed, !afterburner.active
+                                       && (check_tunnel || (cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE])),
                                        health.shields > 0, 1.0 / 60.0) && audio) {
                         if (ion) tv_audio_play_ion_shot(audio);
                         else tv_audio_play_player_shot(audio);
@@ -1405,7 +1833,8 @@ int main(int argc, char **argv)
             }
             {
                 int ion = weapon.selected_ion;
-                if (tv_weapon_fire(&weapon, &camera, actual_speed, !afterburner.active && keys[SDL_SCANCODE_SPACE],
+                if (tv_weapon_fire(&weapon, &camera, actual_speed, !afterburner.active
+                                   && cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE],
                                    health.shields > 0, 1.0 / 60.0) && audio) {
                     if (ion) tv_audio_play_ion_shot(audio);
                     else tv_audio_play_player_shot(audio);
@@ -1442,6 +1871,31 @@ int main(int argc, char **argv)
             tv_route_step(&route, &mission, &objects, &camera, 1.0 / 60.0);
             accumulator -= 1.0 / 60.0;
         }
+        } else {
+            unsigned events = tv_cinematic_step(&cinema, &camera, terrain, dt);
+            if (cinema.phase == TV_CINEMATIC_DEPARTURE || cinema.phase == TV_CINEMATIC_COMPLETE)
+                health.shields = 65535;
+            if ((events & TV_CINEMATIC_BLAST) && audio) tv_audio_play_departure(audio);
+            if ((events & TV_CINEMATIC_JUMP) && audio) tv_audio_play_hit(audio);
+            if (cinema.phase != TV_CINEMATIC_COMPLETE) {
+                TvPlayerHealth protected_health = health;
+                protected_health.invulnerable = 1;
+                if ((fighters || tanks) && !step_fighters(fighters, tanks, &objects, terrain,
+                        &camera, 0, &shots, &protected_health, audio, dt)) goto done;
+                tv_effects_step(effects, dt);
+            }
+        }
+        if (cinema.phase == TV_CINEMATIC_FLIGHT && route.finished && !tunnel.active && health.shields > 0) {
+            tv_cinematic_depart(&cinema, &camera, actual_speed, terrain);
+            flight_controls = (TvFlightControls){0};
+            tv_weapon_clear_projectiles(&weapon);
+            shots.count = 0;
+            tv_effects_clear(effects);
+            if (afterburner.active && audio) tv_audio_afterburner(audio, 0);
+            afterburner.active = 0;
+            health.shields = 65535;
+            accumulator = 0;
+        }
         hud_state.waypoint = route.waypoint;
         {
             size_t n;
@@ -1461,7 +1915,15 @@ int main(int argc, char **argv)
             hud_state.tunnel_exit_z = (double)tunnel.tunnel.count;
         }
         {
-        TvFlightCamera effect_camera = third_person ? tv_flight_chase_camera(&camera) : camera;
+        int cinematic = cinema.phase != TV_CINEMATIC_FLIGHT;
+        TvFlightCamera effect_camera = cinematic ? cinema.eye
+                                      : third_person ? tv_flight_chase_camera(&camera) : camera;
+        effect_camera.width = camera.width;
+        effect_camera.height = camera.height;
+        if (cinema.flash > 0) {
+            effect_camera.pitch += sin(cinema.time * 173) * .035 * cinema.flash / .25;
+            effect_camera.roll += cos(cinema.time * 127) * .035 * cinema.flash / .25;
+        }
         Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
         TunnelDrawContext tunnel_scene = {
             .terrain = terrain, .models = models, .pickup_models = pickup_models, .enemy_models = tunnel_models,
@@ -1472,7 +1934,10 @@ int main(int argc, char **argv)
         if (tunnel.active && third_person) tv_tunnel_constrain_position(&tunnel, &effect_camera);
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
                                                     draw_tunnel_contents, &tunnel_scene)
-                          : !draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)) goto done;
+                          : !draw_flight_view(renderer, terrain, textures, sky, models, &objects,
+                                pickup_models, &pickup_object_list, &surface_pickups, &camera,
+                                fighters, tanks, &shots, third_person, &effect_camera, &mission,
+                                cinematic ? cinema.ship_visible : third_person == 1)) goto done;
         if (check_performance && performance_frames >= 10)
             performance_scene += SDL_GetPerformanceCounter() - phase;
         if (check_performance) phase = SDL_GetPerformanceCounter();
@@ -1480,18 +1945,52 @@ int main(int argc, char **argv)
         if (check_performance && performance_frames >= 10)
             performance_mouth += SDL_GetPerformanceCounter() - phase;
         if (check_performance) phase = SDL_GetPerformanceCounter();
+        if (cinema.flash > 0) {
+            if (SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND)
+                || SDL_SetRenderDrawColor(renderer, 255, 220, 180, (Uint8)(192 * cinema.flash / .25))
+                || SDL_RenderFillRect(renderer, NULL)
+                || SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE)) {
+                fprintf(stderr, "Cannot draw departure flash: %s\n", SDL_GetError()); goto done;
+            }
+        }
         if ((!tunnel.active && !tv_effects_draw(effects, renderer, &effect_camera))
-            || (tunnel.active
+            || (!cinematic && (tunnel.active
                 ? !draw_player_sight(renderer, &camera, third_person, &sight, sight_palette,
                                      sight_enabled && health.shields > 0, sight_time)
                 : !draw_player_weapon(renderer, models, terrain, &camera, third_person,
-                                      &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time))
-            || (show_hud ? !tv_hud_draw(renderer, &hud_state)
-                    : (fighters || tanks) && !draw_shields(renderer, &health))
-            || !tv_notice_draw(notice, renderer, route.notice)
+                                      &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time)))
+            || (!cinematic && (show_hud ? !tv_hud_draw(renderer, &hud_state)
+                    : (fighters || tanks) && !draw_shields(renderer, &health)))
+            || !tv_notice_draw(notice, renderer, cinema.phase == TV_CINEMATIC_COMPLETE
+                                ? TV_ROUTE_MISSION_COMPLETE : cinematic ? TV_ROUTE_NO_NOTICE : route.notice)
             || (test_mode && !tv_hud_draw_fps(renderer, fps))) goto done;
         if (check_performance && performance_frames >= 10)
             performance_overlay += SDL_GetPerformanceCounter() - phase;
+        }
+        if (check_cinematics) {
+            if (++cinematic_frames > 1000) {
+                fprintf(stderr, "Mission cinematic sequence did not finish\n"); goto done;
+            }
+            if (output && !cinematic_captured && cinema.phase == TV_CINEMATIC_DEPARTURE && cinema.time >= 3) {
+                SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, camera.width, camera.height,
+                                                                       32, SDL_PIXELFORMAT_RGBA32);
+                if (!surface) { fprintf(stderr, "Cannot allocate cinematic screenshot\n"); goto done; }
+                if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch)
+                    || SDL_SaveBMP(surface, output)) {
+                    fprintf(stderr, "Cannot save cinematic screenshot: %s\n", SDL_GetError());
+                    SDL_FreeSurface(surface); goto done;
+                }
+                SDL_FreeSurface(surface);
+                cinematic_captured = 1;
+            }
+            if (cinema.phase == TV_CINEMATIC_COMPLETE) {
+                if (!cinematic_departed || !route.finished || cinema.ship_visible || health.shields != 65535
+                    || (output && !cinematic_captured)) {
+                    fprintf(stderr, "Mission cinematic completion state is invalid\n"); goto done;
+                }
+                puts("Original arrival, DUN trigger and departure completed.");
+                running = 0;
+            }
         }
         {
         Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
@@ -1501,7 +2000,7 @@ int main(int argc, char **argv)
         }
         ++fps_frames;
         if (check_afterburner && afterburner.active) {
-            if (afterburner.fuel != 119 || !afterburner.active || actual_speed < 3.0
+            if (afterburner.fuel != afterburner_start_fuel + 119 || actual_speed < 3.0
                 || surface_pickups.items[0].active || route.notice != TV_ROUTE_AFTERBURNER) {
                 fprintf(stderr, "Afterburner pickup or activation failed\n"); goto done;
             }
@@ -1553,6 +2052,7 @@ done:
     tv_model_free(&sight);
     tv_notice_free(notice);
     tv_effects_free(effects);
+    tv_frontend_free(&front);
     tv_audio_free(audio);
     tv_model_scene_free(models);
     tv_model_scene_free(tunnel_models);

@@ -3,6 +3,15 @@
 #include <math.h>
 #include <string.h>
 
+TvImpactType tv_weapon_impact_type(int logic)
+{
+    if (logic == 33) return TV_IMPACT_BILLOW;
+    if (logic == 0 || logic == 1 || logic == 3 || logic == 9 || logic == 10
+        || logic == 11 || logic == 14 || logic == 15 || (logic >= 19 && logic <= 21))
+        return TV_IMPACT_GROUND;
+    return TV_IMPACT_AIR;
+}
+
 void tv_weapon_clear_projectiles(TvPlayerWeapon *weapon)
 {
     memset(weapon->shots, 0, sizeof(weapon->shots));
@@ -201,15 +210,8 @@ int tv_weapon_step_collide(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter
                 impact.y = target->y + target->center_y * cp + target->center_z * sp;
                 impact.z = target->z - target->center_x * sy + forward * cy;
                 impact.size = fmax(0.06, def->radius / 1048576.0);
-                if (def->logic == 33) {
-                    impact.type = TV_IMPACT_BILLOW;
-                    impact.size *= 0.5;
-                } else if (def->logic == 0 || def->logic == 1 || def->logic == 3
-                           || def->logic == 9 || def->logic == 10 || def->logic == 11
-                           || def->logic == 14 || def->logic == 15
-                           || (def->logic >= 19 && def->logic <= 21)) {
-                    impact.type = TV_IMPACT_GROUND;
-                } else impact.type = TV_IMPACT_AIR;
+                impact.type = tv_weapon_impact_type(def->logic);
+                if (impact.type == TV_IMPACT_BILLOW) impact.size *= 0.5;
                 if (terrain && (impact.type == TV_IMPACT_GROUND || impact.type == TV_IMPACT_BILLOW))
                     impact.y = tv_terrain_height(terrain, impact.x, impact.z);
             }

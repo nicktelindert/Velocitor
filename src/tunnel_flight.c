@@ -616,6 +616,64 @@ static int obstacle_rect(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                                          camera, v, 4, (SDL_Color){255,255,255,255});
 }
 
+static int obstacle_plate(const TvTunnelFlight *flight, SDL_Renderer *renderer,
+                           const TvFlightCamera *camera, const TvTunnelSegment *s, int k,
+                           const Vec front[4], const float uv[4][2], double angle)
+{
+    double faces[6][4][3];
+    float mapping[6][4][2];
+    double coordinates[4][3];
+    TvFlightDrawItem order[6] = {0};
+    double c = cos(angle), sn = sin(angle);
+    int i, j;
+    for (i = 0; i < 4; ++i) {
+        coordinates[i][0] = front[i].x;
+        coordinates[i][1] = front[i].y;
+        coordinates[i][2] = front[i].z;
+    }
+    for (i = 0; i < 4; ++i) {
+        int next = (i + 1) % 4;
+        for (j = 0; j < 3; ++j) {
+            faces[0][i][j] = coordinates[i][j];
+            faces[1][i][j] = coordinates[i][j] + (j == 2 ? .125 : 0);
+            faces[i + 2][0][j] = coordinates[i][j];
+            faces[i + 2][1][j] = coordinates[next][j];
+            faces[i + 2][2][j] = coordinates[next][j] + (j == 2 ? .125 : 0);
+            faces[i + 2][3][j] = coordinates[i][j] + (j == 2 ? .125 : 0);
+        }
+        memcpy(mapping[0][i], uv[i], sizeof(mapping[0][i]));
+        memcpy(mapping[1][i], uv[i], sizeof(mapping[1][i]));
+        memcpy(mapping[i + 2], (const float[4][2]){{1,1},{255,1},{255,16},{1,16}},
+               sizeof(mapping[i + 2]));
+    }
+    for (i = 0; i < 6; ++i) {
+        order[i].object_index = (size_t)i;
+        for (j = 0; j < 4; ++j) {
+            TvFlightVertex p = {
+                s->x0 / 4096.0 + faces[i][j][0] * c - faces[i][j][1] * sn,
+                s->y0 / 4096.0 + faces[i][j][0] * sn + faces[i][j][1] * c,
+                k + faces[i][j][2], 0, 0
+            };
+            order[i].distance_squared += tv_flight_depth(camera, &p) / 4;
+        }
+    }
+    tv_flight_sort_items(order, 6);
+    for (i = 0; i < 6; ++i) {
+        size_t face = order[i].object_index;
+        TvFlightVertex vertices[4];
+        Uint8 shade = face < 2 ? 255 : 192;
+        for (j = 0; j < 4; ++j)
+            vertices[j] = (TvFlightVertex){
+                s->x0 / 4096.0 + faces[face][j][0] * c - faces[face][j][1] * sn,
+                s->y0 / 4096.0 + faces[face][j][0] * sn + faces[face][j][1] * c,
+                k + faces[face][j][2], mapping[face][j][0] / 256, mapping[face][j][1] / 256
+            };
+        if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->obstacle_texture], camera,
+                                      vertices, 4, (SDL_Color){shade, shade, shade, 255})) return 0;
+    }
+    return 1;
+}
+
 static int obstacle_half(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                           const TvFlightCamera *camera, const TvTunnelSegment *s, int k,
                           int axis, int sign, double edge)
@@ -623,25 +681,52 @@ static int obstacle_half(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     double across = (axis ? s->start_ry : s->start_rx) / 4096.0;
     double out = (axis ? s->start_rx : s->start_ry) / 4096.0;
     double a[4] = {across, across, -across, -across}, b[4] = {edge, out, out, edge};
-    Vec front[4], lip[4];
+    Vec front[4];
     const float uv[4][2] = {{1,1},{1,128},{255,128},{255,1}};
-    const float lip_uv[4][2] = {{1,1},{255,1},{255,16},{1,16}};
     int i;
     for (i = 0; i < 4; ++i) {
         front[i] = (Vec){axis ? sign * b[i] : a[i], axis ? a[i] : sign * b[i], 0};
-        lip[i] = (Vec){axis ? sign * edge : (i == 0 || i == 3 ? across : -across),
-            axis ? (i == 0 || i == 3 ? across : -across) : sign * edge, i < 2 ? 0 : 0.125};
     }
-    {
-        const double f[4][3] = {{front[0].x,front[0].y,front[0].z},{front[1].x,front[1].y,front[1].z},
-                                {front[2].x,front[2].y,front[2].z},{front[3].x,front[3].y,front[3].z}};
-        const double l[4][3] = {{lip[0].x,lip[0].y,lip[0].z},{lip[1].x,lip[1].y,lip[1].z},
-                                {lip[2].x,lip[2].y,lip[2].z},{lip[3].x,lip[3].y,lip[3].z}};
-        return obstacle_quad(flight, renderer, camera, s, k, f, uv, 0,
-                              flight->textures[s->obstacle_texture])
-            && obstacle_quad(flight, renderer, camera, s, k, l, lip_uv, 0,
-                              flight->textures[s->obstacle_texture]);
+    return obstacle_plate(flight, renderer, camera, s, k, front, uv, 0);
+}
+
+static int draw_iris_housing(const TvTunnelFlight *flight, SDL_Renderer *renderer,
+                             const TvFlightCamera *camera, const TvTunnelSegment *s, int k)
+{
+    const TvModel *model = &flight->iris[0];
+    double scale = obstacle_model_scale(model, s), depth = .01;
+    double radius = s->start_rx / 8192.0;
+    int face, step;
+    size_t i;
+    for (i = 0; i < model->vertex_count; ++i)
+        depth = fmax(depth, .01 + scale * fmax(model->vertices[i].z, flight->iris[1].vertices[i].z));
+    /* A fixed backing joins the moving blades to the tunnel, outside the collision aperture. */
+    for (face = 0; face < s->face_count; ++face) {
+        double ax0, ay0, bx0, by0, ax1, ay1, bx1, by1;
+        ring_vertex(s, 0, face, &ax0, &ay0);
+        ring_vertex(s, 0, (face + 1) % s->face_count, &bx0, &by0);
+        ring_vertex(s, 1, face, &ax1, &ay1);
+        ring_vertex(s, 1, (face + 1) % s->face_count, &bx1, &by1);
+        for (step = 0; step < 12; ++step) {
+            TvFlightVertex v[4];
+            int end;
+            for (end = 0; end < 2; ++end) {
+                double t = (step + end) / 12.0;
+                double angle = (s->start_angle + (face + t)
+                    * (s->end_angle - (double)s->start_angle) / s->face_count) * TAU / 65536.0;
+                double x = (ax0 + (bx0 - ax0) * t) * (1 - depth)
+                         + (ax1 + (bx1 - ax1) * t) * depth;
+                double y = (ay0 + (by0 - ay0) * t) * (1 - depth)
+                         + (ay1 + (by1 - ay1) * t) * depth;
+                v[end] = (TvFlightVertex){x, y, k + depth, t, 0};
+                v[3 - end] = (TvFlightVertex){s->x0 / 4096.0 + radius * cos(angle),
+                    s->y0 / 4096.0 + radius * sin(angle), k + depth, t, 1};
+            }
+            if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->obstacle_texture],
+                    camera, v, 4, (SDL_Color){192, 192, 192, 255})) return 0;
+        }
     }
+    return 1;
 }
 
 static int draw_obstacle_model(const TvTunnelFlight *flight, SDL_Renderer *renderer,
@@ -661,6 +746,7 @@ static int draw_obstacle_model(const TvTunnelFlight *flight, SDL_Renderer *rende
         fprintf(stderr, "Missing model for tunnel obstacle %d\n", s->obstacle);
         return 0;
     }
+    if (s->obstacle == 30 && !draw_iris_housing(flight, renderer, camera, s, k)) return 0;
     scale = obstacle_model_scale(model, s);
     if (s->obstacle == 18 && part) scale /= 1.25;
     vertices = malloc(model->vertex_count * sizeof(*vertices));
@@ -764,24 +850,14 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
         if (!draw_obstacle_model(flight, renderer, camera, s, k, 0, wave)) return 0;
         break;
     case 16: case 17: {
-        const double lower[4][3] = {{rx,0,0},{rx,-ry,0},{-rx,-ry,0},{-rx,0,0}};
+        const Vec lower[4] = {{rx,0,0},{rx,-ry,0},{-rx,-ry,0},{-rx,0,0}};
         const float uv[4][2] = {{1,1},{1,128},{255,128},{255,1}};
         angle = (s->start_angle + s->rotation * flight->time / TV_TUNNEL_GAME_SECOND) * TAU / 65536.0;
-        if (!obstacle_quad(flight, renderer, camera, s, k, lower, uv, angle,
-                           flight->textures[s->obstacle_texture])) return 0;
+        if (!obstacle_plate(flight, renderer, camera, s, k, lower, uv, angle)) return 0;
         if (s->obstacle == 17) {
-            const double upper[4][3] = {{0,0,0},{0,ry,0},{-rx,ry,0},{-rx,0,0}};
-            const double lip_x[4][3] = {{rx,0,0},{rx,0,.125},{0,0,.125},{0,0,0}};
-            const double lip_y[4][3] = {{0,0,0},{0,0,.125},{0,ry,.125},{0,ry,0}};
+            const Vec upper[4] = {{0,0,0},{0,ry,0},{-rx,ry,0},{-rx,0,0}};
             const float upper_uv[4][2] = {{127,127},{127,255},{1,255},{1,127}};
-            const float x_uv[4][2] = {{255,127},{255,127},{127,127},{127,127}};
-            const float y_uv[4][2] = {{127,127},{127,127},{127,255},{127,255}};
-            if (!obstacle_quad(flight, renderer, camera, s, k, upper, upper_uv, angle,
-                                flight->textures[s->obstacle_texture])
-                || !obstacle_quad(flight, renderer, camera, s, k, lip_x, x_uv, angle,
-                                   flight->textures[s->obstacle_texture])
-                || !obstacle_quad(flight, renderer, camera, s, k, lip_y, y_uv, angle,
-                                   flight->textures[s->obstacle_texture])) return 0;
+            if (!obstacle_plate(flight, renderer, camera, s, k, upper, upper_uv, angle)) return 0;
         }
         break;
     }
@@ -801,10 +877,32 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     return 1;
 }
 
+static int draw_tunnel_walls(const TvTunnelFlight *flight, SDL_Renderer *renderer,
+                             const TvFlightCamera *camera, const TvTunnelSegment *s, int k)
+{
+    int i;
+    for (i = 0; i < s->face_count; ++i) {
+        double ax, ay, bx, by, cx, cy, dx, dy;
+        TvFlightVertex vertices[4];
+        ring_vertex(s, 0, i, &ax, &ay);
+        ring_vertex(s, 0, (i + 1) % s->face_count, &bx, &by);
+        ring_vertex(s, 1, (i + 1) % s->face_count, &cx, &cy);
+        ring_vertex(s, 1, i, &dx, &dy);
+        vertices[0] = (TvFlightVertex){ax, ay, k, 0, 0};
+        vertices[1] = (TvFlightVertex){bx, by, k, 1, 0};
+        vertices[2] = (TvFlightVertex){cx, cy, k + 1, 1, 1};
+        vertices[3] = (TvFlightVertex){dx, dy, k + 1, 0, 1};
+        if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->faces[i]], camera, vertices, 4,
+                                       (SDL_Color){255, 255, 255, 255})) return 0;
+    }
+    return 1;
+}
+
 int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                             const TvFlightCamera *camera, TvTunnelDrawContents draw, void *context)
 {
     int first = (int)floor(camera->z) - 1, last = (int)floor(camera->z) + 5, k;
+    int backwards = cos(camera->yaw) * cos(camera->pitch) < 0;
     if (first < 0) first = 0;
     if (last >= (int)flight->tunnel.count) last = (int)flight->tunnel.count - 1;
     for (k = first; k <= last; ++k)
@@ -825,30 +923,18 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
         if (!tv_flight_polygon(renderer, NULL, camera, end, (size_t)s->face_count,
                                (SDL_Color){143, 169, 193, 255})) goto error;
     }
-    for (k = last; k >= first; --k) {
+    for (k = backwards ? first : last; backwards ? k <= last : k >= first; k += backwards ? 1 : -1) {
         const TvTunnelSegment *s = &flight->tunnel.segments[k];
-        int i;
-        for (i = 0; i < s->face_count; ++i) {
-            double ax, ay, bx, by, cx, cy, dx, dy;
-            TvFlightVertex vertices[4];
-            ring_vertex(s, 0, i, &ax, &ay);
-            ring_vertex(s, 0, (i + 1) % s->face_count, &bx, &by);
-            ring_vertex(s, 1, (i + 1) % s->face_count, &cx, &cy);
-            ring_vertex(s, 1, i, &dx, &dy);
-            vertices[0] = (TvFlightVertex){ax, ay, k, 0, 0};
-            vertices[1] = (TvFlightVertex){bx, by, k, 1, 0};
-            vertices[2] = (TvFlightVertex){cx, cy, k + 1, 1, 1};
-            vertices[3] = (TvFlightVertex){dx, dy, k + 1, 0, 1};
-            if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->faces[i]], camera, vertices, 4,
-                                   (SDL_Color){255, 255, 255, 255})) goto error;
-        }
+        if (backwards && !draw_obstacle(flight, renderer, camera, s, k)) goto error;
+        if (!backwards && !draw_tunnel_walls(flight, renderer, camera, s, k)) goto error;
         if (draw) {
             TvFlightCamera slice = *camera;
             slice.clip_z_min = k;
             slice.clip_z_max = k + 1;
             if (!draw(context, renderer, &slice)) goto error;
         }
-        if (!draw_obstacle(flight, renderer, camera, s, k)) goto error;
+        if (backwards && !draw_tunnel_walls(flight, renderer, camera, s, k)) goto error;
+        if (!backwards && !draw_obstacle(flight, renderer, camera, s, k)) goto error;
     }
     return 1;
 error:

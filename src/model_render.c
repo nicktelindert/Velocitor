@@ -24,9 +24,12 @@ struct TvModelScene {
     TvModel player;
     TvModel plasma;
     TvModel ion;
+    TvModel departure;
+    TvModel briefing;
     int player_loaded;
     int plasma_loaded;
     int ion_loaded;
+    int departure_loaded;
 };
 
 static double model_radius(const TvModel *model)
@@ -210,29 +213,36 @@ static double nearest_delta(double value)
     return value - floor((value + 128.0) / 256.0) * 256.0;
 }
 
-int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
-                               const TvTerrain *terrain)
+static int load_flight_model(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                             const TvTerrain *terrain, const char *name, TvModel *model, int *loaded)
 {
     TvPod pod = {0};
     size_t i;
     int ok = 0;
-    if (scene->player_loaded) return 1;
+    if (*loaded) return 1;
     if (!tv_pod_read(path, &pod)) {
-        fprintf(stderr, "Cannot open player model archive: %s\n", path);
+        fprintf(stderr, "Cannot open flight model archive: %s\n", path);
         return 0;
     }
-    if (!tv_model_load(path, &pod, "ship.bin", &scene->player)) goto done;
-    for (i = 0; i < scene->player.face_count; ++i) {
-        const TvModelFace *face = &scene->player.faces[i];
+    if (!tv_model_load(path, &pod, name, model)) goto done;
+    for (i = 0; i < model->face_count; ++i) {
+        const TvModelFace *face = &model->faces[i];
         if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture, face->masked))
             goto done;
     }
-    scene->player_loaded = 1;
+    *loaded = 1;
     ok = 1;
 done:
-    if (!ok) tv_model_free(&scene->player);
+    if (!ok) tv_model_free(model);
     tv_pod_free(&pod);
     return ok;
+}
+
+int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                               const TvTerrain *terrain)
+{
+    return load_flight_model(scene, path, renderer, terrain, "SHIP.BIN",
+                              &scene->player, &scene->player_loaded);
 }
 
 static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
@@ -274,6 +284,70 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
             return 0;
     }
     return tv_flight_batch_flush(&batch);
+}
+
+int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const char *texture_path, SDL_Renderer *renderer,
+                                 const TvTerrain *terrain, const char *name, const char *texture)
+{
+    TvPod pod = {0}, texture_pod = {0};
+    size_t i;
+    int ok = 0;
+    if (!tv_pod_read(path, &pod) || !tv_pod_read(texture_path, &texture_pod)
+        || !tv_model_load(path, &pod, name, &scene->briefing)) {
+        fprintf(stderr, "Cannot load briefing model: %s\n", name); goto done;
+    }
+    for (i = 0; i < scene->briefing.face_count; ++i) {
+        TvModelFace *face = &scene->briefing.faces[i];
+        if (!face->textured) continue;
+        if (!face->texture[0]) {
+            if (strlen(texture) >= sizeof(face->texture)) {
+                fprintf(stderr, "Briefing texture name is too long\n"); goto done;
+            }
+            strcpy(face->texture, texture);
+        }
+        if (!get_texture(scene, texture_path, &texture_pod, renderer, terrain, face->texture, face->masked)) goto done;
+    }
+    ok = 1;
+done:
+    tv_pod_free(&pod);
+    tv_pod_free(&texture_pod);
+    if (!ok) tv_model_free(&scene->briefing);
+    return ok;
+}
+
+int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,
+                                 const TvTerrain *terrain, int width, int height, double time)
+{
+    double radius = model_radius(&scene->briefing);
+    double yaw = time * 6.283185307179586 / 16;
+    TvFlightCamera eye = {.x = -2.5 * radius * sin(yaw), .z = -2.5 * radius * cos(yaw),
+        .yaw = yaw, .width = width, .height = height, .near_clip = .002};
+    if (!scene->briefing.vertex_count) {
+        fprintf(stderr, "Briefing model has not been loaded\n");
+        return 0;
+    }
+    return draw_flight_model(scene, renderer, terrain, &scene->briefing, &eye, 0, 0, 0, 0, 0, 0);
+}
+
+int tv_model_scene_load_departure(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                                  const TvTerrain *terrain)
+{
+    return load_flight_model(scene, path, renderer, terrain, "JUMP-PNT.BIN",
+                              &scene->departure, &scene->departure_loaded);
+}
+
+int tv_model_scene_draw_departure(TvModelScene *scene, SDL_Renderer *renderer,
+                                  const TvTerrain *terrain, const TvWaypoint *point,
+                                  const TvFlightCamera *camera)
+{
+    double x = tv_world_to_map(point->x), z = tv_world_to_map(point->z);
+    if (!scene->departure_loaded) {
+        fprintf(stderr, "Departure model has not been loaded\n");
+        return 0;
+    }
+    return draw_flight_model(scene, renderer, terrain, &scene->departure, camera,
+        camera->x + nearest_delta(x - camera->x), tv_terrain_height(terrain, x, z),
+        camera->z + nearest_delta(z - camera->z), 0, 0, 0);
 }
 
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
@@ -499,6 +573,8 @@ void tv_model_scene_free(TvModelScene *scene)
     tv_model_free(&scene->player);
     tv_model_free(&scene->plasma);
     tv_model_free(&scene->ion);
+    tv_model_free(&scene->departure);
+    tv_model_free(&scene->briefing);
     if (scene->models)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
     if (scene->wrecks)

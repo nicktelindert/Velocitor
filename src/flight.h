@@ -9,6 +9,7 @@ typedef struct {
     double x, y, z, yaw, pitch, roll;
     int width, height; /* Drawable pixels; zero preserves the 1024x768 reference view. */
     double clip_z_min, clip_z_max; /* World-space slice, enabled when max > min. */
+    double near_clip; /* Zero preserves the normal 0.15-tile near plane. */
 } TvFlightCamera;
 
 typedef struct {
@@ -59,6 +60,7 @@ typedef struct {
 #define TV_FLIGHT_SPEED_CHANGE_RATE 1.0115
 #define TV_FLIGHT_SURFACE_CLEARANCE 0.4
 #define TV_FLIGHT_TERRAIN_RADIUS 5
+#define TV_GAME_SECOND 0.98864
 
 void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
 int tv_flight_tile_in_window(const TvFlightCamera *camera, int x, int z);

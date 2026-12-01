@@ -24,6 +24,7 @@ int main(int argc, char **argv)
     TvFighter fighters[2] = {{0}, {.enabled = 1, .x = 5, .y = 3, .z = 6}};
     TvTank tanks[2] = {0};
     TvRoute route;
+    size_t i;
     double x, y, z;
     CHECK(tv_route_init(&route, &mission));
     CHECK(route.waypoint == 1);
@@ -66,9 +67,33 @@ int main(int argc, char **argv)
     route.waypoint = mission.waypoint_count;
     tv_route_step(&route, &mission, &objects, &player, 1);
     CHECK(route.waypoint == mission.waypoint_count);
+    CHECK(route.finished);
     tv_route_next(&route, &mission);
     CHECK(route.waypoint == 1);
     tv_route_free(&route);
+    {
+        TvWaypoint goals[] = {{.type = 0, .target_count = 1, .target_ids = ids}, {.type = 3}};
+        TvMission goal_mission = {.waypoints = goals, .waypoint_count = 2};
+        TvFlightCamera at_goal = {.x = .9375, .y = 100};
+        placed[0].destroyed = 0;
+        placed[0].strength = 1;
+        CHECK(tv_route_init(&route, &goal_mission));
+        tv_route_step(&route, &goal_mission, &objects, &at_goal, .1);
+        CHECK(!route.finished && route.waypoint == 0);
+        placed[0].strength = 0;
+        tv_route_step(&route, &goal_mission, &objects, &at_goal, .1);
+        CHECK(!route.finished && route.waypoint == 1 && route.notice == TV_ROUTE_MISSION_COMPLETE);
+        tv_route_step(&route, &goal_mission, &objects, &at_goal, .1);
+        CHECK(!route.finished);
+        at_goal.x = 255.07;
+        tv_route_step(&route, &goal_mission, &objects, &at_goal, .1);
+        CHECK(route.finished);
+        tv_route_free(&route);
+        CHECK(tv_route_init(&route, &(TvMission){0}));
+        tv_route_step(&route, &(TvMission){0}, &objects, &at_goal, .1);
+        CHECK(!route.finished);
+        tv_route_free(&route);
+    }
     if (argc > 1 && strcmp(argv[1], "--real-data") == 0) {
         TvMission real = {0};
         TvObjects real_objects = {0};
@@ -93,6 +118,15 @@ int main(int argc, char **argv)
         CHECK(route.waypoint == 5 && real.waypoints[5].target_ids[0] == 7);
         tv_route_exit_tunnel(&route, &real);
         CHECK(route.waypoint == 5);
+        for (i = 5; i < 8; ++i) {
+            real_objects.objects[real.waypoints[i].target_ids[0]].strength = 0;
+            tv_route_step(&route, &real, &real_objects, &player, 1.0 / 60);
+        }
+        CHECK(route.waypoint == 8 && !route.finished && route.notice == TV_ROUTE_MISSION_COMPLETE);
+        player.x = tv_world_to_map(real.waypoints[8].x);
+        player.z = tv_world_to_map(real.waypoints[8].z);
+        tv_route_step(&route, &real, &real_objects, &player, 1.0 / 60);
+        CHECK(route.finished);
         tv_route_free(&route);
         tv_objects_free(&real_objects);
         tv_mission_free(&real);

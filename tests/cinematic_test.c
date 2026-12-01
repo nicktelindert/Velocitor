@@ -1,0 +1,157 @@
+#include "cinematic.h"
+#include "model_render.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c) do { if (!(c)) { \
+    fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
+} } while (0)
+
+static int check_render(int vulkan)
+{
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvMission mission = {0};
+    TvObjects objects = {0};
+    TvCinematic cinema;
+    TvFlightCamera ship;
+    TvModelScene *models;
+    SDL_Surface *surface;
+    SDL_Renderer *renderer;
+    SDL_Window *window = NULL;
+    const TvWaypoint *goal;
+    int test;
+    CHECK(terrain && tv_terrain_load("TV/CDROM.POD", terrain));
+    CHECK(tv_mission_load("TV/CDROM.POD", "ARTIC.LVL", &mission));
+    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
+    surface = SDL_CreateRGBSurfaceWithFormat(0, 1024, 768, 32, SDL_PIXELFORMAT_RGBA32);
+    CHECK(surface);
+    if (vulkan) {
+        SDL_RendererInfo info;
+        CHECK(SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE));
+        CHECK(SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "gpu", SDL_HINT_OVERRIDE));
+        window = SDL_CreateWindow("Cinematic regression", 0, 0, 1024, 768, SDL_WINDOW_HIDDEN);
+        CHECK(window);
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        CHECK(renderer && SDL_GetRendererInfo(renderer, &info) == 0 && !strcmp(info.name, "gpu"));
+    } else renderer = SDL_CreateSoftwareRenderer(surface);
+    CHECK(renderer);
+    models = tv_model_scene_create("TV/STARTUP.POD", renderer, terrain, &objects);
+    CHECK(models && tv_model_scene_load_player(models, "TV/STARTUP.POD", renderer, terrain));
+    CHECK(tv_model_scene_load_departure(models, "TV/STARTUP.POD", renderer, terrain));
+    CHECK(tv_model_scene_load_briefing(models, "TV/STARTUP.POD", "TV/CDROM.POD",
+                                       renderer, terrain, "GLOBE.BIN", "MARK32.RAW"));
+    {
+        size_t i, colored = 0;
+        const unsigned char *pixels = surface->pixels;
+        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(tv_model_scene_draw_briefing(models, renderer, terrain, 1024, 768, 2));
+        CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch));
+        for (i = 0; i < 1024 * 768; ++i)
+            if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
+        CHECK(colored > 5000);
+    }
+    goal = &mission.waypoints[mission.waypoint_count - 1];
+    CHECK(goal->type == 3);
+    for (test = 0; test < 5; ++test) {
+        size_t i, colored = 0;
+        unsigned char *pixels = surface->pixels;
+        ship = tv_flight_spawn(&mission, terrain);
+        ship.x = tv_world_to_map(goal->x);
+        ship.z = tv_world_to_map(goal->z);
+        ship.y = tv_terrain_height(terrain, ship.x, ship.z) + .5;
+        if (test == 0) {
+            tv_cinematic_arrive(&cinema, &ship, terrain);
+            tv_cinematic_step(&cinema, &ship, terrain, 3.2 * TV_GAME_SECOND);
+        } else {
+            tv_cinematic_depart(&cinema, &ship, .5, terrain);
+            tv_cinematic_step(&cinema, &ship, terrain, (test - 1) * 2 * TV_GAME_SECOND);
+        }
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+        CHECK(tv_model_scene_draw_player(models, renderer, terrain, &ship, &cinema.eye));
+        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, surface->pitch) == 0);
+        for (i = 0; i < 1024 * 768; ++i)
+            if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
+        CHECK(colored > 500);
+    }
+    {
+        size_t i, colored = 0;
+        unsigned char *pixels = surface->pixels;
+        TvFlightCamera eye = {.x = tv_world_to_map(goal->x), .z = tv_world_to_map(goal->z),
+                               .pitch = -1.5707963267948966, .near_clip = .002};
+        eye.y = tv_terrain_height(terrain, eye.x, eye.z) + 1;
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+        CHECK(tv_model_scene_draw_departure(models, renderer, terrain, goal, &eye));
+        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, surface->pitch) == 0);
+        for (i = 0; i < 1024 * 768; ++i)
+            if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
+        CHECK(colored > 1000);
+    }
+    tv_model_scene_free(models);
+    SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
+    SDL_FreeSurface(surface);
+    SDL_Quit();
+    tv_mission_free(&mission);
+    tv_terrain_free(terrain);
+    free(terrain);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvFlightCamera ship = {.x = 10, .y = .5, .z = 20, .yaw = .3,
+                            .pitch = -.2, .roll = .7, .width = 1920, .height = 1080};
+    TvFlightCamera spawn = ship, frozen, previous;
+    TvCinematic cinema;
+    unsigned blast = 0, jump = 0;
+    int i;
+    CHECK(terrain);
+    tv_cinematic_arrive(&cinema, &ship, terrain);
+    CHECK(cinema.phase == TV_CINEMATIC_ARRIVAL && cinema.ship_visible);
+    CHECK(cinema.eye.x == ship.x && cinema.eye.z == ship.z);
+    CHECK(cinema.eye.y == 4 && cinema.eye.pitch < -1.57 && cinema.eye.near_clip == .002);
+    CHECK(!tv_cinematic_step(&cinema, &ship, terrain, TV_GAME_SECOND));
+    CHECK(fabs(cinema.eye.y - 3) < 1e-10);
+    CHECK(fabs(cinema.eye.yaw - 1.5707963267948966) < 1e-10);
+    CHECK(ship.x == spawn.x && ship.y == spawn.y && ship.z == spawn.z && ship.roll == spawn.roll);
+    CHECK(!tv_cinematic_step(&cinema, &ship, terrain, 2.4 * TV_GAME_SECOND));
+    CHECK(cinema.phase == TV_CINEMATIC_ARRIVAL);
+    tv_cinematic_step(&cinema, &ship, terrain, .05 * TV_GAME_SECOND);
+    CHECK(cinema.phase == TV_CINEMATIC_FLIGHT);
+    tv_cinematic_arrive(&cinema, &ship, terrain);
+    tv_cinematic_skip(&cinema);
+    CHECK(cinema.phase == TV_CINEMATIC_FLIGHT && !cinema.ship_visible);
+    tv_cinematic_depart(&cinema, &ship, .5, terrain);
+    CHECK(ship.roll == 0 && ship.pitch == 0 && cinema.ship_visible);
+    CHECK(fabs(hypot(cinema.eye.x - ship.x, cinema.eye.z - ship.z) - .125) < 1e-10);
+    for (i = 0; i < 1321; ++i) {
+        unsigned events;
+        if (i == 960) frozen = cinema.eye;
+        previous = cinema.eye;
+        events = tv_cinematic_step(&cinema, &ship, terrain, TV_GAME_SECOND / 120);
+        blast += !!(events & TV_CINEMATIC_BLAST);
+        jump += !!(events & TV_CINEMATIC_JUMP);
+        CHECK(cinema.eye.width == 1920 && cinema.eye.height == 1080);
+        CHECK(cinema.eye.y >= tv_terrain_height(terrain, cinema.eye.x, cinema.eye.z) + 1.0 / 16);
+        if (i > 961) {
+            CHECK(cinema.eye.x == frozen.x && cinema.eye.y == frozen.y && cinema.eye.z == frozen.z);
+            if (i > 1021 && cinema.phase == TV_CINEMATIC_DEPARTURE) CHECK(cinema.eye.yaw > previous.yaw);
+        }
+        if (i == 1021) CHECK(cinema.flash > 0);
+        if (i == 1081) CHECK(!cinema.ship_visible);
+    }
+    CHECK(blast == 1 && jump == 1);
+    CHECK(ship.y > 10 && ship.pitch > 1.54);
+    CHECK(cinema.phase == TV_CINEMATIC_COMPLETE && !cinema.ship_visible);
+    CHECK(tv_cinematic_step(&cinema, &ship, terrain, 10) == 0);
+    tv_cinematic_depart(&cinema, &ship, 1, terrain);
+    tv_cinematic_skip(&cinema);
+    CHECK(cinema.phase == TV_CINEMATIC_COMPLETE);
+    free(terrain);
+    if (argc > 1) CHECK(check_render(!strcmp(argv[1], "--vulkan")) == 0);
+    return 0;
+}

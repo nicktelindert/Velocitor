@@ -44,7 +44,7 @@ set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_
 
 add_executable(terrain_viewer src/terrain_viewer.c src/model_render.c src/flight.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata PkgConfig::SDL2 m)
-set(FLIGHT_VIEWER_SOURCES src/flight_viewer.c src/model_render.c src/flight.c src/fighter.c src/tank.c src/hud.c src/audio.c src/weapon.c src/effects.c src/route.c src/notice.c src/tunnel_flight.c src/pickup.c)
+set(FLIGHT_VIEWER_SOURCES src/flight_viewer.c src/frontend.c src/model_render.c src/flight.c src/cinematic.c src/fighter.c src/tank.c src/hud.c src/audio.c src/weapon.c src/effects.c src/route.c src/notice.c src/tunnel_flight.c src/pickup.c)
 add_executable(flight_viewer ${FLIGHT_VIEWER_SOURCES})
 target_link_libraries(flight_viewer PRIVATE tvdata PkgConfig::SDL2 PkgConfig::OPENMPT m)
 add_executable(flight_viewer_check ${FLIGHT_VIEWER_SOURCES})
@@ -53,6 +53,12 @@ target_link_libraries(flight_viewer_check PRIVATE tvdata PkgConfig::SDL2 PkgConf
 add_executable(flight_test tests/flight_test.c src/flight.c)
 target_link_libraries(flight_test PRIVATE tvdata PkgConfig::SDL2 m)
 add_test(NAME flight_test COMMAND flight_test)
+add_executable(cinematic_test tests/cinematic_test.c src/cinematic.c src/flight.c src/model_render.c)
+target_link_libraries(cinematic_test PRIVATE tvdata PkgConfig::SDL2 m)
+add_test(NAME cinematic_test COMMAND cinematic_test)
+add_executable(frontend_test tests/frontend_test.c src/frontend.c src/hud.c src/route.c)
+target_link_libraries(frontend_test PRIVATE tvdata PkgConfig::SDL2 m)
+add_test(NAME frontend_test COMMAND frontend_test)
 set_tests_properties(flight_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 add_executable(fighter_test tests/fighter_test.c src/fighter.c)
 target_link_libraries(fighter_test PRIVATE tvdata PkgConfig::SDL2 m)
@@ -107,7 +113,14 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     add_test(NAME route_real_data COMMAND route_test --real-data)
     set_tests_properties(route_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_test(NAME cinematic_real_data COMMAND cinematic_test --real-data)
+    set_tests_properties(cinematic_real_data PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
     if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
+        add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
+        add_test(NAME flight_menu COMMAND flight_viewer_check --check-menu --test-mode)
+        set_tests_properties(frontend_real_data flight_menu PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         add_test(NAME effects_real_data COMMAND effects_test --real-data)
         set_tests_properties(effects_real_data PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy")
@@ -133,6 +146,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
         add_test(NAME flight_tunnel_pickups_chase COMMAND flight_viewer_check --check-pickups --third-person --test-mode)
         add_test(NAME flight_afterburner COMMAND flight_viewer_check --check-afterburner --test-mode)
+        add_test(NAME flight_afterburner_empty COMMAND flight_viewer_check --check-afterburner)
         add_test(NAME flight_afterburner_chase COMMAND flight_viewer_check --check-afterburner --third-person --test-mode)
         add_test(NAME flight_fullhd_render COMMAND flight_viewer_check --check-widescreen --test-mode
             --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-software.bmp")
@@ -141,6 +155,16 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         if(TV_ENABLE_VULKAN_TESTS)
+            add_test(NAME frontend_vulkan COMMAND frontend_test --vulkan "${CMAKE_CURRENT_BINARY_DIR}/menu-vulkan.bmp")
+            add_test(NAME flight_vulkan_menu COMMAND flight_viewer_check --check-menu --test-mode)
+            set_tests_properties(frontend_vulkan flight_vulkan_menu PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
+            add_test(NAME cinematic_vulkan_models COMMAND cinematic_test --vulkan)
+            set_tests_properties(cinematic_vulkan_models PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+            add_test(NAME flight_vulkan_cinematics COMMAND flight_viewer_check --check-cinematics --test-mode --no-sound)
+            set_tests_properties(flight_vulkan_cinematics PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
             add_test(NAME tunnel_vulkan_occlusion COMMAND tunnel_flight_test --vulkan-occlusion)
             set_tests_properties(tunnel_vulkan_occlusion PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
@@ -153,7 +177,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
         endif()
-        set_tests_properties(flight_tunnel_entry flight_tunnel_entry_chase flight_tunnel_pickups flight_tunnel_pickups_chase flight_afterburner flight_afterburner_chase PROPERTIES
+        add_test(NAME flight_cinematics COMMAND flight_viewer_check --check-cinematics --test-mode --no-sound)
+        set_tests_properties(flight_cinematics PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        set_tests_properties(flight_tunnel_entry flight_tunnel_entry_chase flight_tunnel_pickups flight_tunnel_pickups_chase flight_afterburner flight_afterburner_empty flight_afterburner_chase PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         set_tests_properties(flight_default_render flight_test_mode_default_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")

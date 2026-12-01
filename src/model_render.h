@@ -20,6 +20,11 @@ const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
 const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
 int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
                                const TvTerrain *terrain);
+int tv_model_scene_load_departure(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                                  const TvTerrain *terrain);
+int tv_model_scene_draw_departure(TvModelScene *scene, SDL_Renderer *renderer,
+                                  const TvTerrain *terrain, const TvWaypoint *point,
+                                  const TvFlightCamera *camera);
 int tv_model_scene_load_plasma(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
                                const TvTerrain *terrain);
 int tv_model_scene_draw_plasma(TvModelScene *scene, SDL_Renderer *renderer,
@@ -33,6 +38,10 @@ int tv_model_scene_draw_ion(TvModelScene *scene, SDL_Renderer *renderer,
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                                const TvTerrain *terrain, const TvFlightCamera *player,
                                const TvFlightCamera *camera);
+int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const char *texture_path, SDL_Renderer *renderer,
+                                 const TvTerrain *terrain, const char *model, const char *texture);
+int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,
+                                 const TvTerrain *terrain, int width, int height, double time);
 int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
                                       const TvTerrain *terrain, const TvObjects *objects,
                                       size_t object_index, const TvFlightCamera *camera,

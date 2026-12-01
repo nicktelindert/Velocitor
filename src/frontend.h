@@ -1,0 +1,58 @@
+#ifndef TV_FRONTEND_H
+#define TV_FRONTEND_H
+
+#include "objects.h"
+#include <SDL.h>
+
+typedef enum {
+    TV_FRONT_PUBLISHER, TV_FRONT_LOGO, TV_FRONT_TITLE,
+    TV_FRONT_MAIN, TV_FRONT_PLAY, TV_FRONT_OPTIONS, TV_FRONT_CONTROLS,
+    TV_FRONT_HELP, TV_FRONT_CREDITS,
+    TV_FRONT_QUIT, TV_FRONT_RETURN, TV_FRONT_RESTART,
+    TV_FRONT_STORY, TV_FRONT_BRIEFING, TV_FRONT_TACTICAL,
+    TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF
+} TvFrontendScreen;
+
+typedef enum {
+    TV_FRONT_NONE, TV_FRONT_NEW_GAME, TV_FRONT_RESUME,
+    TV_FRONT_EXIT, TV_FRONT_SETTINGS
+} TvFrontendAction;
+
+typedef struct {
+    unsigned air, ground, organic, tunnels;
+} TvDebrief;
+
+typedef struct {
+    TvFrontendScreen screen;
+    TvFrontendScreen help_parent;
+    TvFrontendScreen controls_parent;
+    int selection, page, has_game, help_selection;
+    int sound_volume, music_volume, fullscreen;
+    double time, scroll;
+    size_t report_definition, report_object;
+    const TvObjects *objects;
+    char *story, *briefing;
+    char briefing_model[32], briefing_texture[32];
+    SDL_Texture *pictures[6], *help[7];
+    TvDebrief debrief;
+    SDL_Keycode held_key;
+    int held_mouse;
+} TvFrontend;
+
+typedef int (*TvFrontendPreview)(void *context, SDL_Renderer *renderer,
+                                  const TvFrontend *front, SDL_Rect viewport);
+
+void tv_frontend_init(TvFrontend *front, const TvObjects *objects);
+int tv_frontend_load(TvFrontend *front, const char *startup, const char *pod,
+                      const char *level, SDL_Renderer *renderer);
+void tv_frontend_free(TvFrontend *front);
+TvFrontendAction tv_frontend_event(TvFrontend *front, const SDL_Event *event,
+                                    int width, int height);
+TvFrontendAction tv_frontend_step(TvFrontend *front, double dt);
+void tv_frontend_return(TvFrontend *front);
+void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
+int tv_frontend_draw(const TvFrontend *front, SDL_Renderer *renderer,
+                      TvFrontendPreview preview, void *context);
+SDL_FRect tv_frontend_button(int width, int height, int index, int count);
+
+#endif

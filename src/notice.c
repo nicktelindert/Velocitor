@@ -17,8 +17,10 @@ struct TvNotice {
     SDL_Texture *target;
     SDL_Texture *checkpoint;
     SDL_Texture *shield, *ion, *afterburner;
+    SDL_Texture *complete;
     int target_width, checkpoint_width;
     int shield_width, ion_width, afterburner_width;
+    int complete_width;
 };
 
 static int parse_font(const unsigned char *index, size_t index_size, size_t font_size,
@@ -143,7 +145,9 @@ TvNotice *tv_notice_load(const char *path, SDL_Renderer *renderer)
     notice->shield = make_message(renderer, "Shield Restore", glyphs, font, palette, &notice->shield_width);
     notice->ion = make_message(renderer, "I.O.N. (2)", glyphs, font, palette, &notice->ion_width);
     notice->afterburner = make_message(renderer, "Afterburner!", glyphs, font, palette, &notice->afterburner_width);
-    if (!notice->target || !notice->checkpoint || !notice->shield || !notice->ion || !notice->afterburner) {
+    notice->complete = make_message(renderer, "Mission Complete", glyphs, font, palette, &notice->complete_width);
+    if (!notice->target || !notice->checkpoint || !notice->shield || !notice->ion || !notice->afterburner
+        || !notice->complete) {
         fprintf(stderr, "Cannot create mission notice textures: %s\n", SDL_GetError());
         goto fail;
     }
@@ -180,6 +184,9 @@ int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice
     } else if (message == TV_ROUTE_AFTERBURNER) {
         texture = notice->afterburner;
         text_width = notice->afterburner_width;
+    } else if (message == TV_ROUTE_MISSION_COMPLETE) {
+        texture = notice->complete;
+        text_width = notice->complete_width;
     } else {
         fprintf(stderr, "Unknown mission notice %d\n", (int)message);
         return 0;
@@ -206,5 +213,6 @@ void tv_notice_free(TvNotice *notice)
     if (notice->shield) SDL_DestroyTexture(notice->shield);
     if (notice->ion) SDL_DestroyTexture(notice->ion);
     if (notice->afterburner) SDL_DestroyTexture(notice->afterburner);
+    if (notice->complete) SDL_DestroyTexture(notice->complete);
     free(notice);
 }

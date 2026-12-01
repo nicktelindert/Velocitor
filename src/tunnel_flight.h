@@ -6,7 +6,7 @@
 #include "model.h"
 #include "weapon.h"
 
-#define TV_TUNNEL_GAME_SECOND 0.98864
+#define TV_TUNNEL_GAME_SECOND TV_GAME_SECOND
 enum { TV_TUNNEL_MAX_SEGMENTS = 90, TV_TUNNEL_EVENT_LIMIT = 256 };
 
 typedef struct {
