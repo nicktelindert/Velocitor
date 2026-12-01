@@ -101,6 +101,10 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.fullscreen);
     key(&f, SDLK_DOWN);
+    CHECK(f.enhanced_textures);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.enhanced_textures);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.enhanced_textures);
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);

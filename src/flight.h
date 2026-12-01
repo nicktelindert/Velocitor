@@ -49,6 +49,7 @@ typedef struct {
     SDL_Texture *texture;
     SDL_Color color;
     int texture_width, texture_height;
+    int texture_scale;
     TvFlightProjection projection;
     SDL_Vertex vertices[TV_FLIGHT_BATCH_VERTICES];
     int count;

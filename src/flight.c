@@ -1,4 +1,5 @@
 #include "flight.h"
+#include "texture.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -147,9 +148,10 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
         if (batch) {
             for (i = 0; (size_t)i < n; ++i) {
-                b[i].u = (float)(((texture_index % 16) * TV_TILE_SIZE + b[i].u * TV_TILE_SIZE)
+                unsigned columns = (unsigned)batch->texture_width / TV_TILE_SIZE;
+                b[i].u = (float)(((texture_index % columns) * TV_TILE_SIZE + b[i].u * TV_TILE_SIZE)
                                  / batch->texture_width);
-                b[i].v = (float)((((texture_index / 16) * TV_FOG_LEVELS + level) * TV_TILE_SIZE
+                b[i].v = (float)((((texture_index / columns) * TV_FOG_LEVELS + level) * TV_TILE_SIZE
                                   + b[i].v * TV_TILE_SIZE) / batch->texture_height);
             }
         }
@@ -271,13 +273,14 @@ int tv_flight_batch_init(TvFlightBatch *batch, SDL_Renderer *renderer, SDL_Textu
         fprintf(stderr, "Cannot query terrain atlas: %s\n", SDL_GetError());
         return 0;
     }
+    batch->texture_scale = tv_texture_resolve(texture) != texture ? 4 : 1;
     return 1;
 }
 
 int tv_flight_batch_flush(TvFlightBatch *batch)
 {
     if (!batch->count) return 1;
-    if (SDL_RenderGeometry(batch->renderer, batch->texture,
+    if (SDL_RenderGeometry(batch->renderer, tv_texture_resolve(batch->texture),
                            batch->vertices, batch->count, NULL, 0) != 0) {
         fprintf(stderr, "Flight geometry batch failed: %s\n", SDL_GetError());
         return 0;
@@ -298,7 +301,8 @@ static int terrain_triangle(TvFlightBatch *batch, CameraVertex a, CameraVertex b
         CameraVertex p = vertices[i], q = vertices[(i + 1) % 3];
         double sx = view.width / 2 + view.focal * p.x / p.z;
         double sy = view.height / 2 - view.focal * p.y / p.z;
-        double error = 0.5 * fabs(p.z - q.z) / (p.z + q.z)
+        double error = (batch->texture_scale ? batch->texture_scale : 1)
+                     * 0.5 * fabs(p.z - q.z) / (p.z + q.z)
                      * fmax(batch->texture_width * fabs(p.u - q.u),
                             batch->texture_height * fabs(p.v - q.v));
         double screen_error = 0.5 * fabs(p.z - q.z) / (p.z + q.z) * view.focal
@@ -481,6 +485,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         }
         batch->color = color;
         batch->projection = view;
+        batch->texture_scale = tv_texture_resolve(texture) != texture ? 4 : 1;
         if (!shared_batch && SDL_QueryTexture(texture, NULL, NULL, &batch->texture_width, &batch->texture_height)) {
             fprintf(stderr, "Cannot query perspective texture: %s\n", SDL_GetError());
             return 0;
@@ -505,7 +510,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         for (i = 0; i < t; ++i) shared_batch->vertices[shared_batch->count++] = triangles[i];
         return 1;
     }
-    if (SDL_RenderGeometry(renderer, texture, triangles, (int)t, NULL, 0) != 0) {
+    if (SDL_RenderGeometry(renderer, tv_texture_resolve(texture), triangles, (int)t, NULL, 0) != 0) {
         fprintf(stderr, "Flight geometry failed: %s\n", SDL_GetError());
         return 0;
     }

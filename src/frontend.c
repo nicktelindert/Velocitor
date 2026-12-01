@@ -22,7 +22,7 @@ static void screen(TvFrontend *f, TvFrontendScreen next)
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
-        .sound_volume = 100, .music_volume = 100, .fullscreen = 1};
+        .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .enhanced_textures = 1};
 }
 
 static int report_next(TvFrontend *f)
@@ -122,7 +122,7 @@ static int item_count(const TvFrontend *f)
     switch (f->screen) {
     case TV_FRONT_MAIN: return 5;
     case TV_FRONT_PLAY: return f->has_game ? 3 : 2;
-    case TV_FRONT_OPTIONS: return 5;
+    case TV_FRONT_OPTIONS: return 6;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
@@ -170,7 +170,8 @@ static TvFrontendAction choose(TvFrontend *f)
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
         else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
-        else if (f->selection == 3) {
+        else if (f->selection == 3) f->enhanced_textures = !f->enhanced_textures;
+        else if (f->selection == 4) {
             f->controls_parent = TV_FRONT_OPTIONS;
             screen(f, TV_FRONT_CONTROLS);
         }
@@ -495,8 +496,8 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     int width, height, count = item_count(f), i, ok = 0;
     float scale, vw, vh;
     const char *title = "MAIN MENU";
-    char option[3][64], stats[512];
-    const char *items[5] = {0};
+    char option[4][64], stats[512];
+    const char *items[6] = {0};
     SDL_Rect clip = {0};
     if (SDL_GetRendererOutputSize(r, &width, &height)) return 0;
     if (f->screen <= TV_FRONT_TITLE)
@@ -528,8 +529,9 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         snprintf(option[0], sizeof(option[0]), "SOUND FX: %d%%", f->sound_volume);
         snprintf(option[1], sizeof(option[1]), "MUSIC: %d%%", f->music_volume);
         snprintf(option[2], sizeof(option[2]), "DISPLAY: %s", f->fullscreen ? "FULLSCREEN" : "WINDOWED");
+        snprintf(option[3], sizeof(option[3]), "TEXTURES: %s", f->enhanced_textures ? "ENHANCED" : "ORIGINAL");
         items[0] = option[0]; items[1] = option[1]; items[2] = option[2];
-        items[3] = "CONTROLS"; items[4] = "BACK";
+        items[3] = option[3]; items[4] = "CONTROLS"; items[5] = "BACK";
         break;
     case TV_FRONT_QUIT: title = "QUIT GAME?"; items[0] = "YES - QUIT"; items[1] = "NO - BACK"; break;
     case TV_FRONT_RETURN: title = "RETURN TO MENU?"; items[0] = "YES"; items[1] = "NO"; break;

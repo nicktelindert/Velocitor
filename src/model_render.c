@@ -1,4 +1,5 @@
 #include "model_render.h"
+#include "texture.h"
 #include "model.h"
 #include "text_resource.h"
 
@@ -275,11 +276,10 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     char resource[33];
     const TvPodEntry *entry;
     unsigned char *pixels;
-    SDL_Surface *surface;
     SDL_Texture *texture;
     ModelTexture *new_textures;
     size_t i;
-    int side, x, y;
+    int side;
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
     for (i = 0; i < scene->texture_count; ++i)
         if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
@@ -297,37 +297,16 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
         return NULL;
     }
     side = entry->size == 4096 ? 64 : 256;
-    surface = SDL_CreateRGBSurfaceWithFormat(0, side, side, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) {
-        fprintf(stderr, "Cannot create model texture surface: %s\n", SDL_GetError());
-        free(pixels);
-        return NULL;
-    }
-    for (y = 0; y < side; ++y) {
-        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-        for (x = 0; x < side; ++x) {
-            unsigned char index = pixels[y * side + x];
-            memcpy(row + x * 4, terrain->palette + index * 3, 3);
-            row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
-        }
-    }
+    texture = tv_texture_indexed(renderer, pixels, side, side, terrain->palette, masked, 0);
     free(pixels);
-    texture = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_FreeSurface(surface);
     if (!texture) {
         fprintf(stderr, "Cannot create model texture: %s\n", SDL_GetError());
-        return NULL;
-    }
-    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest) != 0
-        || (masked && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
-        fprintf(stderr, "Cannot configure model texture: %s\n", SDL_GetError());
-        SDL_DestroyTexture(texture);
         return NULL;
     }
     new_textures = realloc(scene->textures, (scene->texture_count + 1) * sizeof(*new_textures));
     if (!new_textures) {
         fprintf(stderr, "Cannot allocate model texture list\n");
-        SDL_DestroyTexture(texture);
+        tv_texture_destroy(texture);
         return NULL;
     }
     scene->textures = new_textures;
@@ -820,7 +799,7 @@ void tv_model_scene_free(TvModelScene *scene)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
     if (scene->wrecks)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->wrecks[i]);
-    for (i = 0; i < scene->texture_count; ++i) SDL_DestroyTexture(scene->textures[i].texture);
+    for (i = 0; i < scene->texture_count; ++i) tv_texture_destroy(scene->textures[i].texture);
     free(scene->models);
     free(scene->wrecks);
     free(scene->radii);

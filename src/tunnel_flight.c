@@ -1,5 +1,6 @@
 #include "tunnel_flight.h"
 #include "text_resource.h"
+#include "texture.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -54,9 +55,8 @@ static SDL_Texture *load_texture(const char *path, const TvPod *pod, SDL_Rendere
 {
     const TvPodEntry *entry = tv_pod_find(pod, name);
     unsigned char *data = NULL;
-    SDL_Surface *surface = NULL;
     SDL_Texture *texture = NULL;
-    int side, x, y;
+    int side;
     if (!entry || (entry->size != 4096 && entry->size != 65536)) {
         fprintf(stderr, "Missing or invalid tunnel texture %s\n", name);
         return NULL;
@@ -67,29 +67,12 @@ static SDL_Texture *load_texture(const char *path, const TvPod *pod, SDL_Rendere
         goto done;
     }
     side = entry->size == 4096 ? 64 : 256;
-    surface = SDL_CreateRGBSurfaceWithFormat(0, side, side, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) goto sdl_error;
-    for (y = 0; y < side; ++y) {
-        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-        for (x = 0; x < side; ++x) {
-            unsigned index = data[y * side + x];
-            memcpy(row + 4 * x, palette + index * 3, 3);
-            row[4 * x + 3] = masked && index == 0 ? 0 : 255;
-        }
-    }
-    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    texture = tv_texture_indexed(renderer, data, side, side, palette, masked, 0);
     if (!texture) goto sdl_error;
-    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)
-        || (masked && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
-        SDL_DestroyTexture(texture);
-        texture = NULL;
-        goto sdl_error;
-    }
     goto done;
 sdl_error:
     fprintf(stderr, "Cannot create tunnel texture %s: %s\n", name, SDL_GetError());
 done:
-    if (surface) SDL_FreeSurface(surface);
     free(data);
     return texture;
 }
@@ -239,12 +222,12 @@ void tv_tunnel_flight_free(TvTunnelFlight *flight)
 {
     size_t i;
     for (i = 0; i < flight->texture_count; ++i) {
-        if (flight->textures[i]) SDL_DestroyTexture(flight->textures[i]);
+        if (flight->textures[i]) tv_texture_destroy(flight->textures[i]);
     }
     for (i = 0; i < 4; ++i)
-        if (flight->electric[i]) SDL_DestroyTexture(flight->electric[i]);
-    if (flight->mouth) SDL_DestroyTexture(flight->mouth);
-    if (flight->exit_mouth) SDL_DestroyTexture(flight->exit_mouth);
+        if (flight->electric[i]) tv_texture_destroy(flight->electric[i]);
+    if (flight->mouth) tv_texture_destroy(flight->mouth);
+    if (flight->exit_mouth) tv_texture_destroy(flight->exit_mouth);
     for (i = 0; i < 2; ++i) {
         tv_model_free(&flight->jaw[i]);
         tv_model_free(&flight->iris[i]);

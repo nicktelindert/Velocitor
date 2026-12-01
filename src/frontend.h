@@ -27,7 +27,7 @@ typedef struct {
     TvFrontendScreen help_parent;
     TvFrontendScreen controls_parent;
     int selection, page, has_game, help_selection;
-    int sound_volume, music_volume, fullscreen;
+    int sound_volume, music_volume, fullscreen, enhanced_textures;
     int has_next;
     char level_name[64], briefing_file[64];
     char load_error[64];

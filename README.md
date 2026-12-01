@@ -28,8 +28,11 @@ flatpak-spawn --host distrobox enter my-distrobox
 ## Build and test
 
 Dependencies: a C11 compiler, CMake, pkg-config, SDL2-compat 2.32 or newer,
-SDL3 with its GPU renderer, a working Vulkan driver, and libopenmpt (including
-development headers).
+SDL3 with its GPU renderer, a working Vulkan driver, Vulkan development headers/
+loader, `glslangValidator` (build-time only), and libopenmpt (including development
+headers). On Fedora the added build packages are `vulkan-headers`,
+`vulkan-loader-devel` and `glslang`. The compute shader is compiled into the binary;
+players do not need a shader compiler, CUDA, ROCm, or an AI model.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -159,14 +162,50 @@ artwork, not a new texture-upscaling pipeline.
   a session exists. Flight, projectiles, effects and damage timers pause in menus.
   Starting another game requires confirmation and resets objects, pickups,
   weapons, shields, route, tunnel state and active sounds.
-- **Options** changes sound/music volume (0–100%, in 25% steps) and switches
-  fullscreen/windowed mode. Settings last for the current process. Menu and level
+- **Options** changes sound/music volume (0–100%, in 25% steps), switches
+  fullscreen/windowed mode, and selects **Textures: Original / Enhanced**.
+  Texture mode is saved between launches; other settings last for the current process. Menu and level
   music use the original modules; muted tracks continue advancing.
 - **Instructions** lists the current bindings and links to all seven original
   manual pages. F1 in menus opens that manual. Historical ordering information
   is omitted from the menu.
 - **Credits** identifies the original game and this port. High scores and
   save/restore slots are not implemented or offered as working actions.
+
+### Enhanced textures
+
+The first launch prepares a local 4x texture cache with a Vulkan compute shader
+and displays a progress screen. Two edge-preserving Scale2x passes turn 64x64
+textures into 256x256 and 256x256 textures into 1024x1024. This is non-AI pixel-art
+scaling, not reconstructed detail or a high-resolution texture replacement pack.
+Enhanced is the default, with an immediate Original/Enhanced switch that does not
+restart the mission or reset gameplay.
+
+The cache and `textures.cfg` live in SDL's per-user preference directory
+(`~/.local/share/Velocitor/Velocitor/` on a typical Linux setup; Flatpak may relocate
+it). Original POD files are never modified. Cache keys include source pixels,
+dimensions, border mode and algorithm version; records also verify original input
+and output checksums. Changed sources produce new entries, and corrupt entries
+are reported and rebuilt. Later launches reuse the disk cache without dispatching
+the compute shader when all entries are present.
+
+Upscaling operates on palette indices before palette conversion and fog remapping.
+Transparent index zero remains transparent, without interpolated colored fringes.
+Clamped texture borders stay unchanged, preserving shared terrain edges. Terrain
+tiles and fog bands are scaled independently, not across atlas boundaries.
+Surface, sky, model, pickup, tunnel and explosion textures use the selected mode;
+menu artwork and the vector-style HUD retain their existing rendering.
+If initial cache preparation fails, a warning is shown and the game uses Original
+for that session; the next launch retries. Enhanced texture allocation/size-limit
+failures also show a warning, release enhanced GPU textures and keep Original
+active rather than presenting an incomplete enhanced scene.
+
+`texture_vulkan_scaling` compares GPU output byte-for-byte with a test-only CPU
+reference, checks palette/alpha preservation, unchanged borders, cache corruption
+recovery and cache reuse in a fresh process with Vulkan drivers disabled.
+`flight_vulkan_enhanced_textures` covers cold preparation, menu mode changes,
+campaign reloads and a warm-cache render. The check executable accepts
+`--texture-cache <directory>` to isolate these tests from personal settings.
 
 After departure, the planet preview and debrief show destroyed air/ground/organic
 targets and uniquely discovered tunnels. Continuing loads the next entry from

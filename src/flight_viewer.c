@@ -14,6 +14,7 @@
 #include "pickup.h"
 #include "cinematic.h"
 #include "frontend.h"
+#include "texture.h"
 #include "campaign.h"
 
 #include <SDL.h>
@@ -131,69 +132,103 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
                                     int size, const unsigned char *palette,
                                     const unsigned char *remap)
 {
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_RGBA32);
-    SDL_Texture *texture;
-    int x, y;
-    if (!surface) { fprintf(stderr, "Cannot create texture surface: %s\n", SDL_GetError()); return NULL; }
-    for (y = 0; y < size; ++y) {
-        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-        for (x = 0; x < size; ++x) {
-            unsigned index = data[y * size + x];
-            if (remap) index = remap[index];
-            memcpy(row + 4 * x, palette + index * 3, 3);
-            row[4 * x + 3] = 255;
-        }
+    unsigned char mapped[768];
+    if (remap) {
+        for (int i = 0; i < 256; ++i) memcpy(mapped + i * 3, palette + remap[i] * 3, 3);
+        palette = mapped;
     }
-    texture = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_FreeSurface(surface);
-    if (!texture) { fprintf(stderr, "Cannot create texture: %s\n", SDL_GetError()); return NULL; }
-    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
-        fprintf(stderr, "Cannot set texture filtering: %s\n", SDL_GetError());
-        SDL_DestroyTexture(texture);
-        return NULL;
-    }
-    return texture;
+    return tv_texture_indexed(renderer, data, size, size, palette, 0, 0);
+}
+
+static int texture_progress(void *context, size_t current, size_t total)
+{
+    SDL_Renderer *renderer = context;
+    int w, h;
+    float scale;
+    char count[64];
+    if (SDL_GetRendererOutputSize(renderer, &w, &h)) return 0;
+    scale = (float)fmin(w / 1280.0, h / 720.0);
+    snprintf(count, sizeof(count), "%zu / %zu", current, total);
+    if (SDL_SetRenderDrawColor(renderer, 4, 12, 14, 255) || SDL_RenderClear(renderer)
+        || !tv_hud_draw_text(renderer, w / 8, h / 2 - 100 * scale, 4 * scale,
+                             "PREPARING ENHANCED TEXTURES", (SDL_Color){172, 216, 164, 255})
+        || !tv_hud_draw_text(renderer, w / 8, h / 2 - 55 * scale, 2 * scale,
+                             "4X EDGE-PRESERVING - LOCAL CACHE", (SDL_Color){172, 216, 164, 255})
+        || !tv_hud_draw_text(renderer, w / 8, h / 2 + 40 * scale, 2 * scale,
+                             count, (SDL_Color){172, 216, 164, 255})
+        || SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255)
+        || SDL_RenderFillRect(renderer, &(SDL_Rect){w / 8, h / 2, (int)((w * 3 / 4) * current / total), 12}))
+        return 0;
+    SDL_RenderPresent(renderer);
+    return 1;
 }
 
 static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain, int fog_enabled)
 {
-    int width = 16 * TV_TILE_SIZE;
-    int height = (int)((terrain->texture_count + 15) / 16) * TV_FOG_LEVELS * TV_TILE_SIZE;
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
-    SDL_Texture *texture;
-    size_t i;
-    int level, x, y;
-    if (!surface) {
-        fprintf(stderr, "Cannot create terrain atlas surface: %s\n", SDL_GetError());
-        return NULL;
+    SDL_Texture *original = NULL, *enhanced = NULL;
+    SDL_RendererInfo info;
+    int columns = 16, passes = tv_texture_available() ? 2 : 1, original_ready = 0;
+    if (SDL_GetRendererInfo(renderer, &info)) return NULL;
+    if (passes == 2) {
+        columns = info.max_texture_width ? info.max_texture_width / (TV_TILE_SIZE * 4) : 64;
+        if (columns > 64) columns = 64;
+        if (columns < 1) { fprintf(stderr, "Renderer cannot hold enhanced terrain tiles\n"); return NULL; }
     }
-    for (i = 0; i < terrain->texture_count; ++i) {
-        for (level = 0; level < TV_FOG_LEVELS; ++level) {
-            for (y = 0; y < TV_TILE_SIZE; ++y) {
-                unsigned char *row = (unsigned char *)surface->pixels
-                    + ((i / 16 * TV_FOG_LEVELS + level) * TV_TILE_SIZE + y) * surface->pitch
-                    + (i % 16) * TV_TILE_SIZE * 4;
-                for (x = 0; x < TV_TILE_SIZE; ++x) {
-                    unsigned index = terrain->textures[i * TV_TILE_SIZE * TV_TILE_SIZE + y * TV_TILE_SIZE + x];
-                    if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
-                    memcpy(row + 4 * x, terrain->palette + index * 3, 3);
-                    row[4 * x + 3] = 255;
+    for (int pass = 0; pass < passes; ++pass) {
+        int side = TV_TILE_SIZE * (pass ? 4 : 1);
+        int width = columns * side;
+        int height = (int)((terrain->texture_count + columns - 1) / columns) * TV_FOG_LEVELS * side;
+        SDL_Surface *surface;
+        if ((info.max_texture_width && width > info.max_texture_width)
+            || (info.max_texture_height && height > info.max_texture_height)) {
+            fprintf(stderr, "Terrain atlas %dx%d exceeds renderer limit %dx%d\n",
+                    width, height, info.max_texture_width, info.max_texture_height); goto fail;
+        }
+        surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        if (!surface) { fprintf(stderr, "Cannot allocate terrain atlas: %s\n", SDL_GetError()); goto fail; }
+        for (size_t i = 0; i < terrain->texture_count; ++i) {
+            const unsigned char *indices = terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE;
+            unsigned char *scaled = NULL;
+            if (pass) {
+                /* Clamped borders leave shared terrain edges unchanged. */
+                scaled = tv_texture_scale_indices(indices, TV_TILE_SIZE, TV_TILE_SIZE, 0);
+                if (!scaled) { SDL_FreeSurface(surface); goto fail; }
+                indices = scaled;
+            }
+            for (int level = 0; level < TV_FOG_LEVELS; ++level) {
+                for (int y = 0; y < side; ++y) {
+                    unsigned char *row = (unsigned char *)surface->pixels
+                        + ((i / columns * TV_FOG_LEVELS + level) * side + y) * surface->pitch
+                        + (i % columns) * side * 4;
+                    for (int x = 0; x < side; ++x) {
+                        unsigned index = indices[y * side + x];
+                        if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
+                        memcpy(row + 4 * x, terrain->palette + index * 3, 3);
+                        row[4 * x + 3] = 255;
+                    }
                 }
             }
+            free(scaled);
         }
+        SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
+        SDL_FreeSurface(surface);
+        if (pass) enhanced = texture; else original = texture;
+        if (!texture || SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
+            fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError()); goto fail;
+        }
+        if (!pass) original_ready = 1;
     }
-    texture = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_FreeSurface(surface);
-    if (!texture) {
-        fprintf(stderr, "Cannot create terrain atlas texture: %s\n", SDL_GetError());
+    if (enhanced && !tv_texture_pair(original, enhanced)) goto fail;
+    return original;
+fail:
+    if (original_ready) {
+        SDL_DestroyTexture(enhanced);
+        if (tv_texture_disable_enhanced("Cannot allocate the enhanced terrain atlas")) return original;
+        SDL_DestroyTexture(original);
         return NULL;
     }
-    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
-        fprintf(stderr, "Cannot configure terrain atlas: %s\n", SDL_GetError());
-        SDL_DestroyTexture(texture);
-        return NULL;
-    }
-    return texture;
+    SDL_DestroyTexture(original); SDL_DestroyTexture(enhanced);
+    return NULL;
 }
 
 static int sky_load(const char *path, const char *level_name, SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture **sky)
@@ -301,7 +336,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             SDL_Rect sky_rect = {sx * sky_width - sky_offset,
                                  sy * height + sky_vertical_offset, sky_width, height};
             SDL_Point center = {width / 2 - sky_rect.x, height / 2 - sky_rect.y};
-            if (SDL_RenderCopyEx(renderer, sky, NULL, &sky_rect,
+            if (SDL_RenderCopyEx(renderer, tv_texture_resolve(sky), NULL, &sky_rect,
                                  camera->roll * 180.0 / 3.141592653589793,
                                  &center, SDL_FLIP_NONE) != 0) {
                 fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
@@ -974,6 +1009,7 @@ int main(int argc, char **argv)
     int check_cinematics = 0, cinematic_frames = 0, cinematic_departed = 0, cinematic_captured = 0;
     int frontend_enabled = 1, check_frontend = 0, frontend_stage = 0, frontend_frames = 0;
     int frontend_new_game = 0, frontend_music = -1;
+    int frontend_texture_mode = 0;
     unsigned tunnels_found = 0;
     TvFrontend front = {0};
     TvFlightCamera frontend_paused = {0};
@@ -994,6 +1030,7 @@ int main(int argc, char **argv)
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
     int software_check = 0;
+    const char *texture_cache = NULL;
     SDL_Texture *textures = NULL, *sky = NULL;
     TvModelScene *models = NULL;
     TvModelScene *tunnel_models = NULL;
@@ -1048,6 +1085,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--check-level")) check_level = 1;
         else if (!strcmp(argv[i], "--check-portals")) check_portals = 1;
         else if (!strcmp(argv[i], "--check-models")) check_models = 1;
+        else if (!strcmp(argv[i], "--texture-cache") && i + 1 < argc) texture_cache = argv[++i];
         else if (!strcmp(argv[i], "--level") && i + 1 < argc) level_name = argv[++i];
         else if (!strcmp(argv[i], "--check-cinematics")) check_cinematics = 1;
         else if (!strcmp(argv[i], "--check")) {
@@ -1185,7 +1223,29 @@ load_level:
             fprintf(stderr, "Cannot create %s renderer: %s\n",
                     software_check ? "test software" : "Vulkan GPU", SDL_GetError()); goto done;
         }
+        {
+            int prepare = 1;
+#ifdef TV_FLIGHT_CHECK
+            prepare = texture_cache != NULL;
+#endif
+            if (prepare) {
+                char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
+                int ready = preferences && tv_texture_init(preferences);
+                SDL_free(preferences);
+                if (ready) ready = tv_texture_prepare(startup_path, texture_progress, renderer)
+                    && tv_texture_prepare(path, texture_progress, renderer);
+                if (!ready) {
+                    if (texture_cache || SDL_QuitRequested()) goto done;
+                    fprintf(stderr, "Enhanced texture preparation failed; using original textures\n");
+                    if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Enhanced textures unavailable",
+                        "Could not prepare the enhanced texture cache. Original textures will be used.\n"
+                        "Check the application log for details. Preparation will be retried next time.", window)) goto done;
+                    tv_texture_shutdown();
+                }
+            }
+        }
     }
+    front.enhanced_textures = tv_texture_enabled();
     if (SDL_GetRendererOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
     }
@@ -1701,6 +1761,7 @@ load_level:
 run_loop:
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
+        front.enhanced_textures = tv_texture_enabled();
         SDL_Event event;
         const Uint8 *keys;
         Uint64 now = SDL_GetPerformanceCounter();
@@ -1745,7 +1806,23 @@ run_loop:
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 6 && front.screen == TV_FRONT_OPTIONS) {
                 if (front.music_volume != 0) { fprintf(stderr, "Music option was not applied\n"); goto done; }
-                key = SDLK_ESCAPE; ++frontend_stage;
+                if (tv_texture_available()) {
+                    frontend_texture_mode = front.enhanced_textures;
+                    if (!frontend_check_key(SDLK_DOWN) || !frontend_check_key(SDLK_DOWN)) goto done;
+                    key = SDLK_RETURN; frontend_stage = 60;
+                } else { key = SDLK_ESCAPE; ++frontend_stage; }
+            } else if (frontend_stage == 60 && front.screen == TV_FRONT_OPTIONS) {
+                if (front.enhanced_textures == frontend_texture_mode
+                    || tv_texture_enabled() != front.enhanced_textures) {
+                    fprintf(stderr, "Texture mode toggle was not applied\n"); goto done;
+                }
+                key = SDLK_RETURN; frontend_stage = 61;
+            } else if (frontend_stage == 61 && front.screen == TV_FRONT_OPTIONS) {
+                if (front.enhanced_textures != frontend_texture_mode
+                    || tv_texture_enabled() != front.enhanced_textures) {
+                    fprintf(stderr, "Texture mode restore was not applied\n"); goto done;
+                }
+                key = SDLK_ESCAPE; frontend_stage = 7;
             } else if (frontend_stage == 7 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 8 && front.screen == TV_FRONT_PLAY) {
@@ -1868,6 +1945,7 @@ run_loop:
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 int ww, wh;
                 int was_fullscreen = front.fullscreen;
+                int was_enhanced = front.enhanced_textures;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
@@ -1880,6 +1958,14 @@ run_loop:
                     accumulator = 0;
                 }
                 if (action == TV_FRONT_SETTINGS) {
+                    if (front.enhanced_textures != was_enhanced) {
+                        if (!tv_texture_select(front.enhanced_textures)) {
+                            front.enhanced_textures = was_enhanced;
+                            if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Texture setting unavailable",
+                                "Could not change texture mode. The previous mode is still active.\n"
+                                "Check the application log for details.", window)) goto done;
+                        }
+                    }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if (front.fullscreen != was_fullscreen
                         && SDL_SetWindowFullscreen(window, front.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)) {
@@ -2407,8 +2493,8 @@ release_level:
     tv_pickups_free(&tunnel_pickups);
     tv_pickups_free(&surface_pickups);
     tv_tunnel_flight_free(&tunnel);
-    if (sky) SDL_DestroyTexture(sky);
-    if (textures) SDL_DestroyTexture(textures);
+    if (sky) tv_texture_destroy(sky);
+    if (textures) tv_texture_destroy(textures);
     tv_objects_free(&objects);
     tv_objects_free(&tunnel_objects);
     tv_mission_free(&mission);
@@ -2439,6 +2525,7 @@ release_level:
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
             front.fullscreen = saved_fullscreen;
+            front.enhanced_textures = tv_texture_enabled();
             if (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)) goto done;
             front.screen = TV_FRONT_LEVEL_ERROR;
             SDL_strlcpy(front.load_error, level_name, sizeof(front.load_error));
@@ -2450,6 +2537,7 @@ release_level:
     tv_campaign_free(&campaign);
     tv_audio_free(audio);
     free(startup_path);
+    tv_texture_shutdown();
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();

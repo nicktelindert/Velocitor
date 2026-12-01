@@ -1,4 +1,5 @@
 #include "effects.h"
+#include "texture.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -27,16 +28,13 @@ TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTer
 {
     TvEffects *effects = calloc(1, sizeof(*effects));
     TvPod pod = {0};
-    SDL_Surface *surface = NULL;
     unsigned char pixels[4096];
-    int i, x, y, kind;
+    int i, kind;
     static const char *names[] = {"BLAST", "BIGEX", "BILLOW"};
     if (!effects) { fprintf(stderr, "Cannot allocate explosion effects\n"); return NULL; }
     if (!tv_pod_read(path, &pod)) {
         fprintf(stderr, "Cannot open explosion archive: %s\n", path); goto fail;
     }
-    surface = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) { fprintf(stderr, "Cannot allocate explosion image: %s\n", SDL_GetError()); goto fail; }
     for (kind = 0; kind < 3; ++kind) for (i = 0; i < FRAMES; ++i) {
         char name[33];
         const TvPodEntry *entry;
@@ -46,26 +44,14 @@ TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTer
             || !tv_pod_read_entry(path, entry, pixels, sizeof(pixels))) {
             fprintf(stderr, "Cannot load explosion image: %s\n", name); goto fail;
         }
-        for (y = 0; y < 64; ++y) {
-            unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-            for (x = 0; x < 64; ++x) {
-                unsigned index = pixels[y * 64 + x];
-                memcpy(row + x * 4, terrain->palette + index * 3, 3);
-                row[x * 4 + 3] = index ? 255 : 0;
-            }
-        }
-        effects->frames[kind][i] = SDL_CreateTextureFromSurface(renderer, surface);
-        if (!effects->frames[kind][i]
-            || SDL_SetTextureBlendMode(effects->frames[kind][i], SDL_BLENDMODE_BLEND)
-            || SDL_SetTextureScaleMode(effects->frames[kind][i], SDL_ScaleModeNearest)) {
+        effects->frames[kind][i] = tv_texture_indexed(renderer, pixels, 64, 64, terrain->palette, 1, 0);
+        if (!effects->frames[kind][i]) {
             fprintf(stderr, "Cannot create explosion texture: %s\n", SDL_GetError()); goto fail;
         }
     }
-    SDL_FreeSurface(surface);
     tv_pod_free(&pod);
     return effects;
 fail:
-    if (surface) SDL_FreeSurface(surface);
     tv_pod_free(&pod);
     tv_effects_free(effects);
     return NULL;
@@ -137,6 +123,6 @@ void tv_effects_free(TvEffects *effects)
     if (!effects) return;
     for (kind = 0; kind < 3; ++kind)
         for (i = 0; i < FRAMES; ++i)
-            if (effects->frames[kind][i]) SDL_DestroyTexture(effects->frames[kind][i]);
+            if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
     free(effects);
 }
