@@ -2,6 +2,7 @@
 #include "route.h"
 #include "weapon.h"
 #include "model_render.h"
+#include "text_resource.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -117,7 +118,7 @@ static int check_obstacle_texture(SDL_Renderer *renderer)
 {
     TvTunnelSegment segment = {.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
         .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096,
-        .obstacle = 19, .obstacle_texture = 1};
+        .obstacle = 11, .obstacle_texture = 1};
     TvTunnelFlight tunnel = {.tunnel = {&segment, 1}};
     TvFlightCamera camera = {.z = -1};
     SDL_Surface *surface;
@@ -140,15 +141,15 @@ static int check_obstacle_texture(SDL_Renderer *renderer)
     CHECK(obstacle != NULL);
     tunnel.textures[0] = wall;
     tunnel.textures[1] = obstacle;
-    tunnel.time = 0.5;
+    tunnel.time = 0.5 * TV_TUNNEL_GAME_SECOND;
     CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
     CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 139, 1, 1},
                                SDL_PIXELFORMAT_RGBA32, before, 4) == 0);
-    tunnel.time = 1;
+    tunnel.time = TV_TUNNEL_GAME_SECOND;
     CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
     CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 139, 1, 1},
                                SDL_PIXELFORMAT_RGBA32, after, 4) == 0);
-    CHECK(before[0] > 150 && abs((int)before[0] - (int)after[0]) <= 2);
+    CHECK(before[0] > 0 && after[0] > 0 && abs((int)before[0] - (int)after[0]) > 20);
     SDL_DestroyTexture(wall);
     SDL_DestroyTexture(obstacle);
     return 0;
@@ -202,6 +203,319 @@ static int check_near_wall(SDL_Renderer *renderer)
     return 0;
 }
 
+static int check_iris_shape(SDL_Renderer *renderer, const TvTunnelFlight *loaded)
+{
+    TvTunnelSegment segment = {.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
+        .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096,
+        .obstacle = 30, .obstacle_texture = 1};
+    TvTunnelFlight tunnel = {.tunnel = {&segment, 1}, .iris = {loaded->iris[0], loaded->iris[1]}};
+    TvFlightCamera camera = {.z = -2};
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+    unsigned char pixel[4];
+    CHECK(surface != NULL);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 0, 0, 0, 0)) == 0);
+    tunnel.textures[0] = SDL_CreateTextureFromSurface(renderer, surface);
+    CHECK(tunnel.textures[0] != NULL);
+    CHECK(SDL_SetTextureBlendMode(tunnel.textures[0], SDL_BLENDMODE_BLEND) == 0);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 251, 2, 3, 255)) == 0);
+    tunnel.textures[1] = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+    CHECK(tunnel.textures[1] != NULL);
+    CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){586, 384, 1, 1},
+                               SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 251);
+    tunnel.time = 2 * TV_TUNNEL_GAME_SECOND;
+    CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){586, 384, 1, 1},
+                               SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] != 251);
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){586, 310, 1, 1},
+                               SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(pixel[0] == 251);
+    SDL_DestroyTexture(tunnel.textures[0]);
+    SDL_DestroyTexture(tunnel.textures[1]);
+    return 0;
+}
+
+static int check_obstacle_rules(void)
+{
+    const struct { int type; double x, y, expected_x, expected_y; int hit; } cases[] = {
+        {0,.75,.75,.75,.75,0}, {1,.75,.75,.75,.75,0}, {3,.75,.75,.75,.75,0},
+        {4,0,.75,0,0,1}, {5,0,-.75,0,0,1}, {6,-.75,0,0,0,1}, {7,.75,0,0,0,1},
+        {8,-.75,0,0,0,1}, {9,.75,0,0,0,1}, {10,0,-.75,0,0,1}, {11,0,.75,0,0,1},
+        {12,0,.75,0,0,1}, {13,0,-.75,0,0,1}, {14,-.75,0,0,0,1}, {15,.75,0,0,0,1},
+        {16,.75,.75,.75,.75,0}, {17,.75,.75,.75,.75,0},
+        {18,.75,.75,.75,.125,1},
+        {19,.75,.75,.75,.5,1}, {20,.75,.75,.5,.75,1},
+        {21,0,.75,0,0,1}, {22,0,-.75,0,0,1}, {23,-.75,0,0,0,1}, {24,.75,0,0,0,1},
+        {25,.75,.75,0,0,1},
+        {26,0,.75,0,0,1}, {27,0,-.75,0,0,1}, {28,-.75,0,0,0,1}, {29,.75,0,0,0,1},
+        {30,.75,0,.25,0,1}
+    };
+    TvTunnelSegment segment = {.start_rx = 4096, .start_ry = 4096};
+    TvTunnelFlight tunnel = {.tunnel = {&segment, 1}, .time = TV_TUNNEL_GAME_SECOND};
+    size_t i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        TvFlightCamera p = {.x = cases[i].x, .y = cases[i].y, .z = .0625};
+        segment.obstacle = cases[i].type;
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0) == cases[i].hit);
+        CHECK(fabs(p.x - cases[i].expected_x) < 1e-8);
+        CHECK(fabs(p.y - cases[i].expected_y) < 1e-8);
+        p = (TvFlightCamera){.x = cases[i].x, .y = cases[i].y, .z = 0};
+        CHECK(!tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0));
+        p.z = .125;
+        CHECK(!tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0));
+    }
+    for (i = 4; i <= 7; ++i) {
+        TvFlightCamera p = {.z = .0625};
+        segment.obstacle = (int)i;
+        if (i < 6) p.y = i == 4 ? .125 : -.125;
+        else p.x = i == 6 ? -.125 : .125;
+        CHECK(!tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0));
+    }
+    for (i = 8; i <= 11; ++i) {
+        TvFlightCamera p = {.z = .0625};
+        double expected = i == 8 || i == 10 ? 1 : -1;
+        int phase;
+        segment.obstacle = (int)i;
+        for (phase = 0; phase <= 4; phase += 2) {
+            tunnel.time = phase * TV_TUNNEL_GAME_SECOND;
+            p.x = p.y = 0;
+            CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0) == (phase != 2));
+            if (i < 10) CHECK(p.x == (phase == 2 ? 0 : expected) && p.y == 0);
+            else CHECK(p.y == (phase == 2 ? 0 : expected) && p.x == 0);
+        }
+    }
+    {
+        TvFlightCamera p = {.x = .75, .z = .0625};
+        segment.obstacle = 18;
+        tunnel.time = 0;
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0));
+        CHECK(p.x == .125 && p.y == 0);
+        segment.obstacle = 19;
+        p = (TvFlightCamera){.y = .75, .z = .0625};
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0) && p.y == 0);
+        tunnel.phase[0] = .25;
+        p.y = .75;
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0) && p.y == .5);
+        tunnel.phase[0] = .5;
+        p.y = .75;
+        CHECK(!tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0));
+        tunnel.phase[0] = .75;
+        p.y = .75;
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0) && p.y == .5);
+        segment.obstacle = 25;
+        tunnel.phase[0] = .5;
+        CHECK(!tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0));
+        tunnel.phase[0] = 0;
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 0) && p.y == 0);
+    }
+    {
+        TvFlightCamera p = {.z = .0625};
+        segment.obstacle = 2;
+        segment.health = 65536;
+        for (i = 0; i < 3; ++i) {
+            CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 4096));
+            CHECK(segment.obstacle == 2 && segment.health == 65536 - (int)(i + 1) * 16384);
+        }
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, 4096));
+        CHECK(segment.obstacle == 3 && segment.health == 0 && tunnel.impact_count == 1);
+        CHECK(tunnel.impacts[0].destroyed && tunnel.impacts[0].size == 1);
+        CHECK(!tv_tunnel_obstacle_hit(&tunnel, 0, &p, 4096));
+        segment.obstacle = 2;
+        segment.health = INT32_MAX;
+        CHECK(tv_tunnel_obstacle_hit(&tunnel, 0, &p, INT32_MAX));
+        CHECK(segment.obstacle == 3 && segment.health == 0);
+    }
+    return 0;
+}
+
+static int shot_collision(void *context, const TvFlightCamera *previous,
+                           TvFlightCamera *position, int32_t damage)
+{
+    return tv_tunnel_projectile_hit(context, previous, position, damage);
+}
+
+static int check_obstacle_combat(void)
+{
+    TvTunnelSegment segments[3];
+    TvTunnelFlight tunnel = {.tunnel = {segments, 3}};
+    TvObjectDefinition definition = {0};
+    TvObject object = {.strength = 20000};
+    TvObjects objects = {.objects = &object, .object_count = 1,
+                          .definitions = &definition, .definition_count = 1};
+    TvWeaponTarget target = {.y = .5, .z = 1.2, .half_x = .02, .half_y = .02, .half_z = .02};
+    TvPlayerWeapon weapon = {0};
+    TvPlayerHealth health = {.shields = 65535};
+    TvFlightCamera player = {.y = .5, .z = 1.2};
+    TvFighterShot enemy;
+    size_t i;
+    for (i = 0; i < 3; ++i)
+        segments[i] = (TvTunnelSegment){.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
+            .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096};
+    segments[1].obstacle = 12;
+    weapon.shots[0] = (TvPlayerShot){.y = .5, .z = .9, .vz = 3, .active = 1};
+    CHECK(!tv_weapon_step_collide(&weapon, &objects, NULL, NULL, &target, NULL, .1,
+                                   shot_collision, &tunnel));
+    CHECK(!weapon.shots[0].active && object.strength == 20000);
+    target.z = .95;
+    weapon.shots[0] = (TvPlayerShot){.y = .5, .z = .9, .vz = 3, .active = 1};
+    CHECK(tv_weapon_step_collide(&weapon, &objects, NULL, NULL, &target, NULL, .1,
+                                  shot_collision, &tunnel) == 1);
+    CHECK(object.strength == 20000 - 4096);
+    enemy = (TvFighterShot){.y = .5, .z = .9, .vz = 3, .damage = 4096, .active = 1};
+    CHECK(!tv_fighter_shot_step_collide(&enemy, NULL, &player, &health, .1,
+                                        shot_collision, &tunnel));
+    CHECK(!enemy.active && health.shields == 65535);
+    player.z = .95;
+    enemy = (TvFighterShot){.y = .5, .z = .9, .vz = 3, .damage = 4096, .active = 1};
+    CHECK(tv_fighter_shot_step_collide(&enemy, NULL, &player, &health, .1,
+                                       shot_collision, &tunnel));
+    CHECK(health.shields == 65535 - 4096);
+    segments[1].obstacle = 2; segments[1].health = 32768;
+    objects.object_count = 0;
+    weapon.shots[0] = (TvPlayerShot){.z = .9, .vz = 3, .active = 1, .ion = 1};
+    CHECK(!tv_weapon_step_collide(&weapon, &objects, NULL, NULL, NULL, NULL, .1,
+                                   shot_collision, &tunnel));
+    CHECK(segments[1].obstacle == 3 && !weapon.shots[0].active);
+    return 0;
+}
+
+static int check_obstacle_paths(const TvTerrain *terrain)
+{
+    TvTunnelSegment segments[3];
+    TvTunnelFlight tunnel = {.tunnel = {segments, 3}};
+    TvFlightControls controls = {0};
+    TvFlightCamera start = {.y = .75, .z = .9}, end = {.y = .75, .z = 1.3};
+    size_t i;
+    for (i = 0; i < 3; ++i)
+        segments[i] = (TvTunnelSegment){.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
+            .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096};
+    segments[1].obstacle = 12;
+    CHECK(tv_tunnel_projectile_hit(&tunnel, &start, &end, 4096));
+    CHECK(end.z > 1 && end.z < 1.125 && tunnel.impact_count == 1);
+    start.z = 1.3; end = (TvFlightCamera){.y = .75, .z = .9};
+    CHECK(tv_tunnel_projectile_hit(&tunnel, &start, &end, 4096));
+    CHECK(end.z > 1 && end.z < 1.125);
+    start = (TvFlightCamera){.x = .1, .y = .1, .z = .9};
+    for (i = 16; i <= 17; ++i) {
+        segments[1].obstacle = (int)i;
+        end = (TvFlightCamera){.x = .1, .y = .1, .z = 1.3};
+        CHECK(!tv_tunnel_projectile_hit(&tunnel, &start, &end, 4096));
+    }
+    segments[1].obstacle = 2; segments[1].health = 100;
+    end = (TvFlightCamera){.z = .9};
+    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .1, 0, 0, 3));
+    CHECK(tunnel.contact && segments[1].obstacle == 3 && segments[1].health == 0);
+    {
+        TvPlayerHealth health = {.shields = 65535};
+        CHECK(tv_tunnel_player_damage(&tunnel, &health));
+        CHECK(health.shields == 65535 - 0x800 && health.grace == 1);
+        CHECK(!tv_tunnel_player_damage(&tunnel, &health));
+        health.grace = 0; health.invulnerable = 1;
+        CHECK(tv_tunnel_player_damage(&tunnel, &health));
+        CHECK(health.shields == 65535 - 0x800);
+        health.grace = 0; health.invulnerable = 0; health.shields = 1;
+        CHECK(tv_tunnel_player_damage(&tunnel, &health) && health.shields == 0);
+    }
+    segments[1].obstacle = 12;
+    end = (TvFlightCamera){.y = .5, .z = 1.2};
+    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .1, 0, 0, -3));
+    CHECK(tunnel.contact && fabs(end.y) < 1e-8);
+    end = (TvFlightCamera){.z = 1.01, .pitch = .5};
+    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .01, 0, 0, 1));
+    CHECK(tunnel.contact && end.y == 0);
+    segments[1].obstacle = 25;
+    tunnel.time = TV_TUNNEL_GAME_SECOND - .01;
+    end = (TvFlightCamera){.z = .5};
+    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .02, 0, 0, 0));
+    CHECK(tunnel.electric_sounds == 1);
+    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .02, 0, 0, 0));
+    CHECK(tunnel.electric_sounds == 1);
+    return 0;
+}
+
+static int check_obstacle_rendering(SDL_Renderer *renderer, const TvTunnelFlight *loaded)
+{
+    TvTunnelSegment segment = {.face_count = 4, .end_angle = 65536, .exit_end_angle = 65536,
+        .start_rx = 4096, .start_ry = 4096, .end_rx = 4096, .end_ry = 4096,
+        .obstacle_texture = 1, .rotation = 8192};
+    TvTunnelFlight tunnel = *loaded;
+    TvFlightCamera camera = {.z = -2};
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+    unsigned char image[192 * 192 * 4], on[4], off[4];
+    SDL_Texture *empty, *solid;
+    int type;
+    CHECK(surface != NULL);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 0, 0, 0, 0)) == 0);
+    empty = SDL_CreateTextureFromSurface(renderer, surface);
+    CHECK(empty && SDL_SetTextureBlendMode(empty, SDL_BLENDMODE_BLEND) == 0);
+    CHECK(SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 251, 2, 3, 255)) == 0);
+    solid = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+    CHECK(solid != NULL);
+    tunnel.tunnel = (TvTunnel){&segment, 1};
+    memset(tunnel.phase, 0, sizeof(tunnel.phase));
+    tunnel.textures[0] = empty;
+    tunnel.textures[1] = solid;
+    tunnel.time = TV_TUNNEL_GAME_SECOND;
+    for (type = 0; type <= 30; ++type) {
+        size_t i, colored = 0;
+        segment.obstacle = type;
+        CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){416, 288, 192, 192},
+                                   SDL_PIXELFORMAT_RGBA32, image, 192 * 4) == 0);
+        for (i = 0; i < 192 * 192; ++i)
+            if (image[i * 4] == 251 && image[i * 4 + 1] == 2 && image[i * 4 + 2] == 3) ++colored;
+        if (type >= 1 && type <= 24 && type != 3) CHECK(colored > 10);
+        if (type == 3) CHECK(colored == 0);
+    }
+    segment.obstacle = 25;
+    tunnel.time = 0;
+    CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){550,384,1,1}, SDL_PIXELFORMAT_RGBA32, on, 4) == 0);
+    tunnel.time = .5 * TV_TUNNEL_GAME_SECOND;
+    CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){550,384,1,1}, SDL_PIXELFORMAT_RGBA32, off, 4) == 0);
+    CHECK(memcmp(on, off, 3) != 0);
+    SDL_DestroyTexture(empty);
+    SDL_DestroyTexture(solid);
+    return 0;
+}
+
+static int check_shipped_tunnels(void)
+{
+    TvPod pod = {0};
+    size_t i, tunnels = 0;
+    uint32_t types = 0;
+    CHECK(tv_pod_read("TV/CDROM.POD", &pod));
+    for (i = 0; i < pod.entry_count; ++i) {
+        const char *name = pod.entries[i].name;
+        size_t length = strlen(name), j;
+        TextFile level = {0};
+        char line[128];
+        TvTunnel tunnel = {0};
+        if (strncmp(name, "LEVELS\\", 7) || length < 11 || strcmp(name + length - 4, ".LVL")) continue;
+        CHECK(tv_read_text("TV/CDROM.POD", &pod, name, &level));
+        for (j = 0; j < 3; ++j) CHECK(tv_next_line(&level, line, sizeof(line)));
+        free(level.data);
+        length = strlen(line);
+        if (length < 4 || SDL_strcasecmp(line + length - 4, ".TNL")) continue;
+        CHECK(tv_tunnel_load("TV/CDROM.POD", name + 7, &tunnel));
+        ++tunnels;
+        for (j = 0; j < tunnel.count; ++j) {
+            CHECK(tunnel.segments[j].obstacle >= 0 && tunnel.segments[j].obstacle <= 30);
+            types |= UINT32_C(1) << tunnel.segments[j].obstacle;
+        }
+        tv_tunnel_free(&tunnel);
+    }
+    CHECK(tunnels == 65 && types == UINT32_C(0x43fbfffd));
+    printf("Verified %zu shipped tunnel descriptors; obstacle mask 0x%08x\n", tunnels, types);
+    tv_pod_free(&pod);
+    return 0;
+}
+
 static int real_data(SDL_Renderer *renderer)
 {
     TvTunnelFlight tunnel = {0};
@@ -214,8 +528,40 @@ static int real_data(SDL_Renderer *renderer)
     unsigned char *pixels;
     size_t i, colored = 0, steps = 0;
     CHECK(terrain != NULL && tv_terrain_load("TV/CDROM.POD", terrain));
+    CHECK(check_shipped_tunnels() == 0);
     CHECK(tv_tunnel_flight_load(&tunnel, "TV/CDROM.POD", renderer, terrain));
+    memset(tunnel.phase, 0, sizeof(tunnel.phase));
     CHECK(tunnel.tunnel.count == 32 && tunnel.texture_count == 8);
+    CHECK(tunnel.jaw[0].vertex_count == 28 && tunnel.jaw[1].vertex_count == 28);
+    CHECK(tunnel.iris[0].vertex_count == 120 && tunnel.iris[1].vertex_count == 120);
+    CHECK(tunnel.jaw[0].faces[0].textured && !tunnel.jaw[0].faces[0].texture[0]);
+    CHECK(check_iris_shape(renderer, &tunnel) == 0);
+    CHECK(check_obstacle_rendering(renderer, &tunnel) == 0);
+    {
+        const TvTunnelSegment *s = &tunnel.tunnel.segments[4];
+        TvFlightCamera view = {.x = s->x0 / 4096.0, .y = s->y0 / 4096.0, .z = 3.2};
+        unsigned char before[96 * 96 * 4], after[96 * 96 * 4];
+        SDL_Rect area = {464, 336, 96, 96};
+        TvFlightCamera tooth = {.x = view.x, .y = view.y + s->start_ry / 4096.0 * 0.9, .z = 4.01};
+        TvFlightCamera side = tooth;
+        size_t changed = 0;
+        CHECK(s->obstacle == 19);
+        tunnel.time = 0;
+        CHECK(tv_tunnel_draw(&tunnel, renderer, &view));
+        CHECK(SDL_RenderReadPixels(renderer, &area, SDL_PIXELFORMAT_RGBA32, before, 96 * 4) == 0);
+        tunnel.time = TV_TUNNEL_GAME_SECOND;
+        CHECK(tv_tunnel_draw(&tunnel, renderer, &view));
+        CHECK(SDL_RenderReadPixels(renderer, &area, SDL_PIXELFORMAT_RGBA32, after, 96 * 4) == 0);
+        for (i = 0; i < 96 * 96; ++i)
+            if (memcmp(before + 4 * i, after + 4 * i, 4)) ++changed;
+        CHECK(changed > 200);
+        side.x += s->start_rx / 4096.0 * 0.5;
+        CHECK(!tv_tunnel_advance(&tunnel, terrain, &tooth, &controls, 0, 0, 0, 0));
+        CHECK(!tv_tunnel_advance(&tunnel, terrain, &side, &controls, 0, 0, 0, 0));
+        CHECK(fabs(tooth.y - view.y - s->start_ry / 8192.0) < 1e-8);
+        CHECK(fabs(side.y - tooth.y) < 1e-8);
+        tunnel.time = 0;
+    }
     {
         TvFlightCamera pickups[] = {
             {.x = 2476246.0 / 1048576, .y = 921536.0 / 1048576, .z = 31323274.0 / 1048576},
@@ -241,12 +587,25 @@ static int real_data(SDL_Renderer *renderer)
         tunnel.time = 0;
         CHECK(tv_tunnel_draw(&tunnel, renderer, &view));
         CHECK(SDL_RenderReadPixels(renderer, &area, SDL_PIXELFORMAT_RGBA32, before, 96 * 4) == 0);
-        tunnel.time = 2;
+        tunnel.time = 2 * TV_TUNNEL_GAME_SECOND;
         CHECK(tv_tunnel_draw(&tunnel, renderer, &view));
         CHECK(SDL_RenderReadPixels(renderer, &area, SDL_PIXELFORMAT_RGBA32, after, 96 * 4) == 0);
         for (i = 0; i < 96 * 96; ++i)
             if (memcmp(before + 4 * i, after + 4 * i, 4)) ++changed;
         CHECK(changed > 200);
+        {
+            double rx = s->start_rx / 4096.0, ry = s->start_ry / 4096.0;
+            TvFlightCamera axis = {.x = view.x + rx * 0.45, .y = view.y, .z = 13.01};
+            TvFlightCamera diagonal = axis, closed = axis;
+            diagonal.y += ry * 0.45;
+            CHECK(!tv_tunnel_advance(&tunnel, terrain, &axis, &controls, 0, 0, 0, 0));
+            CHECK(fabs(axis.x - view.x - rx * 0.45) < 1e-8);
+            CHECK(!tv_tunnel_advance(&tunnel, terrain, &diagonal, &controls, 0, 0, 0, 0));
+            CHECK(diagonal.x < axis.x - 0.01 * rx && diagonal.y < view.y + ry * 0.44);
+            tunnel.time = 0;
+            CHECK(!tv_tunnel_advance(&tunnel, terrain, &closed, &controls, 0, 0, 0, 0));
+            CHECK(hypot(closed.x - view.x, closed.y - view.y) < rx * 0.02);
+        }
         tunnel.time = 0;
     }
     {
@@ -385,6 +744,9 @@ int main(int argc, char **argv)
     SDL_Surface *surface;
     SDL_Renderer *renderer;
     CHECK(terrain != NULL);
+    CHECK(check_obstacle_rules() == 0);
+    CHECK(check_obstacle_combat() == 0);
+    CHECK(check_obstacle_paths(terrain) == 0);
     CHECK(tv_tunnel_surface_clearance(&tunnel, terrain, &camera) < 0);
     previous = camera;
     camera.pitch = 1;
@@ -417,7 +779,7 @@ int main(int argc, char **argv)
     tunnel.time = 0;
     controls = (TvFlightControls){0};
     CHECK(!tv_tunnel_advance(&tunnel, terrain, &camera, &controls, 0.1, 0, 0, 1));
-    CHECK(fabs(camera.y - 0.05) < 1e-8);
+    CHECK(fabs(camera.y - 0.1 / (2 * TV_TUNNEL_GAME_SECOND)) < 1e-8);
     CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
     surface = SDL_CreateRGBSurfaceWithFormat(0, 1024, 768, 32, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);

@@ -51,6 +51,14 @@ int main(int argc, char **argv)
         SDL_LockAudioDevice(real->device);
         CHECK(!real->voices[3].sound && real->voices[1].sound == &real->sounds[12]);
         SDL_UnlockAudioDevice(real->device);
+        tv_audio_play_scrape(real);
+        SDL_LockAudioDevice(real->device);
+        CHECK(real->voices[2].sound == &real->sounds[13]);
+        SDL_UnlockAudioDevice(real->device);
+        tv_audio_play_electric(real);
+        SDL_LockAudioDevice(real->device);
+        CHECK(real->voices[2].sound == &real->sounds[14]);
+        SDL_UnlockAudioDevice(real->device);
         if (argc > 2 && strcmp(argv[2], "--music") == 0) {
             double position;
             Sint16 music_buffer[44100 * 2];

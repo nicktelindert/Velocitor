@@ -131,6 +131,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_tunnel_entry COMMAND flight_viewer_check --check-tunnel)
         add_test(NAME flight_tunnel_entry_chase COMMAND flight_viewer_check --check-tunnel --third-person --test-mode)
         add_test(NAME flight_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
+        add_test(NAME flight_tunnel_pickups_chase COMMAND flight_viewer_check --check-pickups --third-person --test-mode)
         add_test(NAME flight_afterburner COMMAND flight_viewer_check --check-afterburner --test-mode)
         add_test(NAME flight_afterburner_chase COMMAND flight_viewer_check --check-afterburner --third-person --test-mode)
         if(TV_ENABLE_VULKAN_TESTS)
@@ -141,7 +142,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
         endif()
-        set_tests_properties(flight_tunnel_entry flight_tunnel_entry_chase flight_tunnel_pickups flight_afterburner flight_afterburner_chase PROPERTIES
+        set_tests_properties(flight_tunnel_entry flight_tunnel_entry_chase flight_tunnel_pickups flight_tunnel_pickups_chase flight_afterburner flight_afterburner_chase PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         set_tests_properties(flight_default_render flight_test_mode_default_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")

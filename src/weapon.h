@@ -50,5 +50,9 @@ void tv_weapon_clear_projectiles(TvPlayerWeapon *weapon);
 int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
                    TvTank *tanks, const TvWeaponTarget *targets,
                    const TvTerrain *terrain, double dt);
+int tv_weapon_step_collide(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
+                           TvTank *tanks, const TvWeaponTarget *targets,
+                           const TvTerrain *terrain, double dt,
+                           TvFlightCollision collision, void *context);
 
 #endif

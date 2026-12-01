@@ -116,7 +116,6 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             face->masked = op == 0x0f;
             face->color = color;
             memcpy(face->texture, texture, sizeof(texture));
-            if (face->textured && !texture[0]) goto invalid;
             for (i = 0; i < count; ++i) {
                 int64_t index = (int64_t)signed32(data + pos) - first;
                 if (index < 0 || (uint64_t)index >= model->vertex_count) goto invalid;

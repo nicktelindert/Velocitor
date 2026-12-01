@@ -44,5 +44,8 @@ void tv_fighter_shot_step(TvFighterShot *shot, const TvTerrain *terrain, double 
 void tv_player_health_step(TvPlayerHealth *health, double dt);
 int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
                                 const TvFlightCamera *player, TvPlayerHealth *health, double dt);
+int tv_fighter_shot_step_collide(TvFighterShot *shot, const TvTerrain *terrain,
+                                 const TvFlightCamera *player, TvPlayerHealth *health, double dt,
+                                 TvFlightCollision collision, void *context);
 
 #endif

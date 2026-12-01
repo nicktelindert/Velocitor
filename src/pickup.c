@@ -105,7 +105,7 @@ int tv_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
         }
         if (axis != 3) continue;
         if (p->type == 6) {
-            if (health->shields >= 60000) continue;
+            if (health->shields >= 60000 && !health->invulnerable) continue;
             health->shields = 65535;
         } else if (p->type == 2) {
             if (weapon->ion_ammo > INT32_MAX - 100) weapon->ion_ammo = INT32_MAX;

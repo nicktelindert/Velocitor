@@ -146,7 +146,8 @@ There is no full stop or reverse in normal flight.
 
 For damage-free testing, run `./build/flight_viewer --test-mode`.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
-enemy damage and combat remain enabled. Test mode also shows an FPS counter.
+enemy damage and combat remain enabled. Test mode also shows an FPS counter
+and lets you collect Shield Restore even with full shields.
 Omit the option for normal damage and no FPS counter.
 
 - Left/right arrows: turn.
@@ -190,11 +191,46 @@ the first tunnel segments. Crossing the entrance texture while facing into the
 terrain enters the tunnel. This rectangular trigger is an approximation, as
 are the exterior exit view, lighting and wall collision.
 Tunnel fighters use their original placements, models and weapon parameters, with
-approximate movement. Several obstacles are animated using approximate geometry;
-their collisions affect the aircraft but not projectiles. The two placed Arctic tunnel pickups restore shields or add ION ammunition;
+approximate movement. The biting jaws use the original `JAW1.BIN`/`JAW2.BIN`
+models; the iris morphs between `IRIS1.BIN` and `IRIS4.BIN`, opening with a
+twisting, rounded aperture. These models inherit each segment's obstacle texture.
+Obstacles use independent starting phases, a four-game-second movement cycle
+(one game second is approximately 0.98864 real seconds) and a 1/8-tile collision
+depth. Aircraft and both friendly and hostile shots use the same obstacle rules.
+Wall/obstacle contact deals 0x800 shield damage outside the damage grace period;
+test mode preserves the collision but suppresses player damage.
+
+The rules follow the independent
+[engine analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md):
+
+| Type (decimal) | Behavior |
+| --- | --- |
+| 0, 1, 3 | Empty, fixed frame, destroyed barrier; no obstacle push. Type 3 is not drawn. |
+| 2 | Solid barrier; loses four times projectile damage, changes to type 3 at zero HP with an explosion. Ship contact supplies 0x10000 damage. Blocks the view beyond it while intact. |
+| 4-7, 12-15 | Fixed half plates, with the original axis and threshold rules. |
+| 8-11 | Four sliding-door directions, translating both geometry and texture. |
+| 16-17 | Rotating half/three-quarter plates; the original collision switch does not block ships or shots. |
+| 18 | Fan body and rotating blade, with a rotating slot of half-width rx/8. |
+| 19-20 | Vertical/horizontal jaws; collision clamps the corresponding axis, not individual teeth. |
+| 21-24 | Original beam model in four orientations. |
+| 25 | Electric field: on for half of every game second, four animation frames, `ELECTRIC.WAV` when a visible field switches on. |
+| 26-29 | Collision aliases of 4-7; no separate drawing rule established by the reference analysis. |
+| 30 | Morphing iris; collision uses a circle with a maximum radius of rx/2, not the exact blade silhouette. |
+
+Tests cover these collision rules, cycle boundaries, texture translation,
+projectile blocking/target ordering, barrier destruction, contact damage,
+sound selection and the original model assets. They also scan the shipped tunnel
+descriptors for unsupported types (65 tunnel descriptors in the supplied 1.2
+archive). This is verification against the documented
+reverse engineering, not a DOSBox parity certification: fan model sizing, model
+placement, random-number sequence, wall collision, lighting and exact visual
+timing still require comparison with the running original. Beam-alias drawing
+remains unverified rather than inventing geometry.
+
+The two placed Arctic tunnel pickups restore shields or add ION ammunition;
 their original models, pickup sound and notifications are used. Shield Restore
-is not collected when shields are already at least 60000; this includes normal
-test-mode play with full shields. ION fires its
+is not collected when shields are already at least 60000, except in test mode.
+Collecting ION adds 100 rounds; press 2 to select it (1 selects Plasma). ION fires its
 original projectile with limited ammunition and reverts to Plasma when empty.
 Objects can also drop ION, shields or afterburner fuel according to their original
 drop chances and types. Surface drops are raised slightly above the original

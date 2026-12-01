@@ -41,6 +41,15 @@ int main(void)
     CHECK(model.faces[0].corners[1].vertex == 1 && model.faces[0].corners[1].u == 65536);
     CHECK(model.faces[0].corners[2].v == 131072);
     tv_model_free(&model);
+    {
+        unsigned char inherited[sizeof(data)];
+        memcpy(inherited, data, sizeof(data));
+        memmove(inherited + 56, inherited + 80, sizeof(data) - 80);
+        CHECK(tv_model_parse(inherited, sizeof(data) - 24, &model));
+        CHECK(model.faces[0].textured && !model.faces[0].texture[0]);
+        CHECK(model.faces[0].corners[1].u == 65536);
+        tv_model_free(&model);
+    }
     CHECK(!tv_model_parse(data, sizeof(data) - 1, &model));
     CHECK(model.vertices == NULL && model.faces == NULL);
     u32(data + 128, 7);

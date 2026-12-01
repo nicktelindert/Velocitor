@@ -13,6 +13,8 @@ void tv_audio_play_hit(TvAudio *audio);
 void tv_audio_play_player_shot(TvAudio *audio);
 void tv_audio_play_ion_shot(TvAudio *audio);
 void tv_audio_play_pickup(TvAudio *audio);
+void tv_audio_play_scrape(TvAudio *audio);
+void tv_audio_play_electric(TvAudio *audio);
 void tv_audio_afterburner(TvAudio *audio, int active);
 void tv_audio_free(TvAudio *audio);
 

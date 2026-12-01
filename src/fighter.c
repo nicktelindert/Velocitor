@@ -147,8 +147,9 @@ void tv_player_health_step(TvPlayerHealth *health, double dt)
     if (dt > 0) health->grace = fmax(0, health->grace - dt);
 }
 
-int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
-                                const TvFlightCamera *player, TvPlayerHealth *health, double dt)
+int tv_fighter_shot_step_collide(TvFighterShot *shot, const TvTerrain *terrain,
+                                const TvFlightCamera *player, TvPlayerHealth *health, double dt,
+                                TvFlightCollision collision, void *context)
 {
     int i;
     double step;
@@ -156,6 +157,15 @@ int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
     step = fmin(dt, 2.0 - shot->age) / 8.0;
     for (i = 0; i < 8; ++i) {
         double before = 0;
+        if (collision) {
+            TvFlightCamera start = {.x = shot->x, .y = shot->y, .z = shot->z};
+            TvFlightCamera end = {.x = shot->x + shot->vx * step,
+                .y = shot->y + shot->vy * step, .z = shot->z + shot->vz * step};
+            if (collision(context, &start, &end, shot->damage)) {
+                shot->active = 0;
+                return 0;
+            }
+        }
         if (player && !shot->proximity_played)
             before = hypot(hypot(delta(shot->x - player->x), delta(shot->z - player->z)),
                            shot->y - player->y);
@@ -190,6 +200,12 @@ int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
     shot->age += dt;
     if (shot->age >= 2.0) shot->active = 0;
     return 0;
+}
+
+int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
+                                const TvFlightCamera *player, TvPlayerHealth *health, double dt)
+{
+    return tv_fighter_shot_step_collide(shot, terrain, player, health, dt, NULL, NULL);
 }
 
 void tv_fighter_shot_step(TvFighterShot *shot, const TvTerrain *terrain, double dt)

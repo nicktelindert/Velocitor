@@ -3,6 +3,11 @@
 
 #include "flight.h"
 #include "tunnel.h"
+#include "model.h"
+#include "weapon.h"
+
+#define TV_TUNNEL_GAME_SECOND 0.98864
+enum { TV_TUNNEL_MAX_SEGMENTS = 90, TV_TUNNEL_EVENT_LIMIT = 256 };
 
 typedef struct {
     TvTunnelPortals portals;
@@ -10,6 +15,14 @@ typedef struct {
     SDL_Texture *textures[TV_MAX_TEXTURES];
     size_t texture_count;
     SDL_Texture *mouth, *exit_mouth;
+    TvModel jaw[2], iris[2];
+    TvModel fan[2], beam;
+    SDL_Texture *electric[4];
+    unsigned char palette[768];
+    double phase[TV_TUNNEL_MAX_SEGMENTS];
+    TvWeaponImpact impacts[TV_TUNNEL_EVENT_LIMIT];
+    size_t impact_count;
+    int contact, electric_sounds;
     int active;
     double time;
 } TvTunnelFlight;
@@ -25,6 +38,11 @@ int tv_tunnel_advance(TvTunnelFlight *flight, const TvTerrain *terrain, TvFlight
                       TvFlightControls *controls, double dt, double turn, double pitch, double speed);
 int tv_tunnel_contains(const TvTunnelFlight *flight, double x, double y, double z);
 void tv_tunnel_constrain_position(const TvTunnelFlight *flight, TvFlightCamera *camera);
+int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamera *position,
+                           int32_t damage);
+int tv_tunnel_projectile_hit(TvTunnelFlight *flight, const TvFlightCamera *previous,
+                             TvFlightCamera *position, int32_t damage);
+int tv_tunnel_player_damage(const TvTunnelFlight *flight, TvPlayerHealth *health);
 int tv_tunnel_draw(const TvTunnelFlight *flight, SDL_Renderer *renderer, const TvFlightCamera *camera);
 int tv_tunnel_draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                          const TvTerrain *terrain, const TvFlightCamera *camera);

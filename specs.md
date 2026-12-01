@@ -26,7 +26,11 @@ Daarnaast heb je .VOX en .POD, en .TVI bestanden. Wat is de rol van deze bestand
 De volledige game staat in de TV folder van het project. De TVI bestanden staan in een subdirectory van de TV map.
 
 
+### distributie
+Alle dependencies in een AppImage om dependency hell te voorkomen.
+
 ### Optionele extra doelen
 - upscalen van huidige textures
 - Kunnen we textures vervangen voor high resolution packs?
 - Kunnen we raytracing implementeren?
+- Compilen tegen de Steam Linux Runtime 2.0

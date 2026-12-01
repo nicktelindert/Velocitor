@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 13, AUDIO_CHANNELS = 4 };
+enum { SAMPLE_RATE = 44100, SAMPLE_COUNT = 15, AUDIO_CHANNELS = 4 };
 typedef struct {
     Uint8 *data;
     Uint32 length;
@@ -175,7 +175,8 @@ TvAudio *tv_audio_load(const char *path)
         "SOUND\\WHIZ3.WAV", "SOUND\\MISSILE.WAV", "SOUND\\EXP1.WAV",
         "SOUND\\EXP2.WAV", "SOUND\\EXP3.WAV", "SOUND\\EXP4.WAV", "SOUND\\EXP5.WAV",
         "SOUND\\LASER2.WAV", "SOUND\\LASER4.WAV", "SOUND\\POWER-1.WAV",
-        "SOUND\\BLAST7.WAV", "SOUND\\ENGINE4.WAV", "SOUND\\SHUT-DN7.WAV"
+        "SOUND\\BLAST7.WAV", "SOUND\\ENGINE4.WAV", "SOUND\\SHUT-DN7.WAV",
+        "SOUND\\SCRAPE.WAV", "SOUND\\ELECTRIC.WAV"
     };
     TvAudio *audio = calloc(1, sizeof(*audio));
     TvPod pod = {0};
@@ -216,6 +217,8 @@ static void play(TvAudio *audio, int voice, int sample, int left, int right)
 
 void tv_audio_play_ion_shot(TvAudio *audio) { play(audio, 0, 8, 63, 63); }
 void tv_audio_play_pickup(TvAudio *audio) { play(audio, 1, 9, 63, 63); }
+void tv_audio_play_scrape(TvAudio *audio) { play(audio, 2, 13, 63, 63); }
+void tv_audio_play_electric(TvAudio *audio) { play(audio, 2, 14, 63, 63); }
 void tv_audio_afterburner(TvAudio *audio, int active)
 {
     SDL_LockAudioDevice(audio->device);

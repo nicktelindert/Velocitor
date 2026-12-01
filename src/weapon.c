@@ -121,9 +121,9 @@ static int segment_box(double x, double y, double z, double dx, double dy, doubl
     return 1;
 }
 
-int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
+int tv_weapon_step_collide(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
                    TvTank *tanks, const TvWeaponTarget *targets,
-                   const TvTerrain *terrain, double dt)
+                   const TvTerrain *terrain, double dt, TvFlightCollision collision, void *context)
 {
     size_t i, j;
     int hits = 0;
@@ -145,6 +145,16 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
                 continue;
             closest = fraction;
             closest_index = j;
+        }
+        if (collision) {
+            double fraction = fmin(1, closest);
+            TvFlightCamera start = {.x = shot->x, .y = shot->y, .z = shot->z};
+            TvFlightCamera end = {.x = shot->x + dx * fraction, .y = shot->y + dy * fraction,
+                                  .z = shot->z + dz * fraction};
+            if (collision(context, &start, &end, shot->ion ? 8192 : 4096)) {
+                shot->active = 0;
+                continue;
+            }
         }
         {
             double distance = hypot(hypot(dx, dy), dz);
@@ -218,4 +228,10 @@ int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighte
             shot->active = 0;
     }
     return hits;
+}
+
+int tv_weapon_step(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter *fighters,
+                   TvTank *tanks, const TvWeaponTarget *targets, const TvTerrain *terrain, double dt)
+{
+    return tv_weapon_step_collide(weapon, objects, fighters, tanks, targets, terrain, dt, NULL, NULL);
 }

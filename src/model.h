@@ -8,6 +8,7 @@ typedef struct { uint32_t vertex; int32_t u, v; } TvModelCorner;
 typedef struct {
     size_t corner_count;
     TvModelCorner corners[8];
+    /* Empty for faces inheriting the caller's texture (e.g. tunnel obstacles). */
     char texture[17];
     int32_t color;
     int textured;

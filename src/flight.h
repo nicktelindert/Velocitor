@@ -9,6 +9,9 @@ typedef struct {
     double x, y, z, yaw, pitch, roll;
 } TvFlightCamera;
 
+typedef int (*TvFlightCollision)(void *context, const TvFlightCamera *previous,
+                                  TvFlightCamera *position, int32_t damage);
+
 typedef struct {
     double turn_input, pitch_input;
 } TvFlightControls;

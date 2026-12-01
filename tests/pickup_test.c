@@ -25,6 +25,14 @@ int main(int argc, char **argv)
     CHECK(weapon.ion_ammo == 100 && !weapon.selected_ion && !items[1].active);
     CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 0);
     {
+        TvPickup shield = {.x = 2, .y = 2, .z = 3, .radius = 0.1, .type = 6, .active = 1};
+        TvPickups full = {&shield, 1};
+        health.invulnerable = 1;
+        CHECK(tv_pickups_collect(&full, &player, &health, &weapon, &burner) == 7);
+        CHECK(health.shields == 65535 && !shield.active);
+        health.invulnerable = 0;
+    }
+    {
         TvPickup fuel = {.x = 0, .y = 2, .z = 3, .radius = 0.1, .type = 10, .active = 1};
         TvPickups dropped = {&fuel, 1};
         TvFlightCamera start = {.x = 255.8, .y = 2, .z = 3};
