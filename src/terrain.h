@@ -12,6 +12,8 @@ typedef struct {
     unsigned char palette[256 * 3];
     unsigned char fog[TV_FOG_LEVELS * TV_PALETTE_SIZE];
     unsigned char *textures;
+    unsigned char *texture_sources[TV_MAX_TEXTURES];
+    char texture_names[TV_MAX_TEXTURES][33];
     size_t texture_count;
 } TvTerrain;
 

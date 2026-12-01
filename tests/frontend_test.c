@@ -108,23 +108,12 @@ static int state_tests(void)
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_HELP);
-    key(&f, SDLK_RIGHT);
-    CHECK(f.page == 1);
-    key(&f, SDLK_LEFT);
-    key(&f, SDLK_LEFT);
-    CHECK(!f.page);
-    key(&f, SDLK_ESCAPE);
-    CHECK(f.screen == TV_FRONT_CONTROLS);
-    key(&f, SDLK_ESCAPE);
-    CHECK(f.screen == TV_FRONT_OPTIONS);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 4);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
-    CHECK(f.screen == TV_FRONT_HELP && f.help_parent == TV_FRONT_OPTIONS);
+    CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);
     key(&f, SDLK_F1);
-    CHECK(f.help_parent == TV_FRONT_OPTIONS);
-    key(&f, SDLK_ESCAPE);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 1);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 5);
     key(&f, SDLK_ESCAPE);
     CHECK(f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_ESCAPE);
@@ -132,6 +121,14 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_n) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_ESCAPE);
     CHECK(key(&f, SDLK_y) == TV_FRONT_EXIT);
+    f.screen = TV_FRONT_FLIGHT;
+    tv_frontend_controls(&f);
+    CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_FLIGHT);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
+    tv_frontend_controls(&f);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
+    tv_frontend_controls(&f);
+    CHECK(key(&f, SDLK_F1) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
     f.has_next = 1;
     tv_frontend_complete(&f, (TvDebrief){0});
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEXT_LEVEL && f.screen == TV_FRONT_DEBRIEF);
@@ -232,12 +229,6 @@ static int render_size(int width, int height, int vulkan, const char *output)
         }
         CHECK(nonblack > (size_t)width * height / (i <= TV_FRONT_LOGO ? 100 : 5));
         if (output && width == 1920 && i == TV_FRONT_MAIN) CHECK(!SDL_SaveBMP(surface, output));
-        SDL_RenderPresent(renderer);
-    }
-    for (i = 0; i < 7; ++i) {
-        f.screen = TV_FRONT_HELP;
-        f.page = i;
-        CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
         SDL_RenderPresent(renderer);
     }
     f.screen = TV_FRONT_BRIEFING;

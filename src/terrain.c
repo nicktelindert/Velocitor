@@ -48,7 +48,7 @@ static int read_resource(const char *path, const TvPod *pod, const char *name,
 }
 
 static int read_texture(const char *path, const TvPod *pod, const char *name,
-                        unsigned char *out)
+                        unsigned char *out, unsigned char **native)
 {
     const TvPodEntry *entry = tv_pod_find(pod, name);
     unsigned char *source;
@@ -71,7 +71,7 @@ static int read_texture(const char *path, const TvPod *pod, const char *name,
     for (y = 0; y < TV_TILE_SIZE; ++y)
         for (x = 0; x < TV_TILE_SIZE; ++x)
             out[y * TV_TILE_SIZE + x] = source[(y * 4) * 256 + x * 4];
-    free(source);
+    *native = source;
     return 1;
 }
 
@@ -168,8 +168,9 @@ int tv_terrain_load_level(const char *path, const char *level_name, TvTerrain *t
             fprintf(stderr, "Invalid texture name at index %zu\n", i);
             goto done;
         }
-        if (!read_texture(path, &pod, name,
-                          terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE)) goto done;
+        strcpy(terrain->texture_names[i], name);
+        if (!read_texture(path, &pod, name, terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE,
+                          &terrain->texture_sources[i])) goto done;
     }
     for (i = 0; i < sizeof(terrain->tiles); ++i) {
         if (terrain->tiles[i] >= terrain->texture_count) {
@@ -189,6 +190,7 @@ done:
 void tv_terrain_free(TvTerrain *terrain)
 {
     if (terrain != NULL) {
+        for (size_t i = 0; i < TV_MAX_TEXTURES; ++i) free(terrain->texture_sources[i]);
         free(terrain->textures);
         memset(terrain, 0, sizeof(*terrain));
     }

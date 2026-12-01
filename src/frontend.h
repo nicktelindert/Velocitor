@@ -7,7 +7,7 @@
 typedef enum {
     TV_FRONT_PUBLISHER, TV_FRONT_LOGO, TV_FRONT_TITLE,
     TV_FRONT_MAIN, TV_FRONT_PLAY, TV_FRONT_OPTIONS, TV_FRONT_CONTROLS,
-    TV_FRONT_HELP, TV_FRONT_CREDITS,
+    TV_FRONT_CREDITS,
     TV_FRONT_QUIT, TV_FRONT_RETURN, TV_FRONT_RESTART,
     TV_FRONT_STORY, TV_FRONT_BRIEFING, TV_FRONT_TACTICAL,
     TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR
@@ -24,9 +24,8 @@ typedef struct {
 
 typedef struct {
     TvFrontendScreen screen;
-    TvFrontendScreen help_parent;
     TvFrontendScreen controls_parent;
-    int selection, page, has_game, help_selection;
+    int selection, page, has_game, controls_selection;
     int sound_volume, music_volume, fullscreen, enhanced_textures;
     int has_next;
     char level_name[64], briefing_file[64];
@@ -36,7 +35,7 @@ typedef struct {
     const TvObjects *objects;
     char *story, *briefing;
     char briefing_model[32], briefing_texture[32];
-    SDL_Texture *pictures[6], *help[7];
+    SDL_Texture *pictures[5];
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;
@@ -53,6 +52,7 @@ TvFrontendAction tv_frontend_event(TvFrontend *front, const SDL_Event *event,
                                     int width, int height);
 TvFrontendAction tv_frontend_step(TvFrontend *front, double dt);
 void tv_frontend_return(TvFrontend *front);
+void tv_frontend_controls(TvFrontend *front);
 void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
 void tv_frontend_begin_level(TvFrontend *front, int show_briefing);
 int tv_frontend_draw(const TvFrontend *front, SDL_Renderer *renderer,

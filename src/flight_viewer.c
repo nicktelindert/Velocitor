@@ -148,16 +148,18 @@ static int texture_progress(void *context, size_t current, size_t total)
     char count[64];
     if (SDL_GetRendererOutputSize(renderer, &w, &h)) return 0;
     scale = (float)fmin(w / 1280.0, h / 720.0);
-    snprintf(count, sizeof(count), "%zu / %zu", current, total);
+    if (total) snprintf(count, sizeof(count), "%zu / %zu", current, total);
+    else snprintf(count, sizeof(count), "%zu TEXTURES READY", current);
     if (SDL_SetRenderDrawColor(renderer, 4, 12, 14, 255) || SDL_RenderClear(renderer)
         || !tv_hud_draw_text(renderer, w / 8, h / 2 - 100 * scale, 4 * scale,
                              "PREPARING ENHANCED TEXTURES", (SDL_Color){172, 216, 164, 255})
         || !tv_hud_draw_text(renderer, w / 8, h / 2 - 55 * scale, 2 * scale,
-                             "4X EDGE-PRESERVING - LOCAL CACHE", (SDL_Color){172, 216, 164, 255})
+                             "PROCEDURAL TERRAIN + AI MODELS - ESC TO CANCEL", (SDL_Color){172, 216, 164, 255})
         || !tv_hud_draw_text(renderer, w / 8, h / 2 + 40 * scale, 2 * scale,
                              count, (SDL_Color){172, 216, 164, 255})
         || SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255)
-        || SDL_RenderFillRect(renderer, &(SDL_Rect){w / 8, h / 2, (int)((w * 3 / 4) * current / total), 12}))
+        || SDL_RenderFillRect(renderer, &(SDL_Rect){w / 8, h / 2,
+            total ? (int)((w * 3 / 4) * current / total) : (int)((w * 3 / 4) * ((current % 20) + 1) / 20), 12}))
         return 0;
     SDL_RenderPresent(renderer);
     return 1;
@@ -190,23 +192,35 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
             const unsigned char *indices = terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE;
             unsigned char *scaled = NULL;
             if (pass) {
-                /* Clamped borders leave shared terrain edges unchanged. */
-                scaled = tv_texture_scale_indices(indices, TV_TILE_SIZE, TV_TILE_SIZE, 0);
+                scaled = tv_texture_terrain(terrain, i);
                 if (!scaled) { SDL_FreeSurface(surface); goto fail; }
-                indices = scaled;
             }
             for (int level = 0; level < TV_FOG_LEVELS; ++level) {
+                unsigned char *fogged = NULL;
+                if (pass) {
+                    fogged = malloc((size_t)side * side * 4);
+                    if (!fogged) {
+                        fprintf(stderr, "Cannot allocate procedural terrain fog buffer\n");
+                        free(scaled); SDL_FreeSurface(surface); goto fail;
+                    }
+                    if (fog_enabled)
+                        tv_texture_fog(scaled, fogged, (size_t)side * side, terrain->palette,
+                                       terrain->fog + level * TV_PALETTE_SIZE);
+                    else memcpy(fogged, scaled, (size_t)side * side * 4);
+                }
                 for (int y = 0; y < side; ++y) {
                     unsigned char *row = (unsigned char *)surface->pixels
                         + ((i / columns * TV_FOG_LEVELS + level) * side + y) * surface->pitch
                         + (i % columns) * side * 4;
-                    for (int x = 0; x < side; ++x) {
+                    if (pass) memcpy(row, fogged + (size_t)y * side * 4, (size_t)side * 4);
+                    else for (int x = 0; x < side; ++x) {
                         unsigned index = indices[y * side + x];
                         if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
                         memcpy(row + 4 * x, terrain->palette + index * 3, 3);
                         row[4 * x + 3] = 255;
                     }
                 }
+                free(fogged);
             }
             free(scaled);
         }
@@ -1010,6 +1024,8 @@ int main(int argc, char **argv)
     int frontend_enabled = 1, check_frontend = 0, frontend_stage = 0, frontend_frames = 0;
     int frontend_new_game = 0, frontend_music = -1;
     int frontend_texture_mode = 0;
+    double texture_notice_time = 0;
+    const char *texture_notice = NULL;
     unsigned tunnels_found = 0;
     TvFrontend front = {0};
     TvFlightCamera frontend_paused = {0};
@@ -1232,14 +1248,13 @@ load_level:
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
                 SDL_free(preferences);
-                if (ready) ready = tv_texture_prepare(startup_path, texture_progress, renderer)
-                    && tv_texture_prepare(path, texture_progress, renderer);
+                if (ready) ready = tv_texture_start(window, texture_progress, renderer);
                 if (!ready) {
                     if (texture_cache || SDL_QuitRequested()) goto done;
-                    fprintf(stderr, "Enhanced texture preparation failed; using original textures\n");
-                    if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Enhanced textures unavailable",
-                        "Could not prepare the enhanced texture cache. Original textures will be used.\n"
-                        "Check the application log for details. Preparation will be retried next time.", window)) goto done;
+                    fprintf(stderr, "AI texture setup failed; using original textures\n");
+                    if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "AI textures unavailable",
+                        "Could not initialize AI textures. Original textures will be used.\n"
+                        "Check the application log for details. Setup will be retried next time.", window)) goto done;
                     tv_texture_shutdown();
                 }
             }
@@ -1843,7 +1858,31 @@ run_loop:
             } else if (frontend_stage == 11 && front.screen == TV_FRONT_FLIGHT
                        && cinema.phase == TV_CINEMATIC_FLIGHT) {
                 frontend_paused = camera;
-                key = SDLK_ESCAPE; ++frontend_stage;
+                key = SDLK_F1; frontend_stage = 62;
+            } else if (frontend_stage == 62 && front.screen == TV_FRONT_CONTROLS && front.time > .2) {
+                if (memcmp(&camera, &frontend_paused, sizeof(camera))) {
+                    fprintf(stderr, "Flight advanced while controls were open\n"); goto done;
+                }
+                key = SDLK_F1; frontend_stage = 63;
+            } else if (frontend_stage == 63 && front.screen == TV_FRONT_FLIGHT) {
+                if (tv_texture_available()) {
+                    frontend_texture_mode = tv_texture_enabled();
+                    key = SDLK_F6; frontend_stage = 64;
+                } else {
+                    frontend_paused = camera;
+                    key = SDLK_ESCAPE; frontend_stage = 12;
+                }
+            } else if (frontend_stage == 64 && front.screen == TV_FRONT_FLIGHT) {
+                if (tv_texture_enabled() == frontend_texture_mode || texture_notice_time <= 0) {
+                    fprintf(stderr, "Flight texture shortcut did not toggle or display notice\n"); goto done;
+                }
+                key = SDLK_F6; frontend_stage = 65;
+            } else if (frontend_stage == 65 && front.screen == TV_FRONT_FLIGHT) {
+                if (tv_texture_enabled() != frontend_texture_mode) {
+                    fprintf(stderr, "Flight texture shortcut did not restore mode\n"); goto done;
+                }
+                frontend_paused = camera;
+                key = SDLK_ESCAPE; frontend_stage = 12;
             } else if (frontend_stage == 12 && front.screen == TV_FRONT_RETURN && front.time > .2) {
                 if (memcmp(&camera, &frontend_paused, sizeof(camera))) {
                     fprintf(stderr, "Flight advanced while paused\n"); goto done;
@@ -1963,7 +2002,8 @@ run_loop:
                             front.enhanced_textures = was_enhanced;
                             if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Texture setting unavailable",
                                 "Could not change texture mode. The previous mode is still active.\n"
-                                "Check the application log for details.", window)) goto done;
+                                "AI requires the local x4plus runtime and startup consent.\n"
+                                "See README setup instructions and the application log.", window)) goto done;
                         }
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
@@ -1979,6 +2019,22 @@ run_loop:
                 continue;
             }
             if (event.type == SDL_KEYDOWN && event.key.keysym.sym == cinematic_skip_key) continue;
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F1) {
+                tv_frontend_controls(&front);
+                front.held_key = SDLK_F1;
+                flight_controls = (TvFlightControls){0};
+                accumulator = 0;
+                continue;
+            }
+            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F6) {
+                if (tv_texture_select(!tv_texture_enabled())) {
+                    front.enhanced_textures = tv_texture_enabled();
+                    texture_notice = front.enhanced_textures ? "TEXTURES: ENHANCED" : "TEXTURES: ORIGINAL";
+                } else texture_notice = "TEXTURE SWITCH FAILED - SEE LOG";
+                texture_notice_time = 2.5;
+                continue;
+            }
             if (event.type == SDL_KEYDOWN && !event.key.repeat
                 && (cinema.phase == TV_CINEMATIC_ARRIVAL || cinema.phase == TV_CINEMATIC_DEPARTURE)
                 && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_F1
@@ -2040,6 +2096,8 @@ run_loop:
         }
         if (frontend_enabled) {
             int menu_music = front.screen <= TV_FRONT_RESTART || front.screen == TV_FRONT_LEVEL_ERROR;
+            if (front.screen == TV_FRONT_CONTROLS && front.controls_parent == TV_FRONT_FLIGHT)
+                menu_music = 0;
             if (audio) {
                 tv_audio_pause_effects(audio, front.screen != TV_FRONT_FLIGHT);
                 if (!no_music && front.screen >= TV_FRONT_MAIN && menu_music != frontend_music) {
@@ -2390,6 +2448,12 @@ run_loop:
             || !tv_notice_draw(notice, renderer, cinema.phase == TV_CINEMATIC_COMPLETE
                                 ? TV_ROUTE_MISSION_COMPLETE : cinematic ? TV_ROUTE_NO_NOTICE : route.notice)
             || (test_mode && !tv_hud_draw_fps(renderer, fps))) goto done;
+        if (texture_notice_time > 0) {
+            float scale = (float)fmin(camera.width / 1280.0, camera.height / 720.0);
+            if (!tv_hud_draw_text(renderer, 40 * scale, camera.height * .25f,
+                                 3 * scale, texture_notice, (SDL_Color){226, 137, 65, 255})) goto done;
+            texture_notice_time = fmax(0, texture_notice_time - dt);
+        }
         if (check_performance && performance_frames >= 10)
             performance_overlay += SDL_GetPerformanceCounter() - phase;
         }
@@ -2516,6 +2580,8 @@ release_level:
         sky = textures = NULL;
         effects = NULL; notice = NULL;
         cinema = (TvCinematic){0};
+        texture_notice_time = 0;
+        texture_notice = NULL;
         cinematic_skip_key = SDLK_UNKNOWN;
         memset(pickup_radii, 0, sizeof(pickup_radii));
         if (reload_level < 0) {

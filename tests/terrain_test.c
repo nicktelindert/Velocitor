@@ -147,6 +147,10 @@ int main(void)
     CHECK(terrain->tiles[123] == 1 && terrain->palette[3] == 137);
     CHECK(terrain->textures[5] == 1);
     CHECK(terrain->textures[4096 + 64 + 2] == 42);
+    CHECK(!terrain->texture_sources[0] && terrain->texture_sources[1]);
+    CHECK(!strcmp(terrain->texture_names[0], "ART\\ONE.RAW"));
+    CHECK(!strcmp(terrain->texture_names[1], "ART\\TWO.RAW"));
+    CHECK(!memcmp(terrain->texture_sources[1], two, sizeof(two)));
     {
         unsigned char sky_palette[768] = {0};
         size_t index;
@@ -156,6 +160,7 @@ int main(void)
         CHECK(memcmp(terrain->palette + 240 * 3, sky_palette + 192 * 3, 48) == 0);
     }
     tv_terrain_free(terrain);
+    CHECK(!terrain->texture_sources[1] && !terrain->textures && !terrain->texture_count);
 
     fog[256 + 42] = 123;
     CHECK(write_pod(path, fog_resources, sizeof(fog_resources) / sizeof(fog_resources[0])));

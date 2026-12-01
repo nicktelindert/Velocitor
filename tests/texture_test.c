@@ -1,171 +1,229 @@
 #include "texture.h"
 
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #c, SDL_GetError()); return 1; \
 } } while (0)
 
-static unsigned char sample(const unsigned char *source, int w, int h, int x, int y, int wrap)
+static int fog_checks(void)
 {
-    if (wrap) { x = (x + w) % w; y = (y + h) % h; }
-    else {
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (x >= w) x = w - 1;
-        if (y >= h) y = h - 1;
+    unsigned char palette[768], identity[256], solid[256], rgba[16], output[16];
+    for (int i = 0; i < 256; ++i) {
+        palette[i * 3] = palette[i * 3 + 1] = palette[i * 3 + 2] = (unsigned char)i;
+        identity[i] = (unsigned char)i; solid[i] = 100;
     }
-    return source[y * w + x];
-}
-
-static void scale2(const unsigned char *source, unsigned char *out, int w, int h, int wrap)
-{
-    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-        unsigned char b = sample(source, w, h, x, y - 1, wrap);
-        unsigned char d = sample(source, w, h, x - 1, y, wrap);
-        unsigned char e = sample(source, w, h, x, y, wrap);
-        unsigned char f = sample(source, w, h, x + 1, y, wrap);
-        unsigned char k = sample(source, w, h, x, y + 1, wrap);
-        int p = (y * 2) * w * 2 + x * 2;
-        out[p] = b != k && d != f && d == b ? d : e;
-        out[p + 1] = b != k && d != f && b == f ? f : e;
-        out[p + w * 2] = b != k && d != f && d == k ? d : e;
-        out[p + w * 2 + 1] = b != k && d != f && k == f ? f : e;
-    }
-}
-
-static int scaling_checks(void)
-{
-    unsigned char source[256 * 256], intermediate[512 * 512], expected[1024 * 1024];
-    const int sizes[][2] = {{1,1}, {7,9}, {64,64}, {256,256}};
-    for (size_t t = 0; t < sizeof(sizes) / sizeof(sizes[0]); ++t) {
-        int w = sizes[t][0], h = sizes[t][1];
-        size_t count = (size_t)w * h;
-        for (size_t i = 0; i < count; ++i) source[i] = (unsigned char)((i % 7 + i / w % 5) % 4);
-        for (int wrap = 0; wrap < 2; ++wrap) {
-            unsigned char *actual;
-            scale2(source, intermediate, w, h, wrap);
-            scale2(intermediate, expected, w * 2, h * 2, wrap);
-            actual = tv_texture_scale_indices(source, w, h, wrap);
-            CHECK(actual && !memcmp(actual, expected, count * 16));
-            free(actual);
-            if (!wrap) {
-                for (int x = 0; x < w * 4; ++x) {
-                    CHECK(expected[x] == source[x / 4]);
-                    CHECK(expected[(h * 4 - 1) * w * 4 + x] == source[(h - 1) * w + x / 4]);
-                }
-                for (int y = 0; y < h * 4; ++y) {
-                    CHECK(expected[y * w * 4] == source[y / 4 * w]);
-                    CHECK(expected[y * w * 4 + w * 4 - 1] == source[y / 4 * w + w - 1]);
-                }
-            }
-        }
+    for (int i = 0; i < 16; ++i) rgba[i] = (unsigned char)(i * 13);
+    tv_texture_fog(rgba, output, 4, palette, identity);
+    CHECK(!memcmp(rgba, output, sizeof(rgba)));
+    tv_texture_fog(rgba, output, 4, palette, solid);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(output[i * 4] == 100 && output[i * 4 + 1] == 100 && output[i * 4 + 2] == 100);
+        CHECK(output[i * 4 + 3] == rgba[i * 4 + 3]);
     }
     return 0;
 }
 
-static int rendering_checks(void)
+static Uint32 cancel_inference(Uint32 interval, void *context)
 {
-    unsigned char source[9] = {0,1,1,1,1,2,1,2,2}, palette[768] = {0};
-    SDL_Surface *surface;
-    SDL_Renderer *renderer;
-    SDL_Texture *texture, *enhanced;
-    unsigned char pixels[12 * 12 * 4], *indices;
-    int w, h;
-    palette[3] = 230; palette[7] = 200;
+    SDL_Event event;
+    (void)interval;
+    if (access(context, F_OK)) return 10;
+    SDL_zero(event); event.type = SDL_KEYDOWN; event.key.keysym.sym = SDLK_ESCAPE;
+    if (SDL_PushEvent(&event) != 1) fprintf(stderr, "Cannot queue AI cancellation: %s\n", SDL_GetError());
+    return 0;
+}
+
+static int inference_checks(const char *root, const char *runtime, const char *fixture)
+{
+    unsigned char source[16 * 16], palette[768], changed_palette[768];
+    unsigned char *base, *cached, *masked, *changed;
+    char link[1024];
+    for (int i = 0; i < 256; ++i) {
+        palette[i * 3] = (unsigned char)i;
+        palette[i * 3 + 1] = (unsigned char)(255 - i);
+        palette[i * 3 + 2] = (unsigned char)(i / 2);
+        source[i] = (unsigned char)((i % 16 + i / 16 * 7) % 256);
+    }
+    CHECK(snprintf(link, sizeof(link), "%s/runtime", root) < (int)sizeof(link));
+    CHECK(!symlink(runtime, link) && !setenv("TV_AI_RUNTIME", link, 1));
+    CHECK(tv_texture_init(root) && !tv_texture_enabled());
+    CHECK(tv_texture_authorize() && tv_texture_available() && tv_texture_select(1));
+    base = tv_texture_enhance(source, 16, 16, palette, 0);
+    CHECK(base);
+    cached = tv_texture_enhance(source, 16, 16, palette, 0);
+    CHECK(cached && !memcmp(base, cached, 64 * 64 * 4));
+    free(cached);
+    masked = tv_texture_enhance(source, 16, 16, palette, 1);
+    CHECK(masked);
+    for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+        int i = y * 64 + x, index = source[y / 4 * 16 + x / 4];
+        CHECK(base[i * 4 + 3] == 255);
+        CHECK(masked[i * 4 + 3] == (index ? 255 : 0));
+    }
+    memcpy(changed_palette, palette, 768);
+    for (int i = 0; i < 768; ++i) changed_palette[i] /= 2;
+    changed = tv_texture_enhance(source, 16, 16, changed_palette, 0);
+    CHECK(changed && memcmp(changed, base, 64 * 64 * 4));
+    free(changed);
+    TvTerrain *native = calloc(1, sizeof(*native));
+    CHECK(native);
+    native->texture_count = 1;
+    native->texture_sources[0] = malloc(65536);
+    native->textures = malloc(4096);
+    CHECK(native->texture_sources[0] && native->textures);
+    memcpy(native->palette, palette, 768);
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x)
+        native->texture_sources[0][y * 256 + x] = (unsigned char)((x + y * 3) % 256);
+    for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x)
+        native->textures[y * 64 + x] = native->texture_sources[0][y * 4 * 256 + x * 4];
+    unsigned char *native_rgba = tv_texture_terrain(native, 0);
+    CHECK(native_rgba);
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+        CHECK(native_rgba[(y * 256 + x) * 4 + 3] == 255);
+        if (!x || !y || x == 255 || y == 255) {
+            double sx = fmax(0, fmin(63, (x + .5) / 4 - .5));
+            double sy = fmax(0, fmin(63, (y + .5) / 4 - .5));
+            int x0 = (int)sx, y0 = (int)sy, x1 = x0 < 63 ? x0 + 1 : x0, y1 = y0 < 63 ? y0 + 1 : y0;
+            double fx = sx - x0, fy = sy - y0;
+            for (int c = 0; c < 3; ++c) {
+                double a = palette[native->textures[y0 * 64 + x0] * 3 + c] * (1 - fx)
+                    + palette[native->textures[y0 * 64 + x1] * 3 + c] * fx;
+                double b = palette[native->textures[y1 * 64 + x0] * 3 + c] * (1 - fx)
+                    + palette[native->textures[y1 * 64 + x1] * 3 + c] * fx;
+                CHECK(native_rgba[(y * 256 + x) * 4 + c] == (unsigned char)(a * (1 - fy) + b * fy + .5));
+            }
+        }
+    }
+    free(native_rgba); tv_terrain_free(native); free(native);
     CHECK(!SDL_Init(SDL_INIT_VIDEO));
-    surface = SDL_CreateRGBSurfaceWithFormat(0, 12, 12, 32, SDL_PIXELFORMAT_RGBA32);
-    CHECK(surface && (renderer = SDL_CreateSoftwareRenderer(surface)));
-    texture = tv_texture_indexed(renderer, source, 3, 3, palette, 1, 0);
-    CHECK(texture && (enhanced = tv_texture_resolve(texture)) != texture);
-    CHECK(!SDL_QueryTexture(texture, NULL, NULL, &w, &h) && w == 3 && h == 3);
-    CHECK(!SDL_QueryTexture(enhanced, NULL, NULL, &w, &h) && w == 12 && h == 12);
-    CHECK(!SDL_SetTextureBlendMode(enhanced, SDL_BLENDMODE_NONE));
-    CHECK(!SDL_RenderCopy(renderer, enhanced, NULL, NULL));
-    CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, 12 * 4));
-    indices = tv_texture_scale_indices(source, 3, 3, 0);
-    CHECK(indices);
-    for (int i = 0; i < 144; ++i) {
-        CHECK(!memcmp(pixels + i * 4, palette + indices[i] * 3, 3));
-        CHECK(pixels[i * 4 + 3] == (indices[i] ? 255 : 0));
-    }
-    free(indices);
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
+    CHECK(renderer);
+    SDL_Texture *texture = tv_texture_indexed(renderer, source, 16, 16, palette, 1, 0);
+    CHECK(texture && tv_texture_resolve(texture) != texture);
     CHECK(tv_texture_select(0) && tv_texture_resolve(texture) == texture);
-    CHECK(tv_texture_select(1) && tv_texture_resolve(texture) == enhanced);
-    {
-        int notified = tv_texture_disable_enhanced("simulated device texture limit");
-        CHECK(notified || SDL_GetError()[0]);
-        CHECK(!tv_texture_available() && !tv_texture_enabled() && tv_texture_resolve(texture) == texture);
-        CHECK(!tv_texture_select(1));
-        CHECK(!SDL_QueryTexture(texture, NULL, NULL, &w, &h) && w == 3 && h == 3);
-    }
+    CHECK(tv_texture_select(1) && tv_texture_resolve(texture) != texture);
     tv_texture_destroy(texture);
-    SDL_DestroyRenderer(renderer);
-    SDL_FreeSurface(surface);
+    SDL_DestroyRenderer(renderer); SDL_FreeSurface(surface); SDL_Quit();
+
+    DIR *files = opendir(root);
+    struct dirent *entry;
+    int corruptions = 0;
+    CHECK(files);
+    while ((entry = readdir(files))) {
+        if (strncmp(entry->d_name, "ai-x4plus-", 10)) continue;
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
+        FILE *file = fopen(path, "wb");
+        CHECK(file && fputs("corrupted", file) >= 0 && !fclose(file));
+        ++corruptions;
+    }
+    closedir(files);
+    CHECK(corruptions >= 3);
+    cached = tv_texture_enhance(source, 16, 16, palette, 0);
+    CHECK(cached && !memcmp(base, cached, 64 * 64 * 4));
+    free(cached);
+    /* A valid cache works even if the executable disappears after setup. */
+    CHECK(!unlink(link));
+    cached = tv_texture_enhance(source, 16, 16, palette, 0);
+    CHECK(cached && !memcmp(base, cached, 64 * 64 * 4));
+    free(cached);
+    {
+        TvTerrain *replacement = calloc(1, sizeof(*replacement));
+        CHECK(replacement);
+        replacement->texture_count = 1;
+        replacement->textures = malloc(4096);
+        CHECK(replacement->textures);
+        memset(replacement->textures, 96, 4096);
+        memcpy(replacement->palette, palette, sizeof(palette));
+        strcpy(replacement->texture_names[0], "ART\\MARK0.RAW");
+        unsigned char *first = tv_texture_terrain(replacement, 0);
+        unsigned char *second = tv_texture_terrain(replacement, 0);
+        CHECK(first && second && !memcmp(first, second, 256 * 256 * 4));
+        unsigned differences = 0;
+        for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+            const unsigned char *pixel = first + (y * 256 + x) * 4;
+            CHECK(pixel[3] == 255);
+            if (!x || !y || x == 255 || y == 255)
+                CHECK(!memcmp(pixel, palette + 96 * 3, 3));
+            else differences += pixel[0] != palette[96 * 3];
+        }
+        CHECK(differences > 256 * 256 / 2);
+        CHECK(tv_texture_select(0) && !tv_texture_enabled());
+        CHECK(tv_texture_select(1) && tv_texture_enabled());
+        strcpy(replacement->texture_names[0], "ART\\MARK1.RAW");
+        unsigned char *rocky = tv_texture_terrain(replacement, 0);
+        CHECK(rocky);
+        free(rocky);
+        free(first); free(second);
+        tv_terrain_free(replacement); free(replacement);
+    }
+    source[1] ^= 32;
+    CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
+    CHECK(!symlink(fixture, link));
+    const char *modes[] = {"exit", "dimensions", "black"};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        CHECK(!setenv("TV_AI_FIXTURE_MODE", modes[i], 1));
+        CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
+    }
+    CHECK(!unsetenv("TV_AI_FIXTURE_MODE"));
+    SDL_Event cancel;
+    SDL_zero(cancel); cancel.type = SDL_KEYDOWN; cancel.key.keysym.sym = SDLK_ESCAPE;
+    CHECK(!SDL_Init(SDL_INIT_EVENTS) && SDL_PushEvent(&cancel) == 1);
+    CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
     SDL_Quit();
+    CHECK(!SDL_Init(SDL_INIT_EVENTS | SDL_INIT_TIMER));
+    CHECK(!setenv("TV_AI_FIXTURE_MODE", "wait", 1));
+    char marker[1024];
+    snprintf(marker, sizeof(marker), "%s/fixture-started", root);
+    CHECK(!setenv("TV_AI_FIXTURE_STARTED", marker, 1));
+    CHECK(SDL_AddTimer(10, cancel_inference, marker));
+    Uint64 started = SDL_GetTicks64();
+    CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
+    CHECK(SDL_GetTicks64() - started < 3000);
+    CHECK(!access(marker, F_OK) && !unsetenv("TV_AI_FIXTURE_STARTED"));
+    CHECK(!unsetenv("TV_AI_FIXTURE_MODE"));
+    SDL_Quit();
+    free(base); free(masked);
+    tv_texture_shutdown();
     return 0;
 }
 
 int main(int argc, char **argv)
 {
-    char directory[] = "/tmp/velocitor-texture-test-XXXXXX", path[512];
-    const char *root;
+    char directory[] = "/tmp/velocitor-texture-test-XXXXXX", path[1024];
     int gpu = argc > 1 && !strcmp(argv[1], "--vulkan");
-    DIR *files;
-    struct dirent *entry;
-    if (argc == 3 && !strcmp(argv[1], "--cached")) {
-        const unsigned char uncached[] = {253, 252};
-        CHECK(tv_texture_init(argv[2]));
-        CHECK(!scaling_checks());
-        CHECK(!tv_texture_scale_indices(uncached, 2, 1, 0));
-        tv_texture_shutdown();
-        return 0;
+    const char *runtime = getenv("TV_AI_RUNTIME"), *models = getenv("TV_AI_MODELS");
+    if (gpu && (!runtime || !models)) {
+        puts("Real AI test skipped: set TV_AI_RUNTIME and TV_AI_MODELS to local upstream files."); return 77;
     }
-    root = mkdtemp(directory);
-    CHECK(root && tv_texture_init(root) && tv_texture_enabled());
-    CHECK(tv_texture_select(0) && !tv_texture_enabled());
+    CHECK(!fog_checks());
+    CHECK(mkdtemp(directory) && tv_texture_init(directory) && !tv_texture_enabled());
+    CHECK(!tv_texture_available() && !tv_texture_select(1));
+    CHECK(tv_texture_select(0));
     tv_texture_shutdown();
-    CHECK(tv_texture_init(root) && !tv_texture_enabled());
-    CHECK(tv_texture_select(1));
+    CHECK(tv_texture_init(directory) && !tv_texture_enabled());
+    CHECK(!tv_texture_enhance(NULL, 0, 0, NULL, 0));
+    tv_texture_shutdown();
     if (gpu) {
-        CHECK(!scaling_checks());
-        CHECK(!rendering_checks());
-        /* A fresh process with no Vulkan driver must load every result from disk. */
-        pid_t child = fork();
-        CHECK(child >= 0);
-        if (!child) {
-            setenv("VK_ICD_FILENAMES", "/nonexistent/velocitor-test-driver.json", 1);
-            setenv("VK_DRIVER_FILES", "/nonexistent/velocitor-test-driver.json", 1);
-            execl(argv[0], argv[0], "--cached", root, (char *)NULL);
-            _exit(127);
-        }
-        int status;
-        CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-        files = opendir(root);
-        CHECK(files);
-        while ((entry = readdir(files))) {
-            if (strncmp(entry->d_name, "scale4-", 7)) continue;
-            snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
-            FILE *file = fopen(path, "wb");
-            CHECK(file && fputs("corrupted", file) >= 0 && !fclose(file));
-        }
-        closedir(files);
-        CHECK(!scaling_checks());
+        CHECK(argc == 3);
+        CHECK(!inference_checks(directory, runtime, argv[2]));
     }
-    tv_texture_shutdown();
-    files = opendir(root);
+    DIR *files = opendir(directory);
+    struct dirent *entry;
     CHECK(files);
     while ((entry = readdir(files))) {
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
+        snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
         CHECK(!unlink(path));
     }
     closedir(files);
-    CHECK(!rmdir(root));
+    CHECK(!rmdir(directory));
     return 0;
 }

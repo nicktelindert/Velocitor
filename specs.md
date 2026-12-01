@@ -34,3 +34,29 @@ Alle dependencies in een AppImage om dependency hell te voorkomen.
 - Kunnen we textures vervangen voor high resolution packs?
 - Kunnen we raytracing implementeren?
 - Compilen tegen de Steam Linux Runtime 2.0
+
+### Texturestrategie
+- Gebouwen en overige modellen behouden lokale Real-ESRGAN x4plus-upscaling.
+- Terrein krijgt procedureel detail op basis van de originele kleuren en
+  structuur, met materiaalgeschikte patronen en behoud van tegelaansluitingen.
+- Original blijft beschikbaar; de verbeterde modus combineert beide technieken.
+- [x] De bestaande procedurele grastegel uitbreiden naar de overige
+  terreinmaterialen in alle 26 campagnelevels; AI-upscaling voor terrein vervangen.
+  Originele terreinstructuren en markeringen behouden, native 256px-bronnen
+  gebruiken en materiaalgericht detail toevoegen. Technische oppervlakken krijgen
+  een subtiele korrel; foto-/teksttegels behouden hun bronbeeld.
+
+### TODO: modernere rendering
+Doel: meer diepte en sfeer door renderingverbeteringen, met behoud van het
+uiterlijk van de originele textures. Dit combineren met AI-upscaling voor
+gebouwen en modellen en procedureel detail voor het terrein.
+
+- [ ] Beginnen met ambient occlusion en dynamische belichting.
+- [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
+- [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.
+
+### TODO: performance (laagste prioriteit)
+- [ ] Na alle bovenstaande verbeteringen de rendering profileren en optimaliseren.
+  In gameplay is met Enhanced textures een daling van ruim 500 naar nog steeds
+  meer dan 100 fps gemeld. Eerst de daadwerkelijke bottleneck meten; grotere
+  textures zijn een mogelijke oorzaak, nog geen vastgestelde verklaring.

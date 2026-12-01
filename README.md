@@ -29,10 +29,10 @@ flatpak-spawn --host distrobox enter my-distrobox
 
 Dependencies: a C11 compiler, CMake, pkg-config, SDL2-compat 2.32 or newer,
 SDL3 with its GPU renderer, a working Vulkan driver, Vulkan development headers/
-loader, `glslangValidator` (build-time only), and libopenmpt (including development
-headers). On Fedora the added build packages are `vulkan-headers`,
-`vulkan-loader-devel` and `glslang`. The compute shader is compiled into the binary;
-players do not need a shader compiler, CUDA, ROCm, or an AI model.
+loader, libpng, and libopenmpt (including development headers). On Fedora the added
+build packages are `vulkan-headers`, `vulkan-loader-devel` and `libpng-devel`.
+Original textures require no AI model. Optional AI enhancement uses an external
+Real-ESRGAN Vulkan runtime; CUDA, ROCm and a shader compiler are not required.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -166,46 +166,154 @@ artwork, not a new texture-upscaling pipeline.
   fullscreen/windowed mode, and selects **Textures: Original / Enhanced**.
   Texture mode is saved between launches; other settings last for the current process. Menu and level
   music use the original modules; muted tracks continue advancing.
-- **Instructions** lists the current bindings and links to all seven original
-  manual pages. F1 in menus opens that manual. Historical ordering information
-  is omitted from the menu.
+- **Instructions** and **Options → Controls** show the current bindings.
+  **F1** during flight (including tunnels) opens this same controls screen and
+  pauses gameplay; F1, Enter or Esc closes it and resumes flight. F1 in menus also
+  opens the modern controls screen and returns to the previous menu/selection.
+  Legacy help/options pages and links to them are not loaded or offered.
 - **Credits** identifies the original game and this port. High scores and
   save/restore slots are not implemented or offered as working actions.
 
 ### Enhanced textures
 
-The first launch prepares a local 4x texture cache with a Vulkan compute shader
-and displays a progress screen. Two edge-preserving Scale2x passes turn 64x64
-textures into 256x256 and 256x256 textures into 1024x1024. This is non-AI pixel-art
-scaling, not reconstructed detail or a high-resolution texture replacement pack.
-Enhanced is the default, with an immediate Original/Enhanced switch that does not
-restart the mission or reset gameplay.
+**Original / Enhanced** are the only modes. Enhanced combines procedural terrain
+with local Real-ESRGAN x4plus upscaling for buildings, models and other non-terrain
+textures. The former non-AI Scale4x scaler
+has been removed. Original is the initial mode; installing the optional local
+Real-ESRGAN x4plus runtime enables a startup consent dialog. Nothing is downloaded
+by the game. "Original for now" does not authorize inference and leaves AI
+unavailable for that session; restart to reconsider. After approval, preparation
+happens as textures are loaded, with a progress screen and Esc cancellation.
+Preparation can take several minutes on first use or when visiting new levels.
+Inference runs locally via Vulkan in a child process, one texture at a time,
+with tile32, one processing worker and no TTA or repeated AI passes. The model
+does not remain loaded during flight. AI textures are 4x in each dimension;
+procedural terrain tiles are always 256x256.
 
-The cache and `textures.cfg` live in SDL's per-user preference directory
+**F6** during flight switches Original/Enhanced immediately, saves the selection
+and displays a short texture-mode message. Holding the key does not repeat the
+switch; failed changes retain the active mode and display an error message.
+
+The RGB cache, `textures-ai.cfg`, and `ai-consent.cfg` live in SDL's preference directory
 (`~/.local/share/Velocitor/Velocitor/` on a typical Linux setup; Flatpak may relocate
-it). Original POD files are never modified. Cache keys include source pixels,
-dimensions, border mode and algorithm version; records also verify original input
-and output checksums. Changed sources produce new entries, and corrupt entries
-are reported and rebuilt. Later launches reuse the disk cache without dispatching
-the compute shader when all entries are present.
+it). Old Scale4x caches/settings are ignored, never treated as AI data, and not
+automatically deleted. Original POD files are never modified. Cache keys include
+source indices, the palette, dimensions, processing profile, algorithm
+version and runtime/model fingerprints. Cache records verify exact input and output
+checksums. Corrupt entries are reported and rebuilt. Warm caches require no inference.
 
-Upscaling operates on palette indices before palette conversion and fog remapping.
-Transparent index zero remains transparent, without interpolated colored fringes.
-Clamped texture borders stay unchanged, preserving shared terrain edges. Terrain
-tiles and fog bands are scaled independently, not across atlas boundaries.
+AI reconstructs RGB detail rather than palette indices. Transparent index zero is
+preserved with the original nearest-neighbor alpha mask; transparent input RGB is
+padded from opaque neighbors before inference to reduce dark fringes. A single
+terrain boundary texel retains the bilinearly interpolated source edge, feathered
+inward over eight enhanced texels to avoid thick pixelated border strips. Terrain
+fog transfers the palette's color mapping to procedural detail and attenuates detail as the
+fog palette loses contrast.
+
+All terrain in the 26 campaign entries is generated locally without AI inference
+or downloaded artwork. The original colors, large-scale patterns and markings
+remain the basis: 64x64 sources are interpolated to 256x256, while native 256x256
+sources retain their full detail. Resource families select material profiles;
+source colors blend grass/rock/snow, rock/lava and grass/rock/water within
+transition tiles. Grass uses deterministic short blades; rock uses multiscale
+grain and fine creases, sand uses grain and ripples, and snow/water use gentler
+detail. Mixed base/platform tiles preserve their layouts and apply natural
+detail to the corresponding colored regions. Technical surfaces and unknown
+resource names receive only a subtle surface grain; photographic/text artwork
+in the `TRI` family retains its source appearance without added grain.
+The detail fields are periodic in both directions. Final tile boundaries retain
+the original edge colors rather than forcing unrelated opposite edges to match.
+Terrain is rebuilt when loading a level, not per frame, and ignores old terrain
+AI cache entries without deleting them. Original mode and POD files are unchanged.
 Surface, sky, model, pickup, tunnel and explosion textures use the selected mode;
 menu artwork and the vector-style HUD retain their existing rendering.
-If initial cache preparation fails, a warning is shown and the game uses Original
-for that session; the next launch retries. Enhanced texture allocation/size-limit
-failures also show a warning, release enhanced GPU textures and keep Original
-active rather than presenting an incomplete enhanced scene.
+Preparation, timeout, cancellation and allocation failures are logged and surfaced,
+release enhanced GPU textures and use Original for the session; the next launch retries.
+Runtime output must have exactly 4x dimensions and may not be blank for nonuniform
+input. `ai-inference.log` records external runtime diagnostics.
 
-`texture_vulkan_scaling` compares GPU output byte-for-byte with a test-only CPU
-reference, checks palette/alpha preservation, unchanged borders, cache corruption
-recovery and cache reuse in a fresh process with Vulkan drivers disabled.
-`flight_vulkan_enhanced_textures` covers cold preparation, menu mode changes,
-campaign reloads and a warm-cache render. The check executable accepts
-`--texture-cache <directory>` to isolate these tests from personal settings.
+#### Optional Linux x86_64 AI runtime setup
+
+The implementation uses the external
+[Real-ESRGAN ncnn Vulkan runtime](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan)
+and the official
+[20220424 model bundle](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0).
+The runtime is MIT-licensed; Real-ESRGAN is BSD-3-Clause-licensed.
+Download `realesrgan-ncnn-vulkan-20220424-ubuntu.zip` from that official release, then:
+
+```sh
+cmake -DARCHIVE=/path/to/realesrgan-ncnn-vulkan-20220424-ubuntu.zip \
+  -DDESTINATION="$HOME/.local/share/Velocitor/Velocitor" \
+  -P tools/install_ai.cmake
+```
+
+The installer verifies the supported archive's SHA-256, extracts only x4plus and
+the runtime, and downloads both license notices with pinned checksums. It refuses
+to overwrite an existing `ai/` installation. It does not change texture settings
+or consent. Use the actual SDL preference directory if relocated by Flatpak.
+For another local installation, set absolute `TV_AI_RUNTIME` (executable path)
+and `TV_AI_MODELS` (directory with `realesrgan-x4plus.bin` and `.param`) instead.
+
+GPU 0 is used explicitly, both for the hardware check and runtime. A hardware
+Vulkan GPU and a device-local heap of at least the estimated 384 MiB workspace
+are required. This is a conservative allocation estimate, **not** a universal VRAM
+minimum or a guarantee of available memory. When `VK_EXT_memory_budget` is exposed,
+the check uses the current free budget instead of total heap size; if not, this
+limitation is logged explicitly. Approximately 295 MiB of AI client
+allocation was observed for a 256px input/tile32 on an RX 7800 XT, in addition to
+the game and other applications. Shared-memory devices and driver behavior vary;
+the consent dialog explains this and allocation failures retain Original.
+
+`texture_settings` and `terrain_procedural` need no model. With the original
+campaign data present, `terrain_procedural_campaign` checks every terrain tile
+across all 26 entries without a GPU or AI runtime. It checks opaque output,
+source-edge preservation and unchanged original pixels; synthetic checks also
+cover determinism, distinct material detail and native-resolution preservation.
+Optional `texture_vulkan_ai` and
+`flight_vulkan_enhanced_textures` require the two environment variables above and
+`TV_ENABLE_VULKAN_TESTS=ON`; otherwise they are explicitly skipped. They check real
+inference, exact output sizes, alpha, shared boundary colors,
+fog identity/collapse, palette-aware cache keys, corruption recovery, missing runtime
+failure, F6/menu mode changes, campaign reloads and warm-cache reuse. Check binaries
+use `--texture-cache <directory>` to isolate settings and generated assets.
+To export selected terrain comparisons without running AI, create an output
+directory and run `./build/terrain_texture_test --real-data /path/to/output`
+from the repository root.
+
+#### Local texture comparison and profiling
+
+The optional probe explicitly authorizes inference in its own output cache and
+exports Original/Enhanced BMPs (legacy `-ai.bmp` filenames) and a source manifest.
+Terrain samples use the same procedural path as gameplay; model samples use AI.
+From the repository root, with
+the original game data and the runtime environment variables set:
+
+```sh
+cmake --build build --target texture_ai_probe texture_ai_profile
+mkdir -p /path/to/probe
+./build/texture_ai_probe /path/to/probe
+# For a separate direct-runtime timing measurement (ImageMagick is optional):
+magick /path/to/probe/terrain-1-original.bmp /path/to/probe/input.png
+./build/texture_ai_profile /path/to/probe/metrics.csv \
+  /sys/class/drm/card0/device/mem_info_vram_used \
+  /path/to/realesrgan-ncnn-vulkan \
+  -i /path/to/probe/input.png -o /path/to/probe/ai.png \
+  -m /path/to/models -n realesrgan-x4plus -s 4 -t 32 -j 1:1:1 -g 0
+```
+
+Choose the GPU ID and DRM counter for the same physical GPU. The profiler measures
+whole-process elapsed time (including model loading), the largest observed DRM
+client's VRAM allocation, and device-wide baseline/peak/delta, sampling about every
+5 ms. `client_vram_available=0` means process-specific reporting was unavailable,
+not zero VRAM use. Client allocation is not the same as resident memory; peaks can
+be missed, and device-wide figures include other applications. These observations
+do not establish a universal minimum VRAM requirement. Inference failures propagate
+their exit status rather than becoming successful measurements.
+
+No game textures are uploaded; keep extracted and enhanced game assets local.
+Real-ESRGAN can invent details or smooth source features. It has no CFG scale or
+diffusion sampling steps. TTA and a second pass did not convincingly improve the
+two grass samples, so neither is used in the game.
 
 After departure, the planet preview and debrief show destroyed air/ground/organic
 targets and uniquely discovered tunnels. Continuing loads the next entry from
@@ -231,9 +339,10 @@ to the menu; New Game starts the campaign again. A failed or completed level is
 not offered as a resumable game.
 
 `frontend_test` covers screen transitions, held-key gating, keyboard/mouse input
-and original artwork/manual pages at 4:3, 16:10 and 1920×1080.
+and original artwork/modern controls at 4:3, 16:10 and 1920×1080.
 The check-only `flight_viewer_check --check-menu --test-mode` exercises the full
-intro/menu/Arctic loop, including pause/resume, departure into Arctic's second
+intro/menu/Arctic loop, including F1 controls pause/resume, F6 texture comparison
+when a texture cache is enabled, departure into Arctic's second
 stage, inventory/settings transfer, an explicit stop at the unsupported third
 stage, error recovery and a clean new game.
 Adding `--output FILE.bmp` captures the main menu and adds `.briefing.bmp`,

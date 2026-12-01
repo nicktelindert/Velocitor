@@ -2,6 +2,7 @@
 #define TV_TEXTURE_H
 
 #include "tv_data.h"
+#include "terrain.h"
 #include <SDL.h>
 
 /* Original textures remain the handles used by the renderer and its owners. */
@@ -12,8 +13,15 @@ int tv_texture_available(void);
 int tv_texture_select(int enhanced);
 int tv_texture_disable_enhanced(const char *reason);
 typedef int (*TvTextureProgress)(void *context, size_t current, size_t total);
-int tv_texture_prepare(const char *path, TvTextureProgress progress, void *context);
-unsigned char *tv_texture_scale_indices(const unsigned char *source, int width, int height, int wrap);
+int tv_texture_start(SDL_Window *window, TvTextureProgress progress, void *context);
+/* Explicit opt-in; normally called by tv_texture_start after confirmation. */
+int tv_texture_authorize(void);
+unsigned char *tv_texture_enhance(const unsigned char *source, int width, int height,
+                                  const unsigned char palette[768], int masked);
+void tv_texture_fog(const unsigned char *rgba, unsigned char *output, size_t count,
+                     const unsigned char palette[768], const unsigned char remap[256]);
+/* Owned 256x256 RGBA terrain tile; deterministic and independent of the AI runtime. */
+unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int wrap);
 int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced);

@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PUBLISHER, LOGO, TITLE, BRIEF, STORY, SAVE };
+enum { PUBLISHER, LOGO, TITLE, BRIEF, STORY };
 static const SDL_Color green = {172, 216, 164, 255}, orange = {226, 137, 65, 255};
 
 static void screen(TvFrontend *f, TvFrontendScreen next)
@@ -17,6 +17,21 @@ static void screen(TvFrontend *f, TvFrontendScreen next)
     f->screen = next;
     f->selection = f->page = 0;
     f->time = f->scroll = 0;
+}
+
+void tv_frontend_controls(TvFrontend *f)
+{
+    if (f->screen == TV_FRONT_CONTROLS) return;
+    f->controls_parent = f->screen;
+    f->controls_selection = f->selection;
+    screen(f, TV_FRONT_CONTROLS);
+}
+
+static TvFrontendAction close_controls(TvFrontend *f)
+{
+    screen(f, f->controls_parent);
+    f->selection = f->controls_selection;
+    return f->screen == TV_FRONT_FLIGHT ? TV_FRONT_RESUME : TV_FRONT_NONE;
 }
 
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
@@ -149,8 +164,8 @@ static TvFrontendAction choose(TvFrontend *f)
     case TV_FRONT_MAIN: {
         static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
             TV_FRONT_CONTROLS, TV_FRONT_CREDITS, TV_FRONT_QUIT};
-        screen(f, pages[f->selection]);
-        if (f->screen == TV_FRONT_CONTROLS) f->controls_parent = TV_FRONT_MAIN;
+        if (pages[f->selection] == TV_FRONT_CONTROLS) tv_frontend_controls(f);
+        else screen(f, pages[f->selection]);
         if (f->screen == TV_FRONT_PLAY && f->has_game) f->selection = 1;
         if (f->screen == TV_FRONT_QUIT) f->selection = 1;
         break;
@@ -172,8 +187,7 @@ static TvFrontendAction choose(TvFrontend *f)
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
         else if (f->selection == 3) f->enhanced_textures = !f->enhanced_textures;
         else if (f->selection == 4) {
-            f->controls_parent = TV_FRONT_OPTIONS;
-            screen(f, TV_FRONT_CONTROLS);
+            tv_frontend_controls(f);
         }
         else screen(f, TV_FRONT_MAIN);
         return TV_FRONT_SETTINGS;
@@ -193,18 +207,7 @@ static TvFrontendAction choose(TvFrontend *f)
         screen(f, TV_FRONT_PLAY);
         f->selection = 1;
         break;
-    case TV_FRONT_CONTROLS:
-        f->help_parent = TV_FRONT_CONTROLS;
-        f->help_selection = 0;
-        screen(f, TV_FRONT_HELP);
-        break;
-    case TV_FRONT_HELP:
-        if (f->page < 6) ++f->page;
-        else {
-            screen(f, f->help_parent);
-            f->selection = f->help_selection;
-        }
-        break;
+    case TV_FRONT_CONTROLS: return close_controls(f);
     case TV_FRONT_CREDITS: screen(f, TV_FRONT_MAIN); break;
     default: return advance(f);
     }
@@ -251,10 +254,8 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
     f->held_key = key;
     if (f->screen <= TV_FRONT_TITLE) return advance(f);
     if (key == SDLK_F1 && f->screen >= TV_FRONT_MAIN && f->screen <= TV_FRONT_RESTART) {
-        if (f->screen == TV_FRONT_HELP) return TV_FRONT_NONE;
-        f->help_parent = f->screen;
-        f->help_selection = f->selection;
-        screen(f, TV_FRONT_HELP);
+        if (f->screen == TV_FRONT_CONTROLS) return close_controls(f);
+        tv_frontend_controls(f);
         return TV_FRONT_NONE;
     }
     if (key == SDLK_ESCAPE) {
@@ -266,11 +267,7 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL:
             screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
         case TV_FRONT_DEBRIEF: return advance(f);
-        case TV_FRONT_HELP:
-            screen(f, f->help_parent);
-            f->selection = f->help_selection;
-            break;
-        case TV_FRONT_CONTROLS: screen(f, f->controls_parent); break;
+        case TV_FRONT_CONTROLS: return close_controls(f);
         case TV_FRONT_RESTART: screen(f, TV_FRONT_PLAY); break;
         default: screen(f, TV_FRONT_MAIN); break;
         }
@@ -281,9 +278,6 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         return choose(f);
     } else if (count && (key == SDLK_UP || key == SDLK_DOWN)) {
         f->selection = (f->selection + (key == SDLK_UP ? count - 1 : 1)) % count;
-    } else if (f->screen == TV_FRONT_HELP
-               && (key == SDLK_LEFT || key == SDLK_PAGEUP || key == SDLK_RIGHT || key == SDLK_PAGEDOWN)) {
-        f->page = SDL_clamp(f->page + (key == SDLK_LEFT || key == SDLK_PAGEUP ? -1 : 1), 0, 6);
     } else if (f->screen == TV_FRONT_BRIEFING && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
         f->scroll = fmax(0, fmin(briefing_height(f) - 120,
                         f->scroll + (key == SDLK_PAGEUP ? -180 : 180)));
@@ -370,7 +364,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
                       const char *level, SDL_Renderer *renderer)
 {
     static const char *names[] = {"ART\\PUBLISH.RAW", "ART\\TRILOGO.RAW", "ART\\TITLE.RAW",
-        "ART\\BRIEF.RAW", "ART\\VEL2.RAW", "ART\\SAVESC.RAW"};
+        "ART\\BRIEF.RAW", "ART\\VEL2.RAW"};
     TvPod pod = {0}, data = {0};
     TextFile descriptor = {0}, text = {0};
     unsigned char palette[768], special[768];
@@ -380,7 +374,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
         fprintf(stderr, "Cannot open frontend archives\n"); goto done;
     }
     if (!read_palette(startup, &pod, "ART\\VGA.ACT", palette)) goto done;
-    for (i = 0; i < 6; ++i) {
+    for (i = 0; i < 5; ++i) {
         const unsigned char *colors = palette;
         if (i < 2) {
             if (!read_palette(startup, &pod, i ? "ART\\TRILOGO.ACT" : "ART\\PUBLISH.ACT", special))
@@ -389,11 +383,6 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
         }
         f->pictures[i] = picture(startup, &pod, renderer, names[i], colors, 320, 200);
         if (!f->pictures[i]) goto done;
-    }
-    for (i = 0; i < 7; ++i) {
-        snprintf(name, sizeof(name), "ART\\HELP%d.RAW", i + 1);
-        f->help[i] = picture(startup, &pod, renderer, name, palette, 256, 108);
-        if (!f->help[i]) goto done;
     }
     if (!tv_resource_name(name, "LEVELS\\", level)
         || !tv_read_text(path, &data, name, &descriptor)) goto done;
@@ -444,10 +433,7 @@ done:
 void tv_frontend_free(TvFrontend *f)
 {
     int i;
-    for (i = 0; i < 6; ++i) SDL_DestroyTexture(f->pictures[i]);
-    for (i = 0; i < 7; ++i) {
-        SDL_DestroyTexture(f->help[i]);
-    }
+    for (i = 0; i < 5; ++i) SDL_DestroyTexture(f->pictures[i]);
     free(f->story);
     free(f->briefing);
     *f = (TvFrontend){0};
@@ -504,7 +490,6 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         return background(f, r, f->screen == TV_FRONT_PUBLISHER ? PUBLISHER :
             f->screen == TV_FRONT_LOGO ? LOGO : TITLE, width, height, 1);
     if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CREDITS ? STORY :
-            f->screen == TV_FRONT_HELP ? SAVE :
             f->screen >= TV_FRONT_BRIEFING ? BRIEF : TITLE, width, height, 0)) return 0;
     scale = (float)fmin(width / 1280.0, height / 720.0);
     vw = width / scale; vh = height / scale;
@@ -538,17 +523,9 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     case TV_FRONT_RESTART: title = "REPLACE CURRENT GAME?"; items[0] = "YES - NEW GAME"; items[1] = "NO - BACK"; break;
     case TV_FRONT_CONTROLS:
         title = "CURRENT CONTROLS";
-        if (!body(r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n1 / 2: PLASMA / ION\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\nESC: RETURN TO MENU\n\nENTER: ORIGINAL MANUAL   ESC: BACK",
+        if (!body(r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n1 / 2: PLASMA / ION\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\nF6: ORIGINAL / AI TEXTURES\nF1: CONTROLS   ESC: RETURN TO MENU\n\nF1 / ENTER / ESC: BACK",
                   80, 270, vw - 160, vh - 70, 2.4f, SIZE_MAX)) goto done;
         break;
-    case TV_FRONT_HELP: {
-        SDL_FRect dest = {(vw - 800) / 2, 240, 800, 800 * 108 * 1.2f / 256};
-        title = "ORIGINAL MANUAL";
-        if (SDL_RenderCopyF(r, f->help[f->page], NULL, &dest)) goto done;
-        snprintf(stats, sizeof(stats), "PAGE %d / 7 - LEFT / RIGHT TO TURN - ESC BACK", f->page + 1);
-        if (!label(r, 80, vh - 65, 2, stats, green)) goto done;
-        break;
-    }
     case TV_FRONT_CREDITS:
         title = "CREDITS";
         if (!body(r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\nCOPYRIGHT 1995 TERMINAL REALITY, INC.\n\nVELOCITOR\nA MODERN PORT USING YOUR ORIGINAL GAME DATA.\n\nHIGH SCORES ARE NOT IMPLEMENTED YET.\n\nENTER OR ESC: BACK",
