@@ -1,4 +1,5 @@
 #include "texture.h"
+#include "gpu_scene.h"
 
 #include <vulkan/vulkan.h>
 #include <png.h>
@@ -779,7 +780,7 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
                 row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
             }
         }
-        SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
+        SDL_Texture *texture = tv_gpu_texture_from_surface(renderer, surface);
         SDL_DestroySurface(surface); surface = NULL;
         if (pass) enhanced = texture; else original = texture;
         if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)

@@ -500,6 +500,36 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
         }
         if (n < 3) return 1;
     }
+    if (camera->gpu) {
+        TvGpuVertex vertices[32];
+        double nx = 0, ny = 0, nz = 0, distance = 1;
+        if (camera->depth_plane) {
+            const double *p = camera->depth_plane;
+            nx = p[0] * (cy * cr - sy * sp * sr) + p[1] * cp * sr
+               + p[2] * (-sy * cr - cy * sp * sr);
+            ny = p[0] * (-sy * sp * cr - cy * sr) + p[1] * cp * cr
+               + p[2] * (-cy * sp * cr + sy * sr);
+            nz = p[0] * sy * cp + p[1] * sp + p[2] * cy * cp;
+            distance = p[3] - p[0] * camera->x - p[1] * camera->y - p[2] * camera->z;
+        }
+        for (i = 0; i < n; ++i) {
+            CameraVertex p = clipped[i];
+            /* Reverse-Z with an infinite far plane; CPU clipping retains the
+               existing near plane, including close cinematic cameras. */
+            vertices[i] = (TvGpuVertex){
+                {(float)(2 * focal * p.x / view.width), (float)(2 * focal * p.y / view.height),
+                 .001f, (float)p.z},
+                {(float)p.u, (float)p.v, perspective ? 0.f : 1.f},
+                {color.r / 255.f, color.g / 255.f, color.b / 255.f, color.a / 255.f},
+                {(float)(.001 * nx / (distance * focal)),
+                 (float)(-.001 * ny / (distance * focal)),
+                 camera->depth_plane
+                    ? (float)(.001 * (nz - nx * view.width / (2 * focal)
+                                          + ny * view.height / (2 * focal)) / distance) : 0.f}
+            };
+        }
+        return tv_gpu_scene_polygon(camera->gpu, tv_texture_resolve(texture), vertices, n);
+    }
     if (perspective && texture) {
         TvFlightBatch local = {.renderer = renderer, .texture = texture, .color = color};
         TvFlightBatch *batch = shared_batch ? shared_batch : &local;

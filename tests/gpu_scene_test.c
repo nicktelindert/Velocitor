@@ -1,0 +1,245 @@
+#include <SDL3/SDL_main.h>
+#include "flight.h"
+#include "render_readback.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c) do { if (!(c)) { \
+    fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #c, SDL_GetError()); return 0; \
+} } while (0)
+
+static const SDL_Color red = {240, 20, 10, 255}, green = {10, 230, 30, 255};
+
+static int begin(SDL_Renderer *renderer, TvFlightCamera *camera)
+{
+    CHECK(SDL_SetRenderDrawColor(renderer, 3, 5, 80, 255) && SDL_RenderClear(renderer));
+    CHECK(tv_gpu_scene_begin(camera->gpu, camera->width, camera->height));
+    return 1;
+}
+
+static int pixel(SDL_Renderer *renderer, int x, int y, SDL_Color expected)
+{
+    unsigned char rgba[4];
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){x, y, 1, 1}, rgba, 4));
+    if (rgba[0] != expected.r || rgba[1] != expected.g || rgba[2] != expected.b)
+        fprintf(stderr, "Pixel %d,%d: got %u,%u,%u; expected %u,%u,%u\n",
+                x, y, rgba[0], rgba[1], rgba[2], expected.r, expected.g, expected.b);
+    CHECK(rgba[0] == expected.r && rgba[1] == expected.g && rgba[2] == expected.b);
+    return 1;
+}
+
+static int quad(SDL_Renderer *renderer, const TvFlightCamera *camera,
+                 SDL_Texture *texture, double left_depth, double right_depth, SDL_Color color)
+{
+    TvFlightVertex vertices[] = {
+        {-left_depth * .4, -left_depth * .4, left_depth, 0, 1},
+        {right_depth * .4, -right_depth * .4, right_depth, 1, 1},
+        {right_depth * .4, right_depth * .4, right_depth, 1, 0},
+        {-left_depth * .4, left_depth * .4, left_depth, 0, 0}
+    };
+    for (size_t i = 0; i < SDL_arraysize(vertices); ++i) {
+        TvFlightVertex p = vertices[i];
+        double right = p.x * cos(camera->roll) - p.y * sin(camera->roll);
+        double up = p.x * sin(camera->roll) + p.y * cos(camera->roll);
+        double forward = p.z * cos(camera->pitch) - up * sin(camera->pitch);
+        vertices[i].x = camera->x + right * cos(camera->yaw) + forward * sin(camera->yaw);
+        vertices[i].y = camera->y + up * cos(camera->pitch) + p.z * sin(camera->pitch);
+        vertices[i].z = camera->z - right * sin(camera->yaw) + forward * cos(camera->yaw);
+    }
+    CHECK(tv_flight_perspective_polygon(renderer, texture, camera, vertices, 4, color));
+    return 1;
+}
+
+static int check_depth(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    unsigned char first[256 * 192 * 4], second[sizeof(first)];
+    for (int order = 0; order < 2; ++order) {
+        CHECK(begin(renderer, &camera));
+        if (order) {
+            CHECK(quad(renderer, &camera, NULL, 2, 2, green));
+            CHECK(quad(renderer, &camera, NULL, 1, 4, red));
+        } else {
+            CHECK(quad(renderer, &camera, NULL, 1, 4, red));
+            CHECK(quad(renderer, &camera, NULL, 2, 2, green));
+        }
+        CHECK(tv_gpu_scene_end(camera.gpu));
+        CHECK(pixel(renderer, 108, 96, red) && pixel(renderer, 148, 96, green));
+        CHECK(tv_render_read_rgba(renderer, NULL, order ? second : first, 256 * 4));
+    }
+    CHECK(!memcmp(first, second, sizeof(first)));
+    puts("GPU depth: crossing planes are pixel-identical in both draw orders");
+    return 1;
+}
+
+static SDL_Texture *strip_texture(SDL_Renderer *renderer, int masked)
+{
+    SDL_Surface *surface = SDL_CreateSurface(64, 1, SDL_PIXELFORMAT_RGBA32);
+    SDL_Texture *texture;
+    if (!surface) return NULL;
+    for (int x = 0; x < 64; ++x) {
+        unsigned char *p = (unsigned char *)surface->pixels + x * 4;
+        p[0] = (unsigned char)(x + 80); p[1] = 50; p[2] = 100;
+        p[3] = masked && x < 32 ? 0 : 255;
+    }
+    texture = tv_gpu_texture_from_surface(renderer, surface);
+    SDL_DestroySurface(surface);
+    if (texture && !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
+        SDL_DestroyTexture(texture); return NULL;
+    }
+    return texture;
+}
+
+static int check_perspective(SDL_Renderer *renderer, TvFlightCamera camera, SDL_Texture *strip)
+{
+    TvFlightProjection projection = tv_flight_projection(&camera);
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, strip, 1, 4, (SDL_Color){255, 255, 255, 255}));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    for (int x = 104; x < 154; x += 3) {
+        double ndc = (x + .5 - camera.width / 2.0) / projection.focal;
+        double t = (ndc + .4) / .8;
+        double u = (t / 4) / (1 - t + t / 4);
+        unsigned texel = (unsigned)floor(u * 64);
+        CHECK(pixel(renderer, x, 96, (SDL_Color){(Uint8)(80 + texel), 50, 100, 255}));
+    }
+    puts("GPU perspective: sampled texels match analytic reciprocal-depth interpolation");
+    return 1;
+}
+
+static int check_mask(SDL_Renderer *renderer, TvFlightCamera camera, SDL_Texture *masked)
+{
+    for (int order = 0; order < 2; ++order) {
+        CHECK(begin(renderer, &camera));
+        if (order) CHECK(quad(renderer, &camera, NULL, 3, 3, green));
+        CHECK(quad(renderer, &camera, masked, 1, 1, (SDL_Color){255, 255, 255, 255}));
+        if (!order) CHECK(quad(renderer, &camera, NULL, 3, 3, green));
+        CHECK(tv_gpu_scene_end(camera.gpu));
+        CHECK(pixel(renderer, 108, 96, green));
+        unsigned char rgba[4];
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){148, 96, 1, 1}, rgba, 4));
+        CHECK(rgba[0] >= 112 && rgba[0] < 144 && rgba[1] == 50 && rgba[2] == 100);
+    }
+    puts("GPU alpha: masked texels never occlude more distant geometry");
+    return 1;
+}
+
+static int check_portal(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    const double plane[] = {0, 0, 1, 2};
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, 3, 3, green));
+    camera.depth_plane = plane;
+    CHECK(quad(renderer, &camera, NULL, 2, 2, (SDL_Color){0, 0, 0, 255}));
+    CHECK(quad(renderer, &camera, NULL, 4, 4, red));
+    camera.depth_plane = NULL;
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 128, 96, red));
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, 1, 1, green));
+    camera.depth_plane = plane;
+    CHECK(quad(renderer, &camera, NULL, 4, 4, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 128, 96, green));
+    camera.depth_plane = NULL;
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, 2, 2, green));
+    const double tilted[] = {-1.5, .25, 1, 1.6};
+    camera.depth_plane = tilted;
+    CHECK(quad(renderer, &camera, NULL, 4, 4, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 108, 96, red) && pixel(renderer, 148, 96, green));
+    puts("GPU portals: mouth layers share aperture depth; foreground still occludes");
+    return 1;
+}
+
+static int check_clipping(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    TvFlightVertex triangle[] = {{-.3, -.3, -.1, 0, 0}, {.3, -.3, 1, 0, 0}, {0, .3, 1, 0, 0}};
+    unsigned char pixels[256 * 192 * 4];
+    size_t colored = 0;
+    camera.near_clip = .002;
+    camera.roll = .45;
+    CHECK(begin(renderer, &camera));
+    CHECK(tv_flight_polygon(renderer, NULL, &camera, triangle, 3, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, NULL, pixels, 256 * 4));
+    for (size_t i = 0; i < sizeof(pixels); i += 4) colored += pixels[i] == red.r;
+    CHECK(colored > 100 && colored < 256 * 192);
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, .01, .01, green));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 128, 96, green));
+    camera.near_clip = 0;
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, .01, .01, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 128, 96, (SDL_Color){3, 5, 80, 255}));
+    puts("GPU clipping: banked near-plane crossing and close cinematic geometry");
+    return 1;
+}
+
+static int check_composition(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, 1, 1, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 0, 0, (SDL_Color){3, 5, 80, 255}));
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255));
+    CHECK(SDL_RenderFillRect(renderer, &(SDL_FRect){120, 88, 16, 16}));
+    CHECK(pixel(renderer, 128, 96, (SDL_Color){255, 255, 255, 255}));
+    /* Two views in one SDL command buffer exercise shared-target cycling. */
+    CHECK(SDL_SetRenderViewport(renderer, &(SDL_Rect){0, 0, 128, 192}));
+    camera.width = 128;
+    CHECK(tv_gpu_scene_begin(camera.gpu, 128, 192));
+    CHECK(quad(renderer, &camera, NULL, 1, 1, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(SDL_SetRenderViewport(renderer, &(SDL_Rect){128, 0, 128, 192}));
+    CHECK(tv_gpu_scene_begin(camera.gpu, 128, 192));
+    CHECK(quad(renderer, &camera, NULL, 1, 1, green));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(SDL_SetRenderViewport(renderer, NULL));
+    CHECK(pixel(renderer, 64, 96, red) && pixel(renderer, 192, 96, green));
+    camera.width = 256;
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, NULL, 4, 4, green));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 128, 96, green));
+    puts("GPU composition: sky, HUD, multiple viewports, resize and per-frame depth reset");
+    return 1;
+}
+
+int main(void)
+{
+    SDL_Window *window = NULL;
+    SDL_Renderer *renderer = NULL;
+    TvGpuScene *scene = NULL;
+    SDL_Texture *strip = NULL, *masked = NULL;
+    int ok = 0;
+    if (!SDL_Init(SDL_INIT_VIDEO) || !SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan")) goto done;
+    window = SDL_CreateWindow("GPU scene test", 256, 192, SDL_WINDOW_HIDDEN);
+    if (!window) goto done;
+    renderer = SDL_CreateRenderer(window, "gpu");
+    if (!renderer) goto done;
+    scene = tv_gpu_scene_create(renderer);
+    if (!scene) goto done;
+    strip = strip_texture(renderer, 0); masked = strip_texture(renderer, 1);
+    if (!strip || !masked) goto done;
+    TvFlightCamera camera = {.width = 256, .height = 192, .gpu = scene};
+    TvFlightCamera rotated = camera;
+    rotated.x = 255.9; rotated.y = 2; rotated.z = .05;
+    rotated.yaw = .7; rotated.pitch = -.23; rotated.roll = .4;
+    ok = check_depth(renderer, camera) && check_perspective(renderer, camera, strip)
+        && check_mask(renderer, camera, masked) && check_portal(renderer, camera)
+        && check_clipping(renderer, camera) && check_composition(renderer, camera)
+        && check_depth(renderer, rotated);
+done:
+    if (!ok) fprintf(stderr, "GPU scene test failed: %s\n", SDL_GetError());
+    SDL_DestroyTexture(strip); SDL_DestroyTexture(masked);
+    tv_gpu_scene_destroy(scene);
+    SDL_DestroyRenderer(renderer); SDL_DestroyWindow(window);
+    SDL_Quit();
+    return ok ? 0 : 1;
+}

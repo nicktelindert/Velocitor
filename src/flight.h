@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include "mission.h"
 #include "terrain.h"
+#include "gpu_scene.h"
 
 typedef struct {
     double x, y, z, yaw, pitch, roll;
@@ -12,6 +13,8 @@ typedef struct {
     double clip_x_min, clip_x_max;
     double near_clip; /* Zero preserves the normal 0.15-tile near plane. */
     const TvOutdoorLight *light; /* Set only by the outdoor scene, never inherited by tunnel rendering. */
+    TvGpuScene *gpu;
+    const double *depth_plane; /* Optional world plane for painter-composited tunnel mouths. */
 } TvFlightCamera;
 
 typedef struct {

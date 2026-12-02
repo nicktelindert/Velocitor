@@ -986,6 +986,8 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
 {
     Vec origin, right, up, forward;
     TvFlightVertex quad[4], opening[8];
+    TvFlightCamera mouth_camera;
+    double depth_plane[4];
     const TvTunnelSegment *s = exit ? &flight->tunnel.segments[flight->tunnel.count - 1]
                                     : &flight->tunnel.segments[0];
     double rx = (exit ? s->end_rx : s->start_rx) / 4096.0;
@@ -1013,6 +1015,19 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
         }
         if (max_x <= camera->clip_x_min || min_x >= camera->clip_x_max
             || max_z <= camera->clip_z_min || min_z >= camera->clip_z_max) return 1;
+    }
+    if (camera->gpu) {
+        /* Composite the existing mouth imagery at its aperture, not at the
+           depth of the preview walls behind the uncut surface terrain. */
+        depth_plane[0] = forward.x;
+        depth_plane[1] = forward.y;
+        depth_plane[2] = forward.z;
+        depth_plane[3] = forward.x * quad[0].x + forward.y * quad[0].y + forward.z * quad[0].z;
+        if (fabs(depth_plane[3] - forward.x * camera->x - forward.y * camera->y
+                 - forward.z * camera->z) < 1e-9) return 1;
+        mouth_camera = *camera;
+        mouth_camera.depth_plane = depth_plane;
+        camera = &mouth_camera;
     }
     if (!exit) {
         Vec center = {origin.x - forward.x * 0.01, origin.y - forward.y * 0.01,

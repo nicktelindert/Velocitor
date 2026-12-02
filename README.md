@@ -29,11 +29,13 @@ flatpak-spawn --host distrobox enter my-distrobox
 
 Dependencies: a C11 compiler, CMake, pkg-config, SDL3 3.4 or newer
 with its GPU renderer, a working Vulkan driver, Vulkan development headers/
-loader, libpng, and libopenmpt (including development headers). On Fedora the added
-build packages include `SDL3-devel`, `vulkan-headers`, `vulkan-loader-devel`
-and `libpng-devel`. SDL2 and sdl2-compat are no longer used.
+loader, glslangValidator, libpng, and libopenmpt (including development headers).
+On Fedora the added build packages include `SDL3-devel`, `vulkan-headers`,
+`vulkan-loader-devel`, `glslang` and `libpng-devel`. SDL2 and sdl2-compat are no
+longer used.
 Original textures require no AI model. Optional AI enhancement uses an external
-Real-ESRGAN Vulkan runtime; CUDA, ROCm and a shader compiler are not required.
+Real-ESRGAN Vulkan runtime; CUDA and ROCm are not required. The 3D shaders are
+compiled and embedded during the build; no shader compiler is needed at runtime.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -55,10 +57,20 @@ To also run Vulkan rendering and tunnel tests on a machine with a working
 Vulkan driver, configure with `-DTV_ENABLE_VULKAN_TESTS=ON` before running
 CTest. These tests use SDL's offscreen video driver.
 
-The SDL3 migration preserves the existing 2D geometry rendering, outdoor
-lighting and tunnel rendering. It does not yet introduce a 3D depth buffer or
-screen-space AO. Audio uses SDL3 playback streams while retaining the existing
-44.1 kHz stereo mixer, music, volume controls and pause behavior.
+Outdoor terrain, models and projectiles use a native SDL3 GPU 3D pass with
+perspective-correct texture interpolation and a 32-bit floating-point reverse-Z
+depth buffer. It shares the Vulkan device and textures with SDL's 2D renderer;
+sky, effects and HUD retain their existing composition. Original/Enhanced
+textures, palette fog and outdoor lighting are preserved. Transparent texture
+holes do not write depth. Tunnel mouths retain their painter-composited imagery
+at the aperture depth; tunnel interiors and model-only previews keep their
+existing render path. Software rendering remains available only to tests.
+
+Screen-space AO is deliberately not included yet: test the 3D path in gameplay
+first. Vulkan tests include exact depth-order, perspective-interpolation,
+transparency, clipping, viewport/resize and UI-composition checks.
+Audio uses SDL3 playback streams while retaining the existing 44.1 kHz stereo
+mixer, music, volume controls and pause behavior.
 
 ## Experimental terrain viewer
 

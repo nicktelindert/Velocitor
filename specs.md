@@ -70,8 +70,13 @@ gebouwen en modellen en procedureel detail voor het terrein.
   blijven ongewijzigd. Eerst in gameplay testen voordat de volgende stap begint.
 - [x] Rechtstreeks naar SDL3 migreren, zonder bewuste wijzigingen aan beeld,
   gameplay, menu's, invoer, audio of tunnels; sdl2-compat verwijderen.
-- [ ] Eigen 3D-renderpad met dieptebuffer en vervolgens screen-space ambient
-  occlusion toevoegen. Geen geometrisch voorgebakken AO als vervanging.
+- [x] Eigen 3D-renderpad voor buitengeometrie: GPU-perspectiefinterpolatie en
+  32-bits reverse-Z-dieptebuffer voor terrein, modellen en projectielen.
+  Original/Enhanced, mist en belichting behouden. Transparante texels schrijven
+  geen diepte; tunnelmonden behouden hun bestaande compositie op de openingsdiepte.
+  Tunnelinterieurs en UI blijven op hun bestaande pad. Eerst in gameplay testen.
+- [ ] Pas na die tussentijdse test screen-space ambient occlusion toevoegen.
+  Geen geometrisch voorgebakken AO als vervanging.
 - [ ] Lokale dynamische belichting toevoegen.
 - [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
 - [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.

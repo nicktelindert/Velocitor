@@ -1,0 +1,381 @@
+#include "gpu_scene.h"
+
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "flight_vertex.h"
+#include "flight_fragment.h"
+
+#define SCENE_PROPERTY "Velocitor.gpu.scene"
+#define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
+
+typedef struct {
+    SDL_Texture *texture;
+    Uint32 first, count;
+} Draw;
+
+struct TvGpuScene {
+    SDL_Renderer *renderer;
+    SDL_GPUDevice *device;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUSampler *sampler;
+    SDL_GPUTexture *depth;
+    SDL_Texture *color, *white;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUTransferBuffer *transfer;
+    TvGpuVertex *vertices;
+    Draw *draws;
+    size_t vertex_count, vertex_capacity, draw_count, draw_capacity;
+    Uint32 buffer_size;
+    int width, height, active;
+};
+
+static int gpu_error(const char *operation)
+{
+    fprintf(stderr, "%s: %s\n", operation, SDL_GetError());
+    return 0;
+}
+
+static void SDLCALL release_texture(void *userdata, void *value)
+{
+    SDL_ReleaseGPUTexture(userdata, value);
+}
+
+static SDL_Texture *wrap_texture(SDL_Renderer *renderer, SDL_GPUDevice *device,
+                                 SDL_GPUTexture *gpu, int width, int height)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Texture *texture = NULL;
+    if (props
+        && SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32)
+        && SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width)
+        && SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height)
+        && SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, gpu))
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    if (!texture) {
+        SDL_ReleaseGPUTexture(device, gpu);
+        return NULL;
+    }
+    if (!SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture),
+                                           TEXTURE_OWNER_PROPERTY, gpu, release_texture, device)) {
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    return texture;
+}
+
+static SDL_GPUTexture *native_texture(SDL_Texture *texture)
+{
+    return SDL_GetPointerProperty(SDL_GetTextureProperties(texture),
+                                  SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
+}
+
+SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_GPUTexture *gpu = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    SDL_Surface *rgba = NULL;
+    SDL_Texture *texture = NULL;
+    size_t bytes;
+    if (!scene) return SDL_CreateTextureFromSurface(renderer, surface);
+    rgba = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+    if (!rgba) goto done;
+    bytes = (size_t)rgba->w * rgba->h * 4;
+    if (bytes > UINT32_MAX) { SDL_SetError("3D texture exceeds GPU transfer limit"); goto done; }
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = rgba->w, .height = rgba->h,
+        .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1
+    };
+    gpu = SDL_CreateGPUTexture(scene->device, &info);
+    SDL_GPUTransferBufferCreateInfo upload = {
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (Uint32)bytes
+    };
+    transfer = SDL_CreateGPUTransferBuffer(scene->device, &upload);
+    if (!gpu || !transfer) goto done;
+    unsigned char *pixels = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+    if (!pixels) goto done;
+    for (int y = 0; y < rgba->h; ++y)
+        memcpy(pixels + (size_t)y * rgba->w * 4,
+               (unsigned char *)rgba->pixels + (size_t)y * rgba->pitch, (size_t)rgba->w * 4);
+    SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    if (!copy) goto done;
+    SDL_GPUTextureTransferInfo source = {.transfer_buffer = transfer};
+    SDL_GPUTextureRegion destination = {.texture = gpu, .w = rgba->w, .h = rgba->h, .d = 1};
+    SDL_UploadToGPUTexture(copy, &source, &destination, false);
+    SDL_EndGPUCopyPass(copy);
+    int submitted = SDL_SubmitGPUCommandBuffer(commands);
+    commands = NULL;
+    if (!submitted) goto done;
+    texture = wrap_texture(renderer, scene->device, gpu, rgba->w, rgba->h);
+    gpu = NULL;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (gpu) SDL_ReleaseGPUTexture(scene->device, gpu);
+    SDL_DestroySurface(rgba);
+    if (!texture) gpu_error("Cannot upload shared 3D texture");
+    return texture;
+}
+
+TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer)
+{
+    return SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, NULL);
+}
+
+TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
+{
+    TvGpuScene *scene = calloc(1, sizeof(*scene));
+    SDL_GPUShader *vertex = NULL, *fragment = NULL;
+    if (!scene) { SDL_SetError("Cannot allocate 3D renderer"); goto fail; }
+    scene->renderer = renderer;
+    scene->device = SDL_GetGPURendererDevice(renderer);
+    if (!scene->device) goto fail;
+    SDL_GPUShaderCreateInfo shader = {
+        .code = (const Uint8 *)tv_flight_vertex_shader, .code_size = sizeof(tv_flight_vertex_shader),
+        .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV, .stage = SDL_GPU_SHADERSTAGE_VERTEX
+    };
+    vertex = SDL_CreateGPUShader(scene->device, &shader);
+    shader.code = (const Uint8 *)tv_flight_fragment_shader;
+    shader.code_size = sizeof(tv_flight_fragment_shader);
+    shader.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    shader.num_samplers = 1;
+    fragment = SDL_CreateGPUShader(scene->device, &shader);
+    if (!vertex || !fragment) goto fail;
+    SDL_GPUVertexBufferDescription buffer = {
+        .slot = 0, .pitch = sizeof(TvGpuVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
+    };
+    SDL_GPUVertexAttribute attributes[] = {
+        {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(TvGpuVertex, position)},
+        {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuVertex, uv)},
+        {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(TvGpuVertex, color)},
+        {.location = 3, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuVertex, depth_plane)}
+    };
+    SDL_GPUColorTargetDescription color = {
+        .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .blend_state = {
+            .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+            .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            .color_blend_op = SDL_GPU_BLENDOP_ADD,
+            .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+            .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            .alpha_blend_op = SDL_GPU_BLENDOP_ADD, .enable_blend = true
+        }
+    };
+    SDL_GPUGraphicsPipelineCreateInfo pipeline = {
+        .vertex_shader = vertex, .fragment_shader = fragment,
+        .vertex_input_state = {&buffer, 1, attributes, SDL_arraysize(attributes)},
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE},
+        .multisample_state = {.sample_count = SDL_GPU_SAMPLECOUNT_1},
+        .depth_stencil_state = {
+            .compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL, .enable_depth_test = true,
+            .enable_depth_write = true
+        },
+        .target_info = {&color, 1, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
+    };
+    scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
+    SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
+    SDL_GPUSamplerCreateInfo sampler = {
+        .min_filter = SDL_GPU_FILTER_NEAREST, .mag_filter = SDL_GPU_FILTER_NEAREST,
+        .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+        .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+    };
+    scene->sampler = SDL_CreateGPUSampler(scene->device, &sampler);
+    if (!scene->pipeline || !scene->sampler
+        || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
+    SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+    if (!white) goto fail;
+    memset(white->pixels, 255, 4);
+    scene->white = tv_gpu_texture_from_surface(renderer, white);
+    SDL_DestroySurface(white);
+    if (!scene->white) goto fail;
+    return scene;
+fail:
+    gpu_error("Cannot create native 3D renderer");
+    if (scene && scene->device) {
+        if (vertex) SDL_ReleaseGPUShader(scene->device, vertex);
+        if (fragment) SDL_ReleaseGPUShader(scene->device, fragment);
+    }
+    tv_gpu_scene_destroy(scene);
+    return NULL;
+}
+
+void tv_gpu_scene_destroy(TvGpuScene *scene)
+{
+    if (!scene) return;
+    if (tv_gpu_scene_get(scene->renderer) == scene)
+        SDL_ClearProperty(SDL_GetRendererProperties(scene->renderer), SCENE_PROPERTY);
+    SDL_DestroyTexture(scene->color);
+    SDL_DestroyTexture(scene->white);
+    if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
+    if (scene->buffer) SDL_ReleaseGPUBuffer(scene->device, scene->buffer);
+    if (scene->transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->transfer);
+    if (scene->sampler) SDL_ReleaseGPUSampler(scene->device, scene->sampler);
+    if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
+    free(scene->vertices);
+    free(scene->draws);
+    free(scene);
+}
+
+int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
+{
+    if (scene->active || width <= 0 || height <= 0) {
+        SDL_SetError("Invalid 3D scene dimensions or nested scene");
+        return gpu_error("Cannot begin 3D scene");
+    }
+    if (width != scene->width || height != scene->height) {
+        SDL_GPUTextureCreateInfo info = {
+            .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+            .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            .width = width, .height = height, .layer_count_or_depth = 1, .num_levels = 1,
+            .sample_count = SDL_GPU_SAMPLECOUNT_1
+        };
+        SDL_GPUTexture *depth = SDL_CreateGPUTexture(scene->device, &info);
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        SDL_GPUTexture *gpu = SDL_CreateGPUTexture(scene->device, &info);
+        SDL_Texture *color = gpu ? wrap_texture(scene->renderer, scene->device, gpu, width, height) : NULL;
+        if (!depth || !color
+            || !SDL_SetTextureBlendMode(color, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
+            || !SDL_SetTextureScaleMode(color, SDL_SCALEMODE_NEAREST)) {
+            gpu_error("Cannot resize 3D targets");
+            if (depth) SDL_ReleaseGPUTexture(scene->device, depth);
+            SDL_DestroyTexture(color);
+            return 0;
+        }
+        SDL_DestroyTexture(scene->color);
+        if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
+        scene->color = color;
+        scene->depth = depth;
+        scene->width = width; scene->height = height;
+    }
+    scene->vertex_count = scene->draw_count = 0;
+    scene->active = 1;
+    return 1;
+}
+
+int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
+                          const TvGpuVertex *vertices, size_t count)
+{
+    size_t needed = count >= 3 ? (count - 2) * 3 : 0;
+    if (!scene->active || !needed || count > 32
+        || scene->vertex_count > UINT32_MAX / sizeof(TvGpuVertex) - needed) {
+        SDL_SetError("Invalid or oversized 3D polygon");
+        return gpu_error("Cannot queue 3D polygon");
+    }
+    if (!texture) texture = scene->white;
+    if (!native_texture(texture)) {
+        SDL_SetError("3D polygon requires a shared GPU texture");
+        return gpu_error("Cannot queue 3D polygon");
+    }
+    if (scene->vertex_count + needed > scene->vertex_capacity) {
+        size_t capacity = (scene->vertex_count + needed) * 2;
+        TvGpuVertex *grown = realloc(scene->vertices, capacity * sizeof(*grown));
+        if (!grown) { SDL_SetError("Out of 3D vertex memory"); return gpu_error("Cannot grow 3D scene"); }
+        scene->vertices = grown; scene->vertex_capacity = capacity;
+    }
+    if (scene->draw_count == scene->draw_capacity) {
+        size_t capacity = scene->draw_capacity ? scene->draw_capacity * 2 : 128;
+        Draw *grown = realloc(scene->draws, capacity * sizeof(*grown));
+        if (!grown) { SDL_SetError("Out of 3D draw memory"); return gpu_error("Cannot grow 3D scene"); }
+        scene->draws = grown; scene->draw_capacity = capacity;
+    }
+    Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
+    if (!draw || draw->texture != texture) {
+        draw = &scene->draws[scene->draw_count++];
+        *draw = (Draw){texture, (Uint32)scene->vertex_count, 0};
+    }
+    for (size_t i = 1; i + 1 < count; ++i) {
+        scene->vertices[scene->vertex_count++] = vertices[0];
+        scene->vertices[scene->vertex_count++] = vertices[i];
+        scene->vertices[scene->vertex_count++] = vertices[i + 1];
+    }
+    draw->count += (Uint32)needed;
+    return 1;
+}
+
+int tv_gpu_scene_end(TvGpuScene *scene)
+{
+    SDL_GPUCommandBuffer *commands = NULL;
+    int ok = 0;
+    if (!scene->active) { SDL_SetError("No active 3D scene"); return gpu_error("Cannot finish 3D scene"); }
+    scene->active = 0;
+    /* Encode prior SDL draws before cycling the shared color target. SDL's GPU
+       renderer submits at Present, so this pass never reads SDL-owned targets. */
+    if (!SDL_FlushRenderer(scene->renderer)) goto done;
+    Uint32 bytes = (Uint32)(scene->vertex_count * sizeof(TvGpuVertex));
+    if (bytes > scene->buffer_size) {
+        if (scene->buffer) SDL_ReleaseGPUBuffer(scene->device, scene->buffer);
+        if (scene->transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->transfer);
+        scene->buffer_size = 0;
+        SDL_GPUBufferCreateInfo info = {.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = bytes};
+        SDL_GPUTransferBufferCreateInfo transfer = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = bytes};
+        scene->buffer = SDL_CreateGPUBuffer(scene->device, &info);
+        scene->transfer = SDL_CreateGPUTransferBuffer(scene->device, &transfer);
+        if (!scene->buffer || !scene->transfer) goto done;
+        scene->buffer_size = bytes;
+    }
+    if (bytes) {
+        void *mapped = SDL_MapGPUTransferBuffer(scene->device, scene->transfer, true);
+        if (!mapped) goto done;
+        memcpy(mapped, scene->vertices, bytes);
+        SDL_UnmapGPUTransferBuffer(scene->device, scene->transfer);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    if (bytes) {
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        if (!copy) goto done;
+        SDL_GPUTransferBufferLocation source = {.transfer_buffer = scene->transfer};
+        SDL_GPUBufferRegion destination = {.buffer = scene->buffer, .size = bytes};
+        SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+        SDL_EndGPUCopyPass(copy);
+    }
+    SDL_GPUColorTargetInfo color = {
+        .texture = native_texture(scene->color), .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
+    };
+    SDL_GPUDepthStencilTargetInfo depth = {
+        .texture = scene->depth, .clear_depth = 0, .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true
+    };
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
+    if (!pass) goto done;
+    SDL_BindGPUGraphicsPipeline(pass, scene->pipeline);
+    if (bytes) {
+        SDL_GPUBufferBinding binding = {.buffer = scene->buffer};
+        SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+        for (size_t i = 0; i < scene->draw_count; ++i) {
+            const Draw *draw = &scene->draws[i];
+            SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
+            SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+            SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
+        }
+    }
+    SDL_EndGPURenderPass(pass);
+    ok = SDL_SubmitGPUCommandBuffer(commands);
+    commands = NULL;
+    if (ok) {
+        SDL_FRect destination = {0, 0, scene->width, scene->height};
+        ok = SDL_RenderTexture(scene->renderer, scene->color, NULL, &destination);
+    }
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (!ok) gpu_error("Cannot render 3D scene");
+    return ok;
+}
