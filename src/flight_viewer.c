@@ -566,10 +566,10 @@ static int draw_player_projectiles(SDL_Renderer *renderer, TvModelScene *models,
 }
 
 static int draw_player_sight(SDL_Renderer *renderer, const TvFlightCamera *player,
-                             int third_person, const TvModel *sight,
+                             const TvFlightCamera *eye, const TvModel *sight,
                              const unsigned char palette[768], int sight_enabled, double time)
 {
-    TvFlightCamera view = third_person ? tv_flight_chase_camera(player) : *player;
+    TvFlightCamera view = *eye;
     double cy = cos(player->yaw), sy = sin(player->yaw);
     double cp = cos(player->pitch), sp = sin(player->pitch);
     double cr = cos(player->roll), sr = sin(player->roll);
@@ -606,7 +606,7 @@ static int draw_player_weapon(SDL_Renderer *renderer, TvModelScene *models, cons
 {
     TvFlightCamera view = third_person ? tv_flight_chase_camera(player) : *player;
     return draw_player_projectiles(renderer, models, terrain, &view, weapon)
-        && draw_player_sight(renderer, player, third_person, sight, palette, sight_enabled, time);
+        && draw_player_sight(renderer, player, &view, sight, palette, sight_enabled, time);
 }
 
 typedef struct {
@@ -1072,6 +1072,7 @@ int main(int argc, char **argv)
     TvMission mission = {0};
     TvObjects objects = {0};
     TvFlightCamera camera;
+    TvChaseCamera chase = {0};
     TvFlightControls flight_controls = {0};
     TvCinematic cinema = {0};
     SDL_Keycode cinematic_skip_key = SDLK_UNKNOWN;
@@ -1826,6 +1827,7 @@ load_level:
     if ((!check_tunnel && !check_afterburner && !check_performance) || check_cinematics)
         tv_cinematic_arrive(&cinema, &camera, terrain);
 run_loop:
+    chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
         front.enhanced_textures = tv_texture_enabled();
@@ -2108,6 +2110,7 @@ run_loop:
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_C) {
                 if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
                 third_person = !third_person;
+                chase.initialized = 0;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_X)
                 sight_enabled = !sight_enabled;
@@ -2293,6 +2296,7 @@ run_loop:
                     flight_controls = (TvFlightControls){0};
                 }
             }
+            if (was_tunnel != tunnel.active) chase.initialized = 0;
             if (was_tunnel == tunnel.active) {
                 TvPickups *pickups = tunnel.active ? &tunnel_pickups : &surface_pickups;
                 int collected;
@@ -2451,8 +2455,9 @@ run_loop:
         }
         {
         int cinematic = cinema.phase != TV_CINEMATIC_FLIGHT;
+        if (cinematic || !third_person) chase.initialized = 0;
         TvFlightCamera effect_camera = cinematic ? cinema.eye
-                                      : third_person ? tv_flight_chase_camera(&camera) : camera;
+                                      : third_person ? tv_flight_chase_step(&chase, &camera, dt) : camera;
         effect_camera.width = camera.width;
         effect_camera.height = camera.height;
         if (cinema.flash > 0) {
@@ -2492,7 +2497,7 @@ run_loop:
         }
         if ((!tunnel.active && !tv_effects_draw(effects, renderer, &effect_camera))
             || (!cinematic && (tunnel.active || gpu_scene
-                ? !draw_player_sight(renderer, &camera, third_person, &sight, sight_palette,
+                ? !draw_player_sight(renderer, &camera, &effect_camera, &sight, sight_palette,
                                      sight_enabled && health.shields > 0, sight_time)
                 : !draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                       &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time)))

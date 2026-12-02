@@ -18,6 +18,11 @@ typedef struct {
 } TvFlightCamera;
 
 typedef struct {
+    double rotation[4];
+    int initialized;
+} TvChaseCamera;
+
+typedef struct {
     double width, height, focal;
 } TvFlightProjection;
 
@@ -112,5 +117,6 @@ void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightContro
 void tv_flight_controlled_advance_tunnel(TvFlightCamera *camera, TvFlightControls *controls,
                                          double dt, double turn, double pitch, double speed);
 TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player);
+TvFlightCamera tv_flight_chase_step(TvChaseCamera *state, const TvFlightCamera *player, double dt);
 
 #endif

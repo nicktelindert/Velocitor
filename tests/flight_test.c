@@ -371,6 +371,56 @@ int main(void)
         view = tv_flight_chase_camera(&player);
         CHECK(fabs(view.x + 0.24) < 1e-10 && fabs(view.z) < 1e-10);
     }
+    {
+        const double pi = 3.141592653589793;
+        TvChaseCamera chase = {0}, split = {0};
+        TvFlightCamera player = {.y = 5, .width = 1920, .height = 1080};
+        TvFlightCamera view = tv_flight_chase_step(&chase, &player, 0);
+        CHECK(view.yaw == 0 && fabs(view.z + .24) < 1e-12);
+        tv_flight_chase_step(&split, &player, 0);
+        player.yaw = pi / 2;
+        player.x = 255.99; player.z = .01;
+        view = tv_flight_chase_step(&chase, &player, .1);
+        CHECK(fabs(view.yaw - pi / 2 * (1 - exp(-.8))) < 1e-12);
+        CHECK(view.width == 1920 && view.height == 1080);
+        CHECK(fabs(hypot(hypot(view.x - player.x, view.z - player.z), view.y - player.y)
+            - hypot(.24, .06)) < 1e-12);
+        for (int i = 0; i < 10; ++i) tv_flight_chase_step(&split, &player, .01);
+        for (int i = 0; i < 4; ++i) CHECK(fabs(chase.rotation[i] - split.rotation[i]) < 1e-12);
+        TvFlightCamera paused = tv_flight_chase_step(&chase, &player, 0);
+        CHECK(fabs(paused.yaw - view.yaw) < 1e-12);
+        for (int i = 0; i < 100; ++i) view = tv_flight_chase_step(&chase, &player, .02);
+        CHECK(fabs(view.yaw - player.yaw) < 1e-6);
+        chase.initialized = 0;
+        player.yaw = pi - .01;
+        tv_flight_chase_step(&chase, &player, 0);
+        player.yaw = -pi + .01;
+        view = tv_flight_chase_step(&chase, &player, .1);
+        CHECK(fabs(remainder(view.yaw - pi, 2 * pi)) < .01);
+        const double angles[][3] = {{.7, -.23, .4}, {.7, 2.3, -.4},
+            {1.2, pi / 2, .8}, {1.2, -pi / 2, .8}, {-.4, .1, pi}};
+        for (size_t i = 0; i < sizeof(angles) / sizeof(*angles); ++i) {
+            player.yaw = angles[i][0]; player.pitch = angles[i][1]; player.roll = angles[i][2];
+            chase.initialized = 0;
+            view = tv_flight_chase_step(&chase, &player, .016);
+            TvFlightCamera direct = tv_flight_chase_camera(&player);
+            CHECK(fabs(view.x - direct.x) + fabs(view.y - direct.y) + fabs(view.z - direct.z) < 1e-10);
+            TvGpuFog a = tv_flight_atmosphere(&view, terrain), b = tv_flight_atmosphere(&player, terrain);
+            for (int c = 0; c < 3; ++c) {
+                CHECK(fabs(a.right_height[c] - b.right_height[c]) < 1e-6);
+                CHECK(fabs(a.up_falloff[c] - b.up_falloff[c]) < 1e-6);
+                CHECK(fabs(a.forward_haze[c] - b.forward_haze[c]) < 1e-6);
+            }
+        }
+        player = (TvFlightCamera){0};
+        chase.initialized = split.initialized = 0;
+        tv_flight_chase_step(&chase, &player, 0);
+        tv_flight_chase_step(&split, &player, 0);
+        player.yaw = .7; player.pitch = -.23; player.roll = .4;
+        tv_flight_chase_step(&chase, &player, .1);
+        for (int i = 0; i < 10; ++i) tv_flight_chase_step(&split, &player, .01);
+        for (int i = 0; i < 4; ++i) CHECK(fabs(chase.rotation[i] - split.rotation[i]) < 1e-12);
+    }
     tv_flight_advance(&camera, terrain, 1, 0, 0, 3);
     CHECK(fabs(camera.x) < 1e-8 && fabs(camera.z - 2) < 1e-8);
     tv_flight_advance(&camera, terrain, 1, 1.5707963267948966, 0, 1);

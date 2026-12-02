@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct { double x, y, z, u, v; } CameraVertex;
 
@@ -238,6 +239,55 @@ TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player)
                      - cos(player->yaw) * sin(player->pitch) * cos(player->roll));
     camera.y += 0.06 * cos(player->pitch) * cos(player->roll);
     return camera;
+}
+
+TvFlightCamera tv_flight_chase_step(TvChaseCamera *state, const TvFlightCamera *player, double dt)
+{
+    double cy = cos(player->yaw * .5), sy = sin(player->yaw * .5);
+    double cp = cos(player->pitch * .5), sp = sin(player->pitch * .5);
+    double cr = cos(player->roll * .5), sr = sin(player->roll * .5);
+    /* Camera-to-world rotation: yaw(Y), negative pitch(X), roll(Z). */
+    double target[4] = {-cy * sp * cr + sy * cp * sr,
+                        sy * cp * cr + cy * sp * sr,
+                        cy * cp * sr + sy * sp * cr,
+                        cy * cp * cr - sy * sp * sr};
+    double *q = state->rotation;
+    if (!state->initialized) {
+        memcpy(q, target, sizeof(target));
+        state->initialized = 1;
+    } else {
+        double dot = 0, length = 0;
+        double blend = -expm1(-8 * fmax(0, dt));
+        for (int i = 0; i < 4; ++i) dot += q[i] * target[i];
+        if (dot < 0) {
+            for (int i = 0; i < 4; ++i) target[i] = -target[i];
+            dot = -dot;
+        }
+        double a = 1 - blend, b = blend;
+        if (dot < .9995) {
+            double angle = acos(fmin(1, dot));
+            a = sin((1 - blend) * angle) / sin(angle);
+            b = sin(blend * angle) / sin(angle);
+        }
+        for (int i = 0; i < 4; ++i) {
+            q[i] = a * q[i] + b * target[i];
+            length += q[i] * q[i];
+        }
+        length = sqrt(length);
+        for (int i = 0; i < 4; ++i) q[i] /= length;
+    }
+    double x = q[0], y = q[1], z = q[2], w = q[3];
+    TvFlightCamera orientation = *player;
+    double pitch = fmax(-1, fmin(1, 2 * (y * z - w * x)));
+    orientation.pitch = asin(pitch);
+    if (fabs(pitch) < 1 - 1e-12) {
+        orientation.yaw = atan2(2 * (x * z + w * y), 1 - 2 * (x * x + y * y));
+        orientation.roll = atan2(2 * (x * y + w * z), 1 - 2 * (x * x + z * z));
+    } else {
+        orientation.yaw = atan2(2 * (w * y - x * z), 1 - 2 * (y * y + z * z));
+        orientation.roll = 0;
+    }
+    return tv_flight_chase_camera(&orientation);
 }
 
 static void advance_unbounded(TvFlightCamera *camera, double dt, double turn, double pitch, double speed)

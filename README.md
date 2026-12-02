@@ -479,6 +479,10 @@ Press C to switch to third-person. This loads the original
 `MODELS\SHIP.BIN` from `STARTUP.POD` next to the selected `CDROM.POD`.
 The camera is an approximation positioned behind and above the ship; it is
 farther back than the original chase camera to avoid this viewer's near clip.
+Its rotation and behind/above offset follow the ship with shortest-path quaternion
+slerp (a 0.125-second response time), independent of frame rate. Position stays
+anchored to the ship; flight controls and cockpit view are unchanged. Switching
+views, changing levels or crossing a tunnel entrance resets the rotational lag.
 
 The flight viewer opens borderless fullscreen at the desktop resolution, including
 native 1920x1080 output on a Full HD desktop. Projection follows the actual drawable
