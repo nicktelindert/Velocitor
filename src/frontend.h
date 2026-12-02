@@ -5,7 +5,7 @@
 #include <SDL.h>
 
 typedef enum {
-    TV_FRONT_PUBLISHER, TV_FRONT_LOGO, TV_FRONT_TITLE,
+    TV_FRONT_INTRO, TV_FRONT_TITLE,
     TV_FRONT_MAIN, TV_FRONT_PLAY, TV_FRONT_OPTIONS, TV_FRONT_CONTROLS,
     TV_FRONT_CREDITS,
     TV_FRONT_QUIT, TV_FRONT_RETURN, TV_FRONT_RESTART,
@@ -35,7 +35,7 @@ typedef struct {
     const TvObjects *objects;
     char *story, *briefing;
     char briefing_model[32], briefing_texture[32];
-    SDL_Texture *pictures[5];
+    SDL_Texture *pictures[4];
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;

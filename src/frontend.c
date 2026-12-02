@@ -3,13 +3,14 @@
 #include "hud.h"
 #include "text_resource.h"
 
+#include <png.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { PUBLISHER, LOGO, TITLE, BRIEF, STORY };
+enum { TITLE, MENU, BRIEF, STORY };
 static const SDL_Color green = {172, 216, 164, 255}, orange = {226, 137, 65, 255};
 
 static void screen(TvFrontend *f, TvFrontendScreen next)
@@ -36,7 +37,7 @@ static TvFrontendAction close_controls(TvFrontend *f)
 
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
-    *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
+    *f = (TvFrontend){.screen = TV_FRONT_INTRO, .objects = objects,
         .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .enhanced_textures = 1};
 }
 
@@ -59,8 +60,7 @@ static int report_next(TvFrontend *f)
 static TvFrontendAction advance(TvFrontend *f)
 {
     switch (f->screen) {
-    case TV_FRONT_PUBLISHER: screen(f, TV_FRONT_LOGO); break;
-    case TV_FRONT_LOGO: screen(f, TV_FRONT_TITLE); break;
+    case TV_FRONT_INTRO: screen(f, TV_FRONT_TITLE); break;
     case TV_FRONT_TITLE: screen(f, TV_FRONT_MAIN); break;
     case TV_FRONT_STORY: screen(f, TV_FRONT_BRIEFING); break;
     case TV_FRONT_BRIEFING:
@@ -103,8 +103,7 @@ static double briefing_height(const TvFrontend *f)
 TvFrontendAction tv_frontend_step(TvFrontend *f, double dt)
 {
     f->time += dt / TV_GAME_SECOND;
-    if ((f->screen == TV_FRONT_PUBLISHER || f->screen == TV_FRONT_LOGO) && f->time >= 2)
-        return advance(f);
+    if (f->screen == TV_FRONT_INTRO && f->time >= 2) return advance(f);
     if (f->screen == TV_FRONT_TITLE && f->time >= 4) return advance(f);
     if (f->screen == TV_FRONT_STORY && f->time >= 45) return advance(f);
     if (f->screen == TV_FRONT_BRIEFING) {
@@ -329,6 +328,47 @@ static int read_palette(const char *path, const TvPod *pod, const char *name, un
     return 1;
 }
 
+static SDL_Texture *bundled_picture(SDL_Renderer *renderer, const char *name)
+{
+    char *base = SDL_GetBasePath(), *path = NULL;
+    png_image image = {.version = PNG_IMAGE_VERSION};
+    SDL_Surface *surface = NULL;
+    SDL_Texture *texture = NULL;
+    if (!base) {
+        fprintf(stderr, "Cannot locate bundled artwork %s: %s\n", name, SDL_GetError()); goto done;
+    }
+    size_t size = strlen(base) + strlen("assets/") + strlen(name) + 1;
+    path = malloc(size);
+    if (!path) { fprintf(stderr, "Cannot allocate bundled artwork path\n"); goto done; }
+    snprintf(path, size, "%sassets/%s", base, name);
+    if (!png_image_begin_read_from_file(&image, path)) {
+        fprintf(stderr, "Cannot read bundled artwork %s: %s\n", path, image.message); goto done;
+    }
+    if (!image.width || !image.height || image.width > 8192 || image.height > 8192) {
+        fprintf(stderr, "Invalid bundled artwork dimensions: %s (%ux%u)\n", path, image.width, image.height);
+        goto done;
+    }
+    image.format = PNG_FORMAT_RGBA;
+    surface = SDL_CreateRGBSurfaceWithFormat(0, (int)image.width, (int)image.height, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        fprintf(stderr, "Cannot allocate bundled artwork %s: %s\n", path, SDL_GetError()); goto done;
+    }
+    if (!png_image_finish_read(&image, NULL, surface->pixels, surface->pitch, NULL)) {
+        fprintf(stderr, "Cannot decode bundled artwork %s: %s\n", path, image.message); goto done;
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    if (!texture || SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear)) {
+        fprintf(stderr, "Cannot create bundled artwork %s: %s\n", path, SDL_GetError());
+        SDL_DestroyTexture(texture); texture = NULL;
+    }
+done:
+    png_image_free(&image);
+    SDL_FreeSurface(surface);
+    free(path);
+    SDL_free(base);
+    return texture;
+}
+
 static char *read_body(TextFile *text)
 {
     char line[512];
@@ -363,26 +403,22 @@ static char *read_body(TextFile *text)
 int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
                       const char *level, SDL_Renderer *renderer)
 {
-    static const char *names[] = {"ART\\PUBLISH.RAW", "ART\\TRILOGO.RAW", "ART\\TITLE.RAW",
-        "ART\\BRIEF.RAW", "ART\\VEL2.RAW"};
+    static const char *names[] = {"ART\\BRIEF.RAW", "ART\\VEL2.RAW"};
     TvPod pod = {0}, data = {0};
     TextFile descriptor = {0}, text = {0};
-    unsigned char palette[768], special[768];
+    unsigned char palette[768];
     char name[33], line[128], briefing[64] = "", story[64] = "null";
     int i, ok = 0;
     if (!tv_pod_read(startup, &pod) || !tv_pod_read(path, &data)) {
         fprintf(stderr, "Cannot open frontend archives\n"); goto done;
     }
     if (!read_palette(startup, &pod, "ART\\VGA.ACT", palette)) goto done;
-    for (i = 0; i < 5; ++i) {
-        const unsigned char *colors = palette;
-        if (i < 2) {
-            if (!read_palette(startup, &pod, i ? "ART\\TRILOGO.ACT" : "ART\\PUBLISH.ACT", special))
-                goto done;
-            colors = special;
-        }
-        f->pictures[i] = picture(startup, &pod, renderer, names[i], colors, 320, 200);
-        if (!f->pictures[i]) goto done;
+    f->pictures[TITLE] = bundled_picture(renderer, "velocitor-title.png");
+    f->pictures[MENU] = bundled_picture(renderer, "velocitor-menu.png");
+    if (!f->pictures[TITLE] || !f->pictures[MENU]) goto done;
+    for (i = 0; i < 2; ++i) {
+        f->pictures[BRIEF + i] = picture(startup, &pod, renderer, names[i], palette, 320, 200);
+        if (!f->pictures[BRIEF + i]) goto done;
     }
     if (!tv_resource_name(name, "LEVELS\\", level)
         || !tv_read_text(path, &data, name, &descriptor)) goto done;
@@ -433,7 +469,7 @@ done:
 void tv_frontend_free(TvFrontend *f)
 {
     int i;
-    for (i = 0; i < 5; ++i) SDL_DestroyTexture(f->pictures[i]);
+    for (i = 0; i < 4; ++i) SDL_DestroyTexture(f->pictures[i]);
     free(f->story);
     free(f->briefing);
     *f = (TvFrontend){0};
@@ -471,8 +507,15 @@ static int body(SDL_Renderer *r, const char *text, float x, float y,
 
 static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width, int height, int contain)
 {
-    float scale = (float)(contain ? fmin(width / 4.0, height / 3.0) : fmax(width / 4.0, height / 3.0));
-    SDL_FRect dst = {(width - 4 * scale) / 2, (height - 3 * scale) / 2, 4 * scale, 3 * scale};
+    int w, h;
+    if (SDL_QueryTexture(f->pictures[image], NULL, NULL, &w, &h)) {
+        fprintf(stderr, "Cannot query frontend artwork: %s\n", SDL_GetError()); return 0;
+    }
+    /* Original 320x200 DOS artwork uses non-square pixels for a 4:3 presentation. */
+    double aspect = image == BRIEF || image == STORY ? 4.0 / 3 : (double)w / h;
+    float scale = (float)(contain ? fmin(width / aspect, height) : fmax(width / aspect, height));
+    SDL_FRect dst = {(float)((width - aspect * scale) / 2), (height - scale) / 2,
+                     (float)(aspect * scale), scale};
     return SDL_SetRenderDrawColor(r, 0, 0, 0, 255) == 0 && SDL_RenderClear(r) == 0
         && SDL_RenderCopyF(r, f->pictures[image], NULL, &dst) == 0;
 }
@@ -486,11 +529,15 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     const char *items[6] = {0};
     SDL_Rect clip = {0};
     if (SDL_GetRendererOutputSize(r, &width, &height)) return 0;
-    if (f->screen <= TV_FRONT_TITLE)
-        return background(f, r, f->screen == TV_FRONT_PUBLISHER ? PUBLISHER :
-            f->screen == TV_FRONT_LOGO ? LOGO : TITLE, width, height, 1);
+    if (f->screen == TV_FRONT_INTRO) {
+        scale = (float)fmin(width / 1280.0, height / 720.0);
+        return SDL_SetRenderDrawColor(r, 4, 12, 14, 255) == 0 && SDL_RenderClear(r) == 0
+            && label(r, (width - 9 * 7 * 10 * scale) / 2, height / 2 - 35 * scale,
+                     10 * scale, "VELOCITOR", green);
+    }
+    if (f->screen == TV_FRONT_TITLE) return background(f, r, TITLE, width, height, 1);
     if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CREDITS ? STORY :
-            f->screen >= TV_FRONT_BRIEFING ? BRIEF : TITLE, width, height, 0)) return 0;
+            f->screen >= TV_FRONT_BRIEFING ? BRIEF : MENU, width, height, 0)) return 0;
     scale = (float)fmin(width / 1280.0, height / 720.0);
     vw = width / scale; vh = height / scale;
     if (SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)

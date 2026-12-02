@@ -1804,11 +1804,11 @@ run_loop:
                 fprintf(stderr, "Menu flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);
                 goto done;
             }
-            if ((frontend_stage == 0 && front.screen == TV_FRONT_PUBLISHER && front.time > .1)
-                || (frontend_stage == 1 && front.screen == TV_FRONT_LOGO && front.time > .1)
-                || (frontend_stage == 2 && front.screen == TV_FRONT_TITLE && front.time > .1)) {
+            if (frontend_stage == 0 && front.screen == TV_FRONT_INTRO && front.time > .1) {
                 key = SDLK_SPACE;
                 ++frontend_stage;
+            } else if (frontend_stage == 1 && front.screen == TV_FRONT_TITLE && front.time > .1) {
+                key = SDLK_SPACE; frontend_stage = 3;
             } else if (frontend_stage == 3 && front.screen == TV_FRONT_MAIN && front.time > .1) {
                 if (output && !frontend_check_capture(renderer, output, "")) goto done;
                 if (!frontend_check_key(SDLK_DOWN)) goto done;

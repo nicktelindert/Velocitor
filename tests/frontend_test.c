@@ -2,9 +2,11 @@
 #include "flight.h"
 #include "hud.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #c, SDL_GetError()); return 1; \
@@ -34,11 +36,12 @@ static int state_tests(void)
     SDL_zero(event);
     event.type = SDL_KEYDOWN;
     tv_frontend_init(&f, &scene);
-    CHECK(f.screen == TV_FRONT_PUBLISHER && !f.has_game);
+    CHECK(f.screen == TV_FRONT_INTRO && !f.has_game);
     tv_frontend_step(&f, 1.99 * TV_GAME_SECOND);
-    CHECK(f.screen == TV_FRONT_PUBLISHER);
+    CHECK(f.screen == TV_FRONT_INTRO);
     tv_frontend_step(&f, .02 * TV_GAME_SECOND);
-    CHECK(f.screen == TV_FRONT_LOGO);
+    CHECK(f.screen == TV_FRONT_TITLE);
+    tv_frontend_init(&f, &scene);
     event.key.keysym.sym = SDLK_SPACE;
     tv_frontend_event(&f, &event, 1280, 720);
     CHECK(f.screen == TV_FRONT_TITLE);
@@ -154,16 +157,71 @@ static int state_tests(void)
     event.type = SDL_MOUSEBUTTONDOWN;
     event.button.button = SDL_BUTTON_LEFT;
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_LOGO);
+    CHECK(f.screen == TV_FRONT_TITLE);
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_LOGO);
+    CHECK(f.screen == TV_FRONT_TITLE);
     event.type = SDL_MOUSEBUTTONUP;
     tv_frontend_event(&f, &event, 1280, 720);
-    tv_frontend_step(&f, 2 * TV_GAME_SECOND);
+    tv_frontend_step(&f, 3.99 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_TITLE);
-    tv_frontend_step(&f, 4 * TV_GAME_SECOND);
+    tv_frontend_step(&f, .02 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_MAIN);
     tv_frontend_free(&f);
+    return 0;
+}
+
+static void u32(unsigned char *p, uint32_t value)
+{
+    for (int i = 0; i < 4; ++i) p[i] = (unsigned char)(value >> (i * 8));
+}
+
+static int unbranded_startup(char *path)
+{
+    const char *names[] = {"ART\\VGA.ACT", "ART\\BRIEF.RAW", "ART\\VEL2.RAW"};
+    TvPod pod = {0};
+    unsigned char header[84] = {0}, record[40], pixels[64000];
+    uint32_t offset = 84 + 3 * 40;
+    int fd = mkstemp(path);
+    FILE *file = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    CHECK(file && tv_pod_read("TV/STARTUP.POD", &pod));
+    u32(header, 3);
+    CHECK(fwrite(header, 1, sizeof(header), file) == sizeof(header));
+    for (size_t i = 0; i < 3; ++i) {
+        const TvPodEntry *entry = tv_pod_find(&pod, names[i]);
+        CHECK(entry && entry->size <= sizeof(pixels));
+        memset(record, 0, sizeof(record));
+        memcpy(record, names[i], strlen(names[i]));
+        u32(record + 32, entry->size); u32(record + 36, offset);
+        CHECK(fwrite(record, 1, sizeof(record), file) == sizeof(record));
+        offset += entry->size;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        const TvPodEntry *entry = tv_pod_find(&pod, names[i]);
+        CHECK(tv_pod_read_entry("TV/STARTUP.POD", entry, pixels, sizeof(pixels)));
+        CHECK(fwrite(pixels, 1, entry->size, file) == entry->size);
+    }
+    CHECK(!fclose(file));
+    tv_pod_free(&pod);
+    return 0;
+}
+
+static int original_picture_checks(SDL_Renderer *renderer, SDL_Texture *texture, const char *name)
+{
+    TvPod pod = {0};
+    unsigned char palette[768], indices[64000], rgba[64000 * 4];
+    SDL_Rect destination = {0, 0, 320, 200};
+    CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
+    const TvPodEntry *entry = tv_pod_find(&pod, "ART\\VGA.ACT");
+    CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, palette, sizeof(palette)));
+    entry = tv_pod_find(&pod, name);
+    CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, indices, sizeof(indices)));
+    CHECK(!SDL_RenderCopy(renderer, texture, NULL, &destination));
+    CHECK(!SDL_RenderReadPixels(renderer, &destination, SDL_PIXELFORMAT_RGBA32, rgba, 320 * 4));
+    for (size_t i = 0; i < 64000; ++i) {
+        CHECK(!memcmp(rgba + i * 4, palette + indices[i] * 3, 3));
+        CHECK(rgba[i * 4 + 3] == 255);
+    }
+    tv_pod_free(&pod);
     return 0;
 }
 
@@ -211,10 +269,22 @@ static int render_size(int width, int height, int vulkan, const char *output)
         CHECK(!SDL_GetRendererInfo(renderer, &info) && !strcmp(info.name, "gpu"));
     }
     tv_frontend_init(&f, &scene);
-    CHECK(tv_frontend_load(&f, "TV/STARTUP.POD", "TV/CDROM.POD", "ARTIC.LVL", renderer));
+    char startup[] = "/tmp/velocitor-unbranded-startup-XXXXXX";
+    CHECK(!unbranded_startup(startup));
+    int loaded = tv_frontend_load(&f, startup, "TV/CDROM.POD", "ARTIC.LVL", renderer);
+    CHECK(!unlink(startup));
+    CHECK(loaded);
+    for (i = 0; i < 4; ++i) {
+        int w, h;
+        CHECK(!SDL_QueryTexture(f.pictures[i], NULL, NULL, &w, &h));
+        if (i < 2) CHECK(w >= 1280 && fabs((double)w / h - 16.0 / 9) < .01);
+        else CHECK(w == 320 && h == 200);
+    }
+    CHECK(!original_picture_checks(renderer, f.pictures[2], "ART\\BRIEF.RAW"));
+    CHECK(!original_picture_checks(renderer, f.pictures[3], "ART\\VEL2.RAW"));
     CHECK(strstr(f.briefing, "OBJECTIVE: YMIR") && strlen(f.story) > 400);
     CHECK(!strcmp(f.briefing_model, "globe.bin") && !strcmp(f.briefing_texture, "mark32.raw"));
-    for (i = TV_FRONT_PUBLISHER; i <= TV_FRONT_LEVEL_ERROR; ++i) {
+    for (i = TV_FRONT_INTRO; i <= TV_FRONT_LEVEL_ERROR; ++i) {
         if (i == TV_FRONT_FLIGHT) continue;
         f.screen = (TvFrontendScreen)i;
         f.time = 60;
@@ -227,8 +297,21 @@ static int render_size(int width, int height, int vulkan, const char *output)
             const unsigned char *p = (unsigned char *)surface->pixels + 4 * pixel;
             if (p[0] || p[1] || p[2]) ++nonblack;
         }
-        CHECK(nonblack > (size_t)width * height / (i <= TV_FRONT_LOGO ? 100 : 5));
+        CHECK(nonblack > (size_t)width * height / 5);
+        if (i == TV_FRONT_TITLE && width == 1024) {
+            const unsigned char *top = surface->pixels;
+            const unsigned char *bottom = (unsigned char *)surface->pixels + (height - 1) * surface->pitch;
+            CHECK(!top[0] && !top[1] && !top[2] && !bottom[0] && !bottom[1] && !bottom[2]);
+        }
         if (output && width == 1920 && i == TV_FRONT_MAIN) CHECK(!SDL_SaveBMP(surface, output));
+        if (output && width == 1920 && (i == TV_FRONT_INTRO || i == TV_FRONT_TITLE
+                                       || i == TV_FRONT_STORY || i == TV_FRONT_BRIEFING)) {
+            char path[1024];
+            const char *name = i == TV_FRONT_INTRO ? "intro" : i == TV_FRONT_TITLE ? "title" :
+                i == TV_FRONT_STORY ? "story" : "briefing";
+            CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output, name) < (int)sizeof(path));
+            CHECK(!SDL_SaveBMP(surface, path));
+        }
         SDL_RenderPresent(renderer);
     }
     f.screen = TV_FRONT_BRIEFING;

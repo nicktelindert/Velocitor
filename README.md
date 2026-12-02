@@ -125,23 +125,25 @@ for the independent analysis of tunnel geometry and entry/exit behavior.
 
 ## Menu and campaign flow
 
-Run `./build/flight_viewer` inside Distrobox. Startup now shows the original
-publisher and Terminal Reality logo screens, each with its own palette, followed
-by the title screen and the main menu. The logo holds are two game seconds each;
-the title holds for four, or until a key/click. Each press advances only one
-screen. This order and the still-image resources are verified in `GAME.EXE`:
-`0x1fa15` calls `0x2bcf0`, which displays the publisher via `0x2c790` and falls
-through to the developer-logo path at `0x2bd00`/`0x2c270`; `0x1fa24` displays
-the title before entering the menu at `0x1fa69`.
-The original video player tries `logo.tvi` before the developer-logo fallback;
-video playback is not implemented. Those video files are absent from the current
-data set. The still screens do not reproduce the DOS palette fades.
+Run `./build/flight_viewer` inside Distrobox. Startup shows a short Velocitor
+wordmark intro (two game seconds), then Velocitor aircraft action artwork
+(four game seconds), followed by the main menu. A key/click advances one screen;
+holding it does not skip multiple screens. The original publisher/developer
+splashes and Terminal Velocity title artwork/palettes are no longer loaded.
+Original-game attribution remains in Credits.
 
 The modern menu reuses the HUD's metal panels, green type and orange selection.
-Its background is the original `TITLE.RAW`, scaled with linear filtering and an
-aspect-preserving crop to fill the display. Intro images retain their complete
-4:3 presentation with sidebars as needed. This is runtime scaling of the original
-artwork, not a new texture-upscaling pipeline.
+Its background is new planet artwork, cropped without stretching to fill the
+display. The title image is fitted in full, with letterboxing when needed.
+The bundled `assets/velocitor-title.png` and `assets/velocitor-menu.png` are
+AI-generated Velocitor artwork; the aircraft is an artistic interpretation of
+the player fighter, not an exact model render. These PNGs are not processed by
+the gameplay texture upscaler. CMake copies them to `build/assets/`; keep that
+directory beside the executable when moving a build. Artwork is located relative
+to the executable, not the current working directory. Missing or invalid artwork
+is reported as a frontend load error, not replaced with the old title image.
+The unbranded original briefing panel (`BRIEF.RAW`), story/credits backdrop
+(`VEL2.RAW`), level previews, HUD and all gameplay artwork remain unchanged.
 
 - Up/Down wrap the selection; Enter selects; Esc returns to the parent.
   Mouse hover/click also works. Esc on the main menu opens a quit confirmation.

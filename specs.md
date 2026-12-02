@@ -29,6 +29,13 @@ De volledige game staat in de TV folder van het project. De TVI bestanden staan 
 ### distributie
 Alle dependencies in een AppImage om dependency hell te voorkomen.
 
+### Velocitor-branding
+- Korte Velocitor-intro vervangt de uitgever-/ontwikkelaarlogoschermen.
+- Eigen vliegtuig-actiescène als titelbeeld; planeet als menuachtergrond.
+- Alleen deze branding-artwork vervangen. Merkloze briefing-/verhaalbeelden,
+  HUD en gameplay-artwork behouden; originele credits blijven vermeld.
+- Meegeleverde PNG-artwork naast de executable distribueren in `assets/`.
+
 ### Optionele extra doelen
 - upscalen van huidige textures
 - Kunnen we textures vervangen voor high resolution packs?
