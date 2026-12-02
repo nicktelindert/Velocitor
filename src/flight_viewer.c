@@ -18,6 +18,7 @@
 #include "frontend.h"
 #include "texture.h"
 #include "campaign.h"
+#include "movie.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -29,6 +30,34 @@
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
 static int ambient_occlusion = 1;
+
+static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Renderer *renderer, int sound)
+{
+    const char *name = front->screen == TV_FRONT_END_MOVIE ? "ENDG.TVI" : front->leave_movie;
+    const char *slash = strrchr(archive, '/');
+    size_t directory = slash ? (size_t)(slash - archive + 1) : 0;
+    char *path = malloc(directory + sizeof("TVI/") + strlen(name));
+    if (!path) {
+        fprintf(stderr, "Cannot allocate movie path\n");
+        return 0;
+    }
+    memcpy(path, archive, directory);
+    memcpy(path + directory, "TVI/", 4);
+    SDL_strlcpy(path + directory + 4, name, strlen(name) + 1);
+    for (char *p = path + directory + 4; *p; ++p) {
+        if (*p == '/' || *p == '\\' || *p == ':') {
+            fprintf(stderr, "Invalid movie resource name: %s\n", name);
+            free(path);
+            return 0;
+        }
+        *p = (char)SDL_toupper((unsigned char)*p);
+    }
+    TvMovie *movie = tv_movie_load(path, front->movie_palette);
+    int result = movie ? tv_movie_play(movie, renderer, sound, front->sound_volume) : 0;
+    tv_movie_free(movie);
+    free(path);
+    return result;
+}
 
 typedef struct {
     TvFighterShot *shots;
@@ -776,6 +805,13 @@ static int frontend_check_key(SDL_Keycode key)
     return 1;
 }
 
+static Uint32 frontend_movie_check_skip(void *userdata, SDL_TimerID id, Uint32 interval)
+{
+    (void)userdata; (void)id; (void)interval;
+    frontend_check_key(SDLK_ESCAPE);
+    return 0;
+}
+
 static int frontend_check_capture(SDL_Renderer *renderer, const char *path, const char *suffix)
 {
     SDL_Surface *surface = NULL;
@@ -1144,6 +1180,7 @@ int main(int argc, char **argv)
 #ifdef TV_FLIGHT_CHECK
         else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
+        else if (!strcmp(argv[i], "--check-ending")) check_frontend = 2;
         else if (!strcmp(argv[i], "--check-level")) check_level = 1;
         else if (!strcmp(argv[i], "--check-portals")) check_portals = 1;
         else if (!strcmp(argv[i], "--check-models")) check_models = 1;
@@ -1492,6 +1529,12 @@ load_level:
             if (!no_music && !tv_audio_start_music(audio, path, level_name)) goto done;
         }
         frontend_music = 0;
+    }
+    if (check_frontend == 2) {
+        tv_frontend_free(&front);
+        tv_frontend_init(&front, &objects);
+        if (!tv_frontend_load(&front, startup_path, path, "MCORE.LVL", renderer)) goto done;
+        tv_frontend_complete(&front, (TvDebrief){0});
     }
     if (check_level) {
         if (!tunnel_scene_draw_mouths(&tunnel, other_tunnels, tunnel_count, renderer, terrain, &camera)) goto done;
@@ -1863,7 +1906,22 @@ run_loop:
             for (size_t n = 0; n < tunnel_count; ++n) debrief_objects(&stats, &other_tunnels[n].objects);
             tv_frontend_complete(&front, stats);
         }
-        if (check_frontend) {
+        if (check_frontend == 2) {
+            if (++frontend_frames > 600) {
+                fprintf(stderr, "Ending flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);
+                goto done;
+            }
+            if (frontend_stage == 1 && front.screen == TV_FRONT_CLOSING && front.time > .2) {
+                if (!frontend_check_key(SDLK_SPACE)) goto done;
+                frontend_stage = 2;
+            } else if (frontend_stage == 3 && front.screen == TV_FRONT_MAIN) {
+                if (front.has_game) { fprintf(stderr, "Completed game remained resumable\n"); goto done; }
+                puts("Final departure movie, closing story, Mission Complete, end movie and main menu completed.");
+                running = 0;
+                break;
+            }
+        }
+        if (check_frontend == 1) {
             SDL_Keycode key = SDLK_UNKNOWN;
             if (++frontend_frames > 4800) {
                 fprintf(stderr, "Menu flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);
@@ -2175,6 +2233,32 @@ run_loop:
             if (front.screen != TV_FRONT_FLIGHT) {
                 FrontendPreview preview = {terrain, textures, sky, models, &objects};
                 TvFrontendAction action = tv_frontend_step(&front, dt);
+                if (action == TV_FRONT_PLAY_MOVIE) {
+                    if (audio && !tv_audio_pause(audio, 1)) goto done;
+                    SDL_TimerID timer = 0;
+                    if (check_frontend == 2) {
+                        if (!((frontend_stage == 0 && front.screen == TV_FRONT_OUTRO)
+                            || (frontend_stage == 2 && front.screen == TV_FRONT_END_MOVIE))) {
+                            fprintf(stderr, "Incorrect ending movie sequence\n"); goto done;
+                        }
+                        ++frontend_stage;
+                        timer = SDL_AddTimer(250, frontend_movie_check_skip, NULL);
+                        if (!timer) { fprintf(stderr, "Cannot schedule movie skip: %s\n", SDL_GetError()); goto done; }
+                    }
+                    int result = play_frontend_movie(&front, path, renderer, !no_sound);
+                    if (timer) SDL_RemoveTimer(timer);
+                    if (audio && !tv_audio_pause(audio, 0)) goto done;
+                    if (!result) goto done;
+                    if (result == 2) { running = 0; continue; }
+                    front.held_key = SDLK_UNKNOWN;
+                    front.held_mouse = 0;
+                    action = tv_frontend_movie_done(&front);
+                    last = SDL_GetPerformanceCounter();
+                }
+                if (action == TV_FRONT_NEXT_LEVEL) {
+                    frontend_new_game = 2;
+                    continue;
+                }
                 if (action == TV_FRONT_RESUME) {
                     flight_controls = (TvFlightControls){0};
                     accumulator = 0;

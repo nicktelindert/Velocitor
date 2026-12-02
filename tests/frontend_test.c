@@ -96,7 +96,13 @@ static int state_tests(void)
     tv_frontend_complete(&f, (TvDebrief){1, 2, 3, 1});
     CHECK(f.screen == TV_FRONT_DEBRIEF && !f.has_game && f.debrief.ground == 2);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_MAIN);
+    CHECK(f.screen == TV_FRONT_MISSION_COMPLETE);
+    CHECK(tv_frontend_step(&f, 1.99 * TV_GAME_SECOND) == TV_FRONT_NONE);
+    CHECK(f.screen == TV_FRONT_MISSION_COMPLETE);
+    tv_frontend_step(&f, .02 * TV_GAME_SECOND);
+    CHECK(f.screen == TV_FRONT_END_MOVIE);
+    CHECK(tv_frontend_step(&f, 0) == TV_FRONT_PLAY_MOVIE);
+    CHECK(tv_frontend_movie_done(&f) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_OPTIONS);
@@ -347,6 +353,22 @@ static int render_size(int width, int height, int vulkan, const char *output)
             CHECK(f.story && !f.story[0] && f.briefing);
             if (i == 2) CHECK(!f.briefing[0] && !f.briefing_model[0]);
             else CHECK(f.briefing[0] && f.briefing_model[0]);
+            if (i == 2) {
+                CHECK(!SDL_strcasecmp(f.leave_movie, "lvcr.tvi") && strlen(f.closing) > 100);
+                tv_frontend_complete(&f, (TvDebrief){0});
+                CHECK(f.screen == TV_FRONT_OUTRO && !f.has_game);
+                CHECK(tv_frontend_step(&f, 0) == TV_FRONT_PLAY_MOVIE);
+                CHECK(tv_frontend_movie_done(&f) == TV_FRONT_NONE && f.screen == TV_FRONT_CLOSING);
+                CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
+                CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MISSION_COMPLETE);
+                tv_frontend_step(&f, 2 * TV_GAME_SECOND);
+                CHECK(f.screen == TV_FRONT_END_MOVIE);
+                CHECK(tv_frontend_movie_done(&f) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+                f.has_next = 1;
+                f.screen = TV_FRONT_OUTRO;
+                CHECK(tv_frontend_movie_done(&f) == TV_FRONT_NONE && f.screen == TV_FRONT_CLOSING);
+                CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEXT_LEVEL);
+            }
             tv_frontend_free(&f);
         }
     }

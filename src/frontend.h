@@ -10,12 +10,13 @@ typedef enum {
     TV_FRONT_CREDITS,
     TV_FRONT_QUIT, TV_FRONT_RETURN, TV_FRONT_RESTART,
     TV_FRONT_STORY, TV_FRONT_BRIEFING, TV_FRONT_TACTICAL,
-    TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR
+    TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR,
+    TV_FRONT_OUTRO, TV_FRONT_CLOSING, TV_FRONT_MISSION_COMPLETE, TV_FRONT_END_MOVIE
 } TvFrontendScreen;
 
 typedef enum {
     TV_FRONT_NONE, TV_FRONT_NEW_GAME, TV_FRONT_RESUME,
-    TV_FRONT_EXIT, TV_FRONT_SETTINGS, TV_FRONT_NEXT_LEVEL
+    TV_FRONT_EXIT, TV_FRONT_SETTINGS, TV_FRONT_NEXT_LEVEL, TV_FRONT_PLAY_MOVIE
 } TvFrontendAction;
 
 typedef struct {
@@ -33,7 +34,9 @@ typedef struct {
     double time, scroll;
     size_t report_definition, report_object;
     const TvObjects *objects;
-    char *story, *briefing;
+    char *story, *briefing, *closing;
+    char leave_movie[64];
+    unsigned char movie_palette[768];
     char briefing_model[32], briefing_texture[32];
     SDL_Texture *pictures[4];
     TvDebrief debrief;
@@ -54,6 +57,7 @@ TvFrontendAction tv_frontend_step(TvFrontend *front, double dt);
 void tv_frontend_return(TvFrontend *front);
 void tv_frontend_controls(TvFrontend *front);
 void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
+TvFrontendAction tv_frontend_movie_done(TvFrontend *front);
 void tv_frontend_begin_level(TvFrontend *front, int show_briefing);
 int tv_frontend_draw(const TvFrontend *front, SDL_Renderer *renderer,
                       TvFrontendPreview preview, void *context);

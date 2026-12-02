@@ -172,6 +172,16 @@ int tv_audio_set_volume(TvAudio *audio, int sound, int music)
     return 1;
 }
 
+int tv_audio_pause(TvAudio *audio, int paused)
+{
+    if (!(paused ? SDL_PauseAudioStreamDevice(audio->stream)
+                 : SDL_ResumeAudioStreamDevice(audio->stream))) {
+        fprintf(stderr, "Cannot change audio playback state: %s\n", SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
 void tv_audio_pause_effects(TvAudio *audio, int paused)
 {
     SDL_LockAudioStream(audio->stream);

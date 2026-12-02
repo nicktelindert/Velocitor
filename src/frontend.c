@@ -57,6 +57,29 @@ static int report_next(TvFrontend *f)
     return 0;
 }
 
+static TvFrontendAction finish_level(TvFrontend *f)
+{
+    if (f->has_next) return TV_FRONT_NEXT_LEVEL;
+    screen(f, TV_FRONT_MISSION_COMPLETE);
+    return TV_FRONT_NONE;
+}
+
+static TvFrontendAction after_movie(TvFrontend *f)
+{
+    if (f->closing && f->closing[0]) {
+        screen(f, TV_FRONT_CLOSING);
+        return TV_FRONT_NONE;
+    }
+    return finish_level(f);
+}
+
+TvFrontendAction tv_frontend_movie_done(TvFrontend *f)
+{
+    if (f->screen == TV_FRONT_OUTRO) return after_movie(f);
+    if (f->screen == TV_FRONT_END_MOVIE) screen(f, TV_FRONT_MAIN);
+    return TV_FRONT_NONE;
+}
+
 static TvFrontendAction advance(TvFrontend *f)
 {
     switch (f->screen) {
@@ -73,9 +96,12 @@ static TvFrontendAction advance(TvFrontend *f)
         screen(f, TV_FRONT_FLIGHT);
         return TV_FRONT_RESUME;
     case TV_FRONT_DEBRIEF:
-        if (f->has_next) return TV_FRONT_NEXT_LEVEL;
-        f->has_game = 0;
-        screen(f, TV_FRONT_MAIN);
+        if (f->leave_movie[0]) screen(f, TV_FRONT_OUTRO);
+        else return after_movie(f);
+        break;
+    case TV_FRONT_CLOSING: return finish_level(f);
+    case TV_FRONT_MISSION_COMPLETE:
+        screen(f, TV_FRONT_END_MOVIE);
         break;
     case TV_FRONT_LEVEL_ERROR:
         screen(f, TV_FRONT_MAIN);
@@ -106,6 +132,12 @@ TvFrontendAction tv_frontend_step(TvFrontend *f, double dt)
     if (f->screen == TV_FRONT_INTRO && f->time >= 2) return advance(f);
     if (f->screen == TV_FRONT_TITLE && f->time >= 4) return advance(f);
     if (f->screen == TV_FRONT_STORY && f->time >= 45) return advance(f);
+    if (f->screen == TV_FRONT_CLOSING
+        && f->time >= fmax(45, strlen(f->closing) / 70.0 + 5)) return advance(f);
+    if (f->screen == TV_FRONT_MISSION_COMPLETE && f->time >= 2) return advance(f);
+    if (f->screen == TV_FRONT_OUTRO)
+        return f->leave_movie[0] ? TV_FRONT_PLAY_MOVIE : after_movie(f);
+    if (f->screen == TV_FRONT_END_MOVIE) return TV_FRONT_PLAY_MOVIE;
     if (f->screen == TV_FRONT_BRIEFING) {
         f->scroll += dt * 20;
         if (f->scroll >= briefing_height(f)) return advance(f);
@@ -128,7 +160,7 @@ void tv_frontend_complete(TvFrontend *f, TvDebrief stats)
 {
     f->debrief = stats;
     f->has_game = 0;
-    screen(f, TV_FRONT_DEBRIEF);
+    screen(f, !SDL_strcasecmp(f->briefing_file, "null.txt") ? TV_FRONT_OUTRO : TV_FRONT_DEBRIEF);
 }
 
 static int item_count(const TvFrontend *f)
@@ -262,7 +294,9 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         case TV_FRONT_MAIN: screen(f, TV_FRONT_QUIT); f->selection = 1; break;
         case TV_FRONT_FLIGHT: tv_frontend_return(f); break;
         case TV_FRONT_RETURN: screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
-        case TV_FRONT_STORY: return advance(f);
+        case TV_FRONT_STORY: case TV_FRONT_CLOSING: case TV_FRONT_MISSION_COMPLETE:
+            return advance(f);
+        case TV_FRONT_OUTRO: case TV_FRONT_END_MOVIE: break;
         case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL:
             screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
         case TV_FRONT_DEBRIEF: return advance(f);
@@ -407,12 +441,13 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     TvPod pod = {0}, data = {0};
     TextFile descriptor = {0}, text = {0};
     unsigned char palette[768];
-    char name[33], line[128], briefing[64] = "", story[64] = "null";
+    char name[33], line[128], briefing[64] = "", story[64] = "null", closing[64] = "null";
     int i, ok = 0;
     if (!tv_pod_read(startup, &pod) || !tv_pod_read(path, &data)) {
         fprintf(stderr, "Cannot open frontend archives\n"); goto done;
     }
     if (!read_palette(startup, &pod, "ART\\VGA.ACT", palette)) goto done;
+    memcpy(f->movie_palette, palette, sizeof(f->movie_palette));
     f->pictures[TITLE] = bundled_picture(renderer, "velocitor-title.png");
     f->pictures[MENU] = bundled_picture(renderer, "velocitor-menu.png");
     if (!f->pictures[TITLE] || !f->pictures[MENU]) goto done;
@@ -423,13 +458,17 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     if (!tv_resource_name(name, "LEVELS\\", level)
         || !tv_read_text(path, &data, name, &descriptor)) goto done;
     SDL_strlcpy(f->level_name, level, sizeof(f->level_name));
-    for (i = 0; i <= 26; ++i) {
+    f->leave_movie[0] = 0;
+    for (i = 0; i <= 27; ++i) {
         if (!tv_next_line(&descriptor, line, sizeof(line))) {
             if (i >= 22) break;
             fprintf(stderr, "Invalid frontend level descriptor: %s\n", level); goto done;
         }
         if (i == 1) SDL_strlcpy(briefing, line, sizeof(briefing));
+        if (i == 24 && SDL_strcasecmp(line, "null"))
+            SDL_strlcpy(f->leave_movie, line, sizeof(f->leave_movie));
         if (i == 26) SDL_strlcpy(story, line, sizeof(story));
+        if (i == 27) SDL_strlcpy(closing, line, sizeof(closing));
     }
     SDL_strlcpy(f->briefing_file, briefing, sizeof(f->briefing_file));
     if (!SDL_strcasecmp(briefing, "null.txt")) {
@@ -453,6 +492,16 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
         f->story = read_body(&text);
     }
     if (!f->story) goto done;
+    free(text.data);
+    text = (TextFile){0};
+    if (!SDL_strcasecmp(closing, "null")) {
+        f->closing = calloc(1, 1);
+    } else {
+        if (!tv_resource_name(name, "DATA\\", closing)
+            || !tv_read_text(path, &data, name, &text)) goto done;
+        f->closing = read_body(&text);
+    }
+    if (!f->closing) goto done;
     ok = 1;
 done:
     free(text.data);
@@ -472,6 +521,7 @@ void tv_frontend_free(TvFrontend *f)
     for (i = 0; i < 4; ++i) SDL_DestroyTexture(f->pictures[i]);
     free(f->story);
     free(f->briefing);
+    free(f->closing);
     *f = (TvFrontend){0};
 }
 
@@ -536,7 +586,8 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
                      10 * scale, "VELOCITOR", green);
     }
     if (f->screen == TV_FRONT_TITLE) return background(f, r, TITLE, width, height, 1);
-    if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CREDITS ? STORY :
+    if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CLOSING
+            || f->screen == TV_FRONT_CREDITS ? STORY :
             f->screen >= TV_FRONT_BRIEFING ? BRIEF : MENU, width, height, 0)) return 0;
     scale = (float)fmin(width / 1280.0, height / 720.0);
     vw = width / scale; vh = height / scale;
@@ -583,9 +634,14 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         snprintf(stats, sizeof(stats), "CANNOT LOAD: %s\n\nTHIS LEVEL COULD NOT BE INITIALIZED.\nSEE THE TERMINAL OUTPUT FOR THE EXACT ERROR.\nNO LEVELS HAVE BEEN SKIPPED.\n\nENTER OR ESC: RETURN TO MENU", f->load_error);
         if (!body(r, stats, 80, 280, vw - 160, vh - 70, 2.5f, SIZE_MAX)) goto done;
         break;
-    case TV_FRONT_STORY:
+    case TV_FRONT_STORY: case TV_FRONT_CLOSING:
         title = "TRANSMISSION";
-        if (!body(r, f->story,         80, 265, vw - 160, vh - 90, 2.6f, (size_t)(f->time * 70))) goto done;
+        if (!body(r, f->screen == TV_FRONT_CLOSING ? f->closing : f->story,
+                  80, 265, vw - 160, vh - 90, f->screen == TV_FRONT_CLOSING ? 2.2f : 2.6f,
+                  (size_t)(f->time * 70))) goto done;
+        break;
+    case TV_FRONT_MISSION_COMPLETE:
+        title = "MISSION COMPLETE";
         break;
     case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL: case TV_FRONT_DEBRIEF: {
         SDL_FRect frame = {vw - 480, 210, 400, 260};
@@ -639,7 +695,7 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
             if (!tv_hud_draw_panel_outline(r, b, orange)) goto done;
         }
     }
-    if (f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_BRIEFING
+    if (f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CLOSING || f->screen == TV_FRONT_BRIEFING
         || f->screen == TV_FRONT_TACTICAL || f->screen == TV_FRONT_DEBRIEF) {
         if (!label(r, 80, vh - 60, 2, f->screen == TV_FRONT_DEBRIEF ?
                 (f->has_next ? "ENTER / SPACE - NEXT LEVEL" : "ENTER / SPACE - RETURN TO MENU")

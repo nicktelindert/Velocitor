@@ -379,8 +379,16 @@ projectiles, impacts, boost activation, timers and discovery statistics reset.
 Options remain unchanged. Identical briefings are not repeated for later stages
 of the same planet; a changed briefing starts the next planet's opening flow.
 Missing optional story tails and `null` story/`null.txt` briefing markers are
-handled by the frontend. Leave videos, closing stories, scores and saves remain
-deferred. Multi-portal scene storage keeps each tunnel's state separately;
+handled by the frontend. Completion plays the descriptor's leave TVI and closing
+MIC story after the debrief; `null.txt` skips the debrief. The final campaign entry
+then shows "Mission Complete" for two game seconds, plays `TV/TVI/ENDG.TVI`, and
+returns to the main menu. Scores and saves remain deferred.
+The native TVI player decodes the original 320x200 indexed delta frames at 15 fps,
+uses the original VGA palette and 4:3 display aspect, and plays 11025 Hz mono PCM.
+Game music/effects pause during movies; sound volume and `--no-sound` are respected.
+Enter, Space, Esc, F1 or a left click skips a movie. Missing or invalid movie data
+produces an explicit error, not a silently skipped ending.
+Multi-portal scene storage keeps each tunnel's state separately;
 cave transitions are explicitly unsupported, not treated as surface exits.
 
 If a later level cannot be loaded, an error screen identifies the stopped level
@@ -659,12 +667,16 @@ seconds `BLAST4.WAV` plays; the camera stops following at eight, the jump flashe
 and jolts the view at 8.5, the ship disappears at nine, and the sequence ends at
 eleven. A game second is 0.98864 real seconds. Esc or F1 skip departure.
 
-Departure now leads to the Arctic debriefing and then the main menu. Leave videos,
-next-level loading and episode progression remain separate work.
+Departure leads to the debrief, optional leave movie and closing story, then the
+next campaign level or final ending sequence described above.
 Existing render/benchmark checks bypass the menu and story/briefing. The check-only
 `--check-cinematics` option runs arrival, an automatic DUN approach and departure;
 `--output FILE.bmp` captures the fly-out. The unit tests cover camera timing,
 visibility, skip transitions and DUN boundary/wraparound behavior.
+The check-only `--check-ending` exercises the final frontend sequence using
+`MCORE.LVL` metadata without loading its still-unsupported boss gameplay.
+Movie tests fully decode both ending films; software/Vulkan checks cover
+playback, audio and skipping.
 
 The Arctic tunnel has its original segment geometry and wall textures. Fly down
 into the dark entrance and steer through it with the usual flight controls.
