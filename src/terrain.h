@@ -21,6 +21,7 @@ typedef struct {
     unsigned char *texture_sources[TV_MAX_TEXTURES];
     char texture_names[TV_MAX_TEXTURES][33];
     size_t texture_count;
+    int star_sky;
     TvOutdoorLight light;
     struct {
         double color[3], height;

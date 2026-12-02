@@ -173,6 +173,22 @@ static int check_render(int vulkan)
             else CHECK((hash == globe_hash) == (t == 2));
         }
     }
+    {
+        const char *names[] = {"ALIENSH.BIN", "STROID.BIN"};
+        const char *textures[] = {"ALSHPTXT.RAW", "MARK32.RAW"};
+        for (size_t t = 0; t < 2; ++t) {
+            CHECK(tv_model_scene_load_briefing(models, "TV/STARTUP.POD", "TV/CDROM.POD",
+                                               renderer, terrain, names[t], textures[t]));
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+            CHECK(tv_model_scene_draw_briefing(models, renderer, terrain, 1024, 768, 2));
+            CHECK(tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch));
+            size_t colored = 0;
+            const unsigned char *pixels = surface->pixels;
+            for (size_t i = 0; i < 1024 * 768; ++i)
+                colored += pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2];
+            CHECK(colored > 100);
+        }
+    }
     goal = &mission.waypoints[mission.waypoint_count - 1];
     CHECK(goal->type == 3);
     for (test = 0; test < 5; ++test) {

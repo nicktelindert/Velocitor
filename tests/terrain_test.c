@@ -214,7 +214,58 @@ int main(void)
     mission.waypoints[1].target_ids[1] = 1;
     CHECK(tv_objects_validate_targets(&objects, &mission));
     tv_objects_free(&objects);
+    {
+        static const unsigned char legacy[] = "1\n7,0,100,10,-20,30,base.bin,broke.bin\n"
+            "1000000,65536,32768,8192,6\n"
+            "1,2,-3,4\n2,10,11,0,0\nLegacy base\n0\n";
+        static const unsigned char middle[] = "1\n7,0,100,10,-20,30,base.bin,broke.bin\n"
+            "1000000,65536,32768,8192,6\n"
+            "1,2,-3,4\n2,10,11,0,0\n;NewHit\n1,10,65536,0,0,0,0,0,0\n"
+            "!NewAtakRet\n40,20,0,0\nMiddle base\n#New2ndweapon\n0,1,2,3000000\n0\n";
+        const Resource variants[] = {
+            {"DATA\\OBJECTS.DEF", legacy, sizeof(legacy) - 1},
+            {"DATA\\OBJECTS.DEF", middle, sizeof(middle) - 1}
+        };
+        for (size_t i = 0; i < sizeof(variants) / sizeof(*variants); ++i) {
+            mission_resources[3] = variants[i];
+            CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(*mission_resources)));
+            CHECK(tv_objects_load(path, "ARTIC.LVL", &objects));
+            CHECK(objects.definition_count == 1 && !objects.object_count);
+            CHECK(objects.definitions[0].firing_vertices[2] == 11);
+            CHECK(objects.definitions[0].firing_vertices[8] == 0);
+            CHECK(objects.definitions[0].attack_retreat[0] == (i ? 40 : 32));
+            CHECK(objects.definitions[0].second_weapon[3] == (i ? 3000000 : 2000000));
+            CHECK(!strcmp(objects.definitions[0].sound_effects[0], "null"));
+            CHECK(objects.definitions[0].hit_parameters[16] == 0);
+            if (i) CHECK(objects.definitions[0].hit_parameters[2] == 65536);
+            tv_objects_free(&objects);
+            mission_resources[3].size -= 2;
+            CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(*mission_resources)));
+            CHECK(!tv_objects_load(path, "ARTIC.LVL", &objects));
+            CHECK(!objects.definitions && !objects.objects);
+        }
+        mission_resources[3] = (Resource){"DATA\\OBJECTS.DEF", def, sizeof(def) - 1};
+    }
     tv_mission_free(&mission);
+    {
+        unsigned char optional_briefing[sizeof(mission_level)];
+        memcpy(optional_briefing, mission_level, sizeof(mission_level));
+        memcpy(optional_briefing + 2, "NULL.TXT\n", 9);
+        memmove(optional_briefing + 11, mission_level + 12, sizeof(mission_level) - 12);
+        mission_resources[0].data = optional_briefing;
+        mission_resources[0].size = sizeof(mission_level) - 2;
+        CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(*mission_resources)));
+        CHECK(tv_mission_load(path, "ARTIC.LVL", &mission));
+        CHECK(mission.briefing && !mission.briefing[0] && mission.waypoint_count == 4);
+        tv_mission_free(&mission);
+        memcpy(optional_briefing, mission_level, sizeof(mission_level));
+        memcpy(optional_briefing + 2, "other.txt", 9);
+        mission_resources[0].size = sizeof(mission_level) - 1;
+        CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(*mission_resources)));
+        CHECK(!tv_mission_load(path, "ARTIC.LVL", &mission));
+        CHECK(!mission.briefing && !mission.waypoints);
+        mission_resources[0] = (Resource){"LEVELS\\ARTIC.LVL", mission_level, sizeof(mission_level) - 1};
+    }
     mission_resources[3].data = bad_def;
     mission_resources[3].size = sizeof(bad_def) - 1;
     CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(mission_resources[0])));

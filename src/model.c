@@ -29,6 +29,7 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     size_t pos, i, face_capacity = 0;
     int32_t *slot_uv = NULL;
     unsigned char *slot_uv_set = NULL;
+    unsigned char *commands = NULL;
     int32_t first, color = 0;
     char texture[17] = {0};
     int ended = 0;
@@ -43,7 +44,8 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     model->vertices = calloc(model->vertex_count, sizeof(*model->vertices));
     slot_uv = calloc(model->vertex_count, 2 * sizeof(*slot_uv));
     slot_uv_set = calloc(model->vertex_count, sizeof(*slot_uv_set));
-    if (!model->vertices || !slot_uv || !slot_uv_set) {
+    commands = calloc(size / 4 + 1, 1);
+    if (!model->vertices || !slot_uv || !slot_uv_set || !commands) {
         fprintf(stderr, "Cannot allocate model vertices\n");
         goto fail;
     }
@@ -54,6 +56,7 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     }
     pos = 20 + model->vertex_count * 12;
     while (take(&pos, size, 4)) {
+        commands[(pos - 4) / 4] = 1;
         uint32_t op = read32(data + pos - 4);
         if (op == 0) { ended = 1; break; }
         if (op == 0x04) {
@@ -75,6 +78,15 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             }
         } else if (op == 0x17) {
             if (!take(&pos, size, 8)) goto invalid;
+        } else if (op == 0x12 || op == 0x0c) {
+            size_t start = pos - 4;
+            size_t payload = op == 0x12 ? 4 : 24;
+            if (!take(&pos, size, payload)) goto invalid;
+            /* Flatten the stored BSP: rendering rebuilds its own ordering from all faces. */
+            for (size_t field = op == 0x12 ? 0 : 16; field < payload; field += 4) {
+                int64_t destination = (int64_t)start + signed32(data + start + 4 + field);
+                if (destination < 20 || destination > (int64_t)size - 4 || destination % 4) goto invalid;
+            }
         } else if (op == 0x0d) {
             if (!take(&pos, size, 20)) goto invalid;
             memcpy(texture, data + pos - 16, 16);
@@ -91,7 +103,8 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
         } else if (op == 0x0a) {
             if (!take(&pos, size, 4)) goto invalid;
             color = signed32(data + pos - 4);
-        } else if (op == 0x18 || op == 0x0e || op == 0x0f || op == 0x19 || op == 0x05) {
+        } else if (op == 0x18 || op == 0x0e || op == 0x0f || op == 0x19 || op == 0x05
+                   || op == 0x11 || op == 0x15 || op == 0x1e) {
             TvModelFace *face;
             uint32_t count;
             size_t stride = (op == 0x19 || op == 0x05 || op == 0x0f) ? 4 : 12;
@@ -113,7 +126,8 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             memset(face, 0, sizeof(*face));
             face->corner_count = count;
             face->textured = op != 0x19 && op != 0x05;
-            face->masked = op == 0x0f;
+            face->masked = op == 0x0f || op == 0x11;
+            face->unlit = op == 0x11;
             face->color = color;
             memcpy(face->texture, texture, sizeof(texture));
             for (i = 0; i < count; ++i) {
@@ -136,14 +150,25 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
         }
     }
     if (!ended || !model->face_count) goto invalid;
+    for (size_t start = 0; start + 4 <= pos; start += 4) {
+        if (!commands[start / 4]) continue;
+        uint32_t op = read32(data + start);
+        if (op != 0x12 && op != 0x0c) continue;
+        for (size_t field = op == 0x12 ? 0 : 16; field < (op == 0x12 ? 4u : 24u); field += 4) {
+            size_t destination = (size_t)((int64_t)start + signed32(data + start + 4 + field));
+            if (!commands[destination / 4]) goto invalid;
+        }
+    }
     free(slot_uv);
     free(slot_uv_set);
+    free(commands);
     return 1;
 invalid:
     fprintf(stderr, "Invalid or truncated model data\n");
 fail:
     free(slot_uv);
     free(slot_uv_set);
+    free(commands);
     tv_model_free(model);
     return 0;
 }

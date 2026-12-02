@@ -177,6 +177,8 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
+    add_test(NAME model_real_data COMMAND model_test --real-data)
+    set_tests_properties(model_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     add_test(NAME pickup_real_data COMMAND pickup_test --real-data)
     set_tests_properties(pickup_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     add_test(NAME tunnel_flight_real_data COMMAND tunnel_flight_test --real-data)
@@ -197,6 +199,13 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
                 -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")
             set_tests_properties(campaign_level_compatibility PROPERTIES
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+            if(TV_ENABLE_VULKAN_TESTS)
+                add_test(NAME campaign_vulkan_compatibility COMMAND "${CMAKE_COMMAND}"
+                    "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:flight_viewer_check>"
+                    -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")
+                set_tests_properties(campaign_vulkan_compatibility PROPERTIES
+                    ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
+            endif()
         endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
         add_test(NAME flight_menu COMMAND flight_viewer_check --check-menu --test-mode)

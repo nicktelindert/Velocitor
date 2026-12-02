@@ -15,7 +15,7 @@ static void u32(unsigned char *p, uint32_t value)
     p[3] = (unsigned char)(value >> 24);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     unsigned char data[144] = {0};
     TvModel model = {0};
@@ -60,6 +60,31 @@ int main(void)
     CHECK(!tv_model_parse(data, sizeof(data), &model));
     CHECK(model.vertices == NULL && model.faces == NULL);
     {
+        unsigned char tree[180] = {0};
+        memcpy(tree, data, 80);
+        u32(tree + 80, 0x12); u32(tree + 84, 68);
+        memcpy(tree + 88, data + 80, 60);
+        u32(tree + 148, 0x0c);
+        u32(tree + 168, (uint32_t)-60); u32(tree + 172, (uint32_t)-60);
+        const uint32_t opcodes[] = {0x11, 0x15, 0x1e};
+        for (size_t i = 0; i < sizeof(opcodes) / sizeof(*opcodes); ++i) {
+            u32(tree + 88, opcodes[i]);
+            CHECK(tv_model_parse(tree, sizeof(tree), &model));
+            CHECK(model.face_count == 1 && model.faces[0].masked == (opcodes[i] == 0x11));
+            CHECK(model.faces[0].unlit == (opcodes[i] == 0x11));
+            CHECK(model.faces[0].corners[1].u == 65536);
+            tv_model_free(&model);
+        }
+        u32(tree + 84, 12);
+        CHECK(!tv_model_parse(tree, sizeof(tree), &model));
+        u32(tree + 84, 4096);
+        CHECK(!tv_model_parse(tree, sizeof(tree), &model));
+        u32(tree + 84, 68);
+        CHECK(!tv_model_parse(tree, sizeof(tree) - 8, &model));
+        u32(tree + 168, (uint32_t)-1);
+        CHECK(!tv_model_parse(tree, sizeof(tree), &model));
+    }
+    {
         unsigned char sprite[164] = {0};
         u32(sprite, 0x14); u32(sprite + 4, 65536); u32(sprite + 8, 2);
         u32(sprite + 12, 4); u32(sprite + 16, 3);
@@ -77,6 +102,17 @@ int main(void)
         tv_model_free(&model);
         u32(sprite + 64, 2);
         CHECK(!tv_model_parse(sprite, sizeof(sprite), &model));
+    }
+    if (argc > 1 && !strcmp(argv[1], "--real-data")) {
+        TvPod pod = {0};
+        CHECK(tv_pod_read("TV/CDROM.POD", &pod));
+        CHECK(tv_model_load("TV/CDROM.POD", &pod, "HELICOPT.BIN", &model));
+        CHECK(model.face_count == 147);
+        size_t masked = 0;
+        for (size_t i = 0; i < model.face_count; ++i) masked += model.faces[i].masked;
+        CHECK(masked == 4);
+        tv_model_free(&model);
+        tv_pod_free(&pod);
     }
     return 0;
 }

@@ -451,6 +451,37 @@ int main(void)
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
     {
+        size_t bytes = 1024 * 768 * 4;
+        unsigned char *first = malloc(bytes), *second = malloc(bytes);
+        TvFlightCamera eye = {.width = 1024, .height = 768};
+        CHECK(first && second);
+        CHECK(tv_flight_draw_stars(renderer, &eye));
+        CHECK(tv_render_read_rgba(renderer, NULL, first, 1024 * 4));
+        size_t stars = 0;
+        for (size_t i = 0; i < bytes; i += 4) {
+            stars += first[i] > 0;
+            CHECK(first[i] == first[i + 1] && first[i] == first[i + 2] && first[i + 3] == 255);
+        }
+        CHECK(stars > 100 && stars <= 1000);
+        eye.x = 256; eye.y = 5; eye.z = -256;
+        CHECK(tv_flight_draw_stars(renderer, &eye));
+        CHECK(tv_render_read_rgba(renderer, NULL, second, 1024 * 4));
+        CHECK(!memcmp(first, second, bytes));
+        eye.yaw = .7; eye.pitch = -.23; eye.roll = .4;
+        CHECK(tv_flight_draw_stars(renderer, &eye));
+        CHECK(tv_render_read_rgba(renderer, NULL, second, 1024 * 4));
+        CHECK(memcmp(first, second, bytes));
+        memcpy(first, second, bytes);
+        CHECK(tv_flight_draw_stars(renderer, &eye));
+        CHECK(tv_render_read_rgba(renderer, NULL, second, 1024 * 4));
+        CHECK(!memcmp(first, second, bytes));
+        eye.yaw += 6.283185307179586;
+        CHECK(tv_flight_draw_stars(renderer, &eye));
+        CHECK(tv_render_read_rgba(renderer, NULL, second, 1024 * 4));
+        CHECK(!memcmp(first, second, bytes));
+        free(first); free(second);
+    }
+    {
         unsigned char pixels[24];
         memset(pixels, 123, sizeof(pixels));
         CHECK(SDL_SetRenderDrawColor(renderer, 17, 83, 201, 255) && SDL_RenderClear(renderer));

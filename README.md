@@ -402,28 +402,49 @@ the same flow and asset checks.
 
 ### Current campaign compatibility
 
-All 26 entries in the three original VOX files have been tested. Their terrain
-and portal tables load. The complete flight-resource/render probe currently
-succeeds for **`artic.lvl` and `artic3.lvl`**, including their different tunnels.
+All 26 entries in the three original VOX files have been tested. Their terrain,
+portal and object tables, including the referenced tunnel object tables, load.
+The complete flight-resource/render probe currently succeeds for
+**`artic.lvl`, `artic3.lvl`, `canyon.lvl`, `alien.lvl` and `astroid3.lvl`**.
 The second stage adds the original Power Core pickup (`POWERCAN.BIN`, type 11):
 it restores up to 16384 shield units, stays available at full shields, and has
 its own notification. A load/render success is not a full gameplay playthrough.
 
 | Levels | First blocking issue in the full flight loader |
 | --- | --- |
-| `artic6`, `canyon6`, `alien6`, `desert6`, `lava6`, `mine6`, `bughunt6`, `astroid6` | Boss navigation (type 5) |
-| `canyon`, `bughunt`, `bughunt3`, `core` | Object-definition layout not yet supported |
-| `canyon3`, `desert3`, `lava` | R.T.L. pickup (type 0) not yet supported |
-| `alien`, `alien3`, `mine`, `mine3`, `astroid`, `astroid3` | `STARS.VOX` sky format not yet supported |
-| `desert`, `lava3` | Cave transitions not yet supported |
-| `mcore` | Mission parser still requires a real briefing file (`NULL.TXT`) |
+| `artic6`, `canyon6`, `alien6`, `desert6`, `lava6`, `mine6`, `bughunt6`, `astroid6`, `mcore` | Boss navigation (type 5) |
+| `canyon3`, `desert3`, `lava`, `bughunt` | R.T.L. pickup (type 0) not yet supported |
+| `bughunt3` | Rapid-fire pickup (type 9) not yet supported |
+| `core` | S.U.P. pickup (type 5) not yet supported |
+| `desert`, `lava3`, `alien3`, `mine`, `mine3`, `astroid` | Cave transitions not yet supported |
 
 These are the **first** failures, not an exhaustive list of remaining work.
-For example, the Desert model `HELICOPT.BIN` also uses model opcode `0x12`.
 No boss behavior, additional weapons or cave gameplay is claimed as implemented.
-`campaign_real_data` tests VOX order/boundaries and all terrain/portal tables;
-`campaign_level_compatibility` probes every entry and asserts the known successful
-loads and explicit rejections (a crash is a failure, not an accepted rejection).
+Compatibility work targets shared formats and missing subsystems, not per-level
+exceptions. Existing Arctic gameplay remains the regression baseline.
+
+Object definitions support the original 5-field and newer 9-field muzzle lists,
+9/17-field hit records and optional hit, attack/retreat, secondary-weapon and sound
+extensions. Missing extensions use their legacy defaults; malformed present
+extensions are rejected. Briefing geometry and its textures are resolved by
+resource presence in the startup and level archives. `NULL.TXT` explicitly means
+no briefing; the finale needs its own post-level movie flow, still unimplemented.
+
+Model parsing additionally supports the stored BSP/jump records and inline-UV
+masked faces used by `HELICOPT.BIN`. The faces are flattened into the engine's own
+BSP/depth-rendering path; branch targets must point to parsed command boundaries.
+Masked unlit faces retain that property under outdoor lighting and AO.
+This does not implement every model command: translated sub-lists (`0x10`, e.g.
+`RADAR.BIN`) and other unhandled commands still fail explicitly.
+
+`campaign_real_data` tests VOX order/boundaries and all terrain/portal/object tables;
+`campaign_level_compatibility` and optional `campaign_vulkan_compatibility` probe
+every entry and assert the known successful loads and explicit rejections
+(a crash is a failure, not an accepted rejection).
+Synthetic tests cover older record layouts, missing optional briefing markers,
+malformed extensions and model control targets. `model_real_data` checks the
+helicopter's 147 faces, including four masked faces. Briefing tests exercise
+geometry and textures from both archives on software and Vulkan.
 Run a single full-resource probe without entering the menus:
 
 ```sh
@@ -719,7 +740,12 @@ Other drop types are not implemented. Outside-world combat is paused inside the 
 remains available, and N is disabled inside so navigation stays on the exit.
 
 The original level's sky texture and palette are used for an approximate
-rotating background, not the original sky-plane renderer. Volumetric fog is enabled
+rotating background, not the original sky-plane renderer. The empty `STARS.VOX`
+resource is a sky-mode marker, not image data: it selects a black sky with 1000
+stationary world-direction stars and a black reserved sky palette band. Their
+seeded arrangement approximates the original star field; yaw, pitch and bank
+rotate the view, while translation and world wrapping do not move the stars.
+Volumetric fog is enabled
 by default on the Vulkan outdoor path, using the level's original `.FOG` table
 and sky colors as its tint basis. The software test path retains the original
 16-by-256 palette-index fog table and sky palette band.

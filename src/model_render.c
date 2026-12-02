@@ -467,8 +467,10 @@ static int draw_bsp(const BspNode *node, ModelDraw *draw)
             points[k] = (TvFlightVertex){draw->x + rx * draw->cy + z * draw->sy, draw->y + y,
                 draw->z - rx * draw->sy + z * draw->cy, p.u, p.v};
         }
-        color = tv_flight_light_color(draw->camera->light, points, color, 0);
-        if (!tv_flight_perspective_polygon_batch(&draw->batch, texture, draw->camera, points, 3, color))
+        TvFlightCamera camera = *draw->camera;
+        if (face->unlit) camera.light = NULL;
+        color = tv_flight_light_color(camera.light, points, color, 0);
+        if (!tv_flight_perspective_polygon_batch(&draw->batch, texture, &camera, points, 3, color))
             return 0;
     }
     return draw_bsp(front ? node->front : node->back, draw);
@@ -507,8 +509,14 @@ int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const ch
         free(old);
     }
     tv_model_free(&scene->briefing);
+    char resource[33];
     if (!tv_pod_read(path, &pod) || !tv_pod_read(texture_path, &texture_pod)
-        || !tv_model_load(path, &pod, name, &scene->briefing)) {
+        || !tv_resource_name(resource, "MODELS\\", name)) {
+        fprintf(stderr, "Cannot load briefing archives: %s\n", name); goto done;
+    }
+    const TvPod *model_pod = tv_pod_find(&pod, resource) ? &pod : &texture_pod;
+    const char *model_path = model_pod == &pod ? path : texture_path;
+    if (!tv_model_load(model_path, model_pod, name, &scene->briefing)) {
         fprintf(stderr, "Cannot load briefing model: %s\n", name); goto done;
     }
     for (i = 0; i < scene->briefing.face_count; ++i) {
@@ -520,7 +528,10 @@ int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const ch
             }
             strcpy(face->texture, texture);
         }
-        if (!get_texture(scene, texture_path, &texture_pod, renderer, terrain, face->texture, face->masked)) goto done;
+        if (!tv_resource_name(resource, "ART\\", face->texture)) goto done;
+        const TvPod *source = tv_pod_find(&texture_pod, resource) ? &texture_pod : &pod;
+        const char *source_path = source == &texture_pod ? texture_path : path;
+        if (!get_texture(scene, source_path, source, renderer, terrain, face->texture, face->masked)) goto done;
     }
     ok = 1;
 done:

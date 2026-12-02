@@ -271,6 +271,16 @@ static int sky_load(const char *path, const char *level_name, SDL_Renderer *rend
     }
     strcpy(name, sky_name);
     entry = tv_pod_find(&pod, name);
+    if (!strcmp(sky_name, "ART\\STARS.VOX") && entry && !entry->size) {
+        memset(pixels, 0, sizeof(pixels));
+        memset(palette, 0, sizeof(palette));
+        terrain->star_sky = 1;
+        tv_terrain_apply_sky_palette(terrain, palette);
+        tv_terrain_skylight(terrain, pixels, palette);
+        *sky = indexed_texture(renderer, pixels, 64, palette, NULL);
+        ok = *sky != NULL;
+        goto done;
+    }
     if (!entry || entry->size != sizeof(pixels)
         || !tv_pod_read_entry(path, entry, pixels, sizeof(pixels))) {
         fprintf(stderr, "Cannot load sky texture: %s\n", name); goto done;
@@ -365,7 +375,8 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
     }
     if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
-    for (sy = sky_top; sy <= sky_bottom; ++sy) {
+    if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
+    for (sy = sky_top; !terrain->star_sky && sy <= sky_bottom; ++sy) {
         for (sx = sky_left; sx <= sky_right; ++sx) {
             SDL_FRect sky_rect = {sx * sky_width - sky_offset,
                                  sy * height + sky_vertical_offset, sky_width, height};

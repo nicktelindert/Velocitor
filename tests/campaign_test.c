@@ -1,6 +1,7 @@
 #include "campaign.h"
 #include "terrain.h"
 #include "tunnel.h"
+#include "objects.h"
 
 #include <stdio.h>
 #include <math.h>
@@ -47,6 +48,13 @@ int main(int argc, char **argv)
                 CHECK(isfinite(terrain->atmosphere.color[c]) && terrain->atmosphere.color[c] >= 0
                     && terrain->atmosphere.color[c] <= 1);
             CHECK(tv_tunnel_portals_load("TV/CDROM.POD", entry->level_name, &tunnels));
+            TvObjects objects = {0};
+            CHECK(tv_objects_load("TV/CDROM.POD", entry->level_name, &objects));
+            tv_objects_free(&objects);
+            for (size_t i = 0; i < tunnels.count; ++i) {
+                CHECK(tv_objects_load("TV/CDROM.POD", tunnels.portals[i].level, &objects));
+                tv_objects_free(&objects);
+            }
             printf("%s: %zu portals\n", entry->level_name, tunnels.count);
             portals += tunnels.count;
             tv_tunnel_portals_free(&tunnels);

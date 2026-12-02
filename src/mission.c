@@ -105,12 +105,14 @@ int tv_mission_load(const char *path, const char *level_name, TvMission *mission
         if (i == 1 && !tv_resource_name(briefing_name, "DATA\\", line)) goto done;
         if (i == 13 && !tv_resource_name(nav_name, "DATA\\", line)) goto done;
     }
-    if (!tv_read_text(path, &pod, briefing_name, &briefing)
-        || !tv_read_text(path, &pod, nav_name, &nav)) goto done;
-    if (!tv_next_line(&briefing, line, sizeof(line))
-        || !tv_next_line(&briefing, line, sizeof(line))) {
-        fprintf(stderr, "Invalid mission briefing header\n");
-        goto done;
+    if (!tv_read_text(path, &pod, nav_name, &nav)) goto done;
+    if (strcmp(briefing_name, "DATA\\NULL.TXT")) {
+        if (!tv_read_text(path, &pod, briefing_name, &briefing)) goto done;
+        if (!tv_next_line(&briefing, line, sizeof(line))
+            || !tv_next_line(&briefing, line, sizeof(line))) {
+            fprintf(stderr, "Invalid mission briefing header\n");
+            goto done;
+        }
     }
     mission->briefing = malloc(briefing.size - briefing.position + 1);
     if (!mission->briefing) {

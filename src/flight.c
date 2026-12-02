@@ -14,6 +14,44 @@ TvFlightProjection tv_flight_projection(const TvFlightCamera *camera)
     return (TvFlightProjection){camera->width > 0 ? camera->width : 1024, height, height * 330.0 / 768.0};
 }
 
+int tv_flight_draw_stars(SDL_Renderer *renderer, const TvFlightCamera *camera)
+{
+    SDL_FPoint points[4][1000];
+    int counts[4] = {0};
+    uint32_t random = 0x564f5801;
+    TvFlightProjection view = tv_flight_projection(camera);
+    double cy = cos(camera->yaw), sy = sin(camera->yaw);
+    double cp = cos(camera->pitch), sp = sin(camera->pitch);
+    double cr = cos(camera->roll), sr = sin(camera->roll);
+    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+        || !SDL_RenderFillRect(renderer, NULL)) goto fail;
+    for (int i = 0; i < 1000; ++i) {
+        random = random * 1664525u + 1013904223u;
+        double y = 2 * (random / 4294967296.0) - 1;
+        random = random * 1664525u + 1013904223u;
+        double angle = random / 4294967296.0 * 6.283185307179586;
+        double radius = sqrt(fmax(0, 1 - y * y));
+        double x = radius * sin(angle), z = radius * cos(angle);
+        double right = x * cy - z * sy, forward = x * sy + z * cy;
+        double up = y * cp - forward * sp, depth = y * sp + forward * cp;
+        if (depth <= 0) continue;
+        double px = view.width / 2 + (right * cr + up * sr) * view.focal / depth;
+        double py = view.height / 2 - (up * cr - right * sr) * view.focal / depth;
+        if (px < 0 || px >= view.width || py < 0 || py >= view.height) continue;
+        unsigned brightness = (random >> 16) & 3;
+        points[brightness][counts[brightness]++] = (SDL_FPoint){(float)px, (float)py};
+    }
+    for (int i = 0; i < 4; ++i) {
+        Uint8 brightness = (Uint8)(144 + i * 37);
+        if (!SDL_SetRenderDrawColor(renderer, brightness, brightness, brightness, 255)
+            || (counts[i] && !SDL_RenderPoints(renderer, points[i], counts[i]))) goto fail;
+    }
+    return 1;
+fail:
+    fprintf(stderr, "Cannot draw star sky: %s\n", SDL_GetError());
+    return 0;
+}
+
 TvGpuFog tv_flight_atmosphere(const TvFlightCamera *camera, const TvTerrain *terrain)
 {
     double cy = cos(camera->yaw), sy = sin(camera->yaw);

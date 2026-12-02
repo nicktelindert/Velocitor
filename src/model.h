@@ -13,6 +13,7 @@ typedef struct {
     int32_t color;
     int textured;
     int masked;
+    int unlit;
 } TvModelFace;
 
 typedef struct {

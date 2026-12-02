@@ -36,10 +36,21 @@ static int read_ints(TextFile *file, int32_t *values, size_t count)
     return commas == count - 1 && split_ints(&cursor, values, count) && !*cursor;
 }
 
-static int read_marker(TextFile *file, const char *marker)
+static int next_marker(TextFile *file, const char *marker)
 {
     char line[512];
-    return tv_next_line(file, line, sizeof(line)) && strcmp(line, marker) == 0;
+    size_t position = file->position;
+    if (tv_next_line(file, line, sizeof(line)) && strcmp(line, marker) == 0) return 1;
+    file->position = position;
+    return 0;
+}
+
+static int read_legacy_ints(TextFile *file, int32_t *values, size_t count, size_t legacy)
+{
+    size_t position = file->position;
+    if (read_ints(file, values, count)) return (int)count;
+    file->position = position;
+    return read_ints(file, values, legacy) ? (int)legacy : 0;
 }
 
 static int parse_definition(TextFile *file, TvObjectDefinition *definition)
@@ -64,18 +75,31 @@ static int parse_definition(TextFile *file, TvObjectDefinition *definition)
     definition->motion_weapon = (TvObjectMotionWeapon){
         values[0], values[1], values[2], values[3], values[4]
     };
-    if (!read_ints(file, definition->attributes, 4)
-        || !read_ints(file, definition->firing_vertices, 9)
-        || !read_marker(file, ";NewHit")
-        || !read_ints(file, definition->hit_parameters, 17)
-        || !read_marker(file, "!NewAtakRet")
-        || !read_ints(file, definition->attack_retreat, 4)
-        || !tv_next_line(file, definition->description, sizeof(definition->description))
-        || !read_marker(file, "#New2ndweapon")
-        || !read_ints(file, definition->second_weapon, 4)
-        || !read_marker(file, "%SFX")
-        || !tv_next_line(file, definition->sound_effects[0], sizeof(definition->sound_effects[0]))
-        || !tv_next_line(file, definition->sound_effects[1], sizeof(definition->sound_effects[1])))
+    definition->attack_retreat[0] = 32;
+    definition->attack_retreat[1] = 16;
+    strcpy(definition->sound_effects[0], "null");
+    strcpy(definition->sound_effects[1], "null");
+    if (!read_ints(file, definition->attributes, 4)) return 0;
+    int fields = read_legacy_ints(file, definition->firing_vertices, 9, 5);
+    if (!fields || definition->firing_vertices[0] < 0
+        || definition->firing_vertices[0] >= fields) return 0;
+    if (next_marker(file, ";NewHit")) {
+        fields = read_legacy_ints(file, definition->hit_parameters, 17, 9);
+        if (!fields || definition->hit_parameters[0] < 0
+            || definition->hit_parameters[0] > (fields - 1) / 2) return 0;
+    }
+    if (next_marker(file, "!NewAtakRet") && !read_ints(file, definition->attack_retreat, 4)) return 0;
+    if (!tv_next_line(file, definition->description, sizeof(definition->description))) return 0;
+    if (next_marker(file, "#New2ndweapon")) {
+        if (!read_ints(file, definition->second_weapon, 4)) return 0;
+    } else {
+        int64_t shot_speed = (int64_t)definition->motion_weapon.speed * 2;
+        if (shot_speed < INT32_MIN || shot_speed > INT32_MAX) return 0;
+        definition->second_weapon[3] = (int32_t)shot_speed;
+    }
+    if (next_marker(file, "%SFX")
+        && (!tv_next_line(file, definition->sound_effects[0], sizeof(definition->sound_effects[0]))
+            || !tv_next_line(file, definition->sound_effects[1], sizeof(definition->sound_effects[1]))))
         return 0;
     return 1;
 }
