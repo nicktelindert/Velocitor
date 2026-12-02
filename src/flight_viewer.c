@@ -277,6 +277,7 @@ static int sky_load(const char *path, const char *level_name, SDL_Renderer *rend
     }
     tv_terrain_apply_sky_palette(terrain, palette);
     memcpy(palette + 240 * 3, palette + 192 * 3, 16 * 3);
+    tv_terrain_skylight(terrain, pixels, palette);
     *sky = indexed_texture(renderer, pixels, 64, palette, NULL);
     ok = *sky != NULL;
 done:
@@ -325,6 +326,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        SurfaceTileOverlay overlay, void *overlay_context)
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
+    view.light = &terrain->light;
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
@@ -436,11 +438,13 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
         if (items[i].is_object && !tv_flight_batch_flush(&batch)) goto done;
         if (items[i].is_object == 5) {
+            slice.light = NULL;
             if (!tv_model_scene_draw_departure(models, renderer, terrain,
                     &mission->waypoints[items[i].object_index], &slice)) goto done;
             continue;
         }
         if (items[i].is_object == 4) {
+            slice.light = NULL;
             const TvPickup *p = &pickups->items[items[i].object_index];
             TvFighter pose = {.enabled = 1, .x = p->x, .y = p->y, .z = p->z,
                               .yaw = camera->yaw, .pitch = camera->pitch};
@@ -479,6 +483,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
         if (overlay) {
             TvFlightCamera tile = *camera;
+            tile.light = NULL;
             tile.clip_x_min = x0; tile.clip_x_max = x0 + 1;
             tile.clip_z_min = z0; tile.clip_z_max = z0 + 1;
             if (!tv_flight_batch_flush(&batch) || !overlay(overlay_context, renderer, terrain, &tile))
@@ -876,7 +881,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     TvTerrain *terrain = malloc(sizeof(*terrain));
     SDL_Surface *surface = NULL;
     SDL_Texture *background = NULL;
-    unsigned char *reference = NULL, *pixels = NULL;
+    unsigned char *reference = NULL, *pixels = NULL, *background_pixels = NULL;
     size_t bytes, definition = 0;
     double largest = 0;
     int width, height, ok = 0;
@@ -900,8 +905,8 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     background = SDL_CreateTextureFromSurface(renderer, surface);
     if (!background) goto done;
     bytes = (size_t)width * height * 4;
-    reference = malloc(bytes); pixels = malloc(bytes);
-    if (!reference || !pixels) {
+    reference = malloc(bytes); pixels = malloc(bytes); background_pixels = malloc(bytes);
+    if (!reference || !pixels || !background_pixels) {
         fprintf(stderr, "Cannot allocate model occlusion check\n"); goto done;
     }
     for (int kind = 0; kind < 2; ++kind) for (int test = 0; test < 18; ++test) {
@@ -935,12 +940,15 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
                 goto done;
         } else if (!tv_model_scene_draw_player(models, renderer, terrain, &ship, &eye)) goto done;
         if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, reference, width * 4)
+            || !draw_flight_view(renderer, terrain, background, background, models, &empty,
+                NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, NULL, NULL)
+            || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, background_pixels, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, kind ? &single : &empty,
                 NULL, NULL, &pickups, &ship, kind ? &pose : NULL, NULL, &shots, 0, &eye,
                 NULL, !kind, NULL, NULL)
             || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, width * 4)) goto done;
         for (size_t p = 0; p < (size_t)width * height; ++p) {
-            int differs = memcmp(pixels + p * 4, marker, 3) != 0;
+            int differs = memcmp(pixels + p * 4, background_pixels + p * 4, 3) != 0;
             changed += differs;
             if (reference[p * 4] > 16 || reference[p * 4 + 1] > 16 || reference[p * 4 + 2] > 16) {
                 ++expected; visible += differs;
@@ -955,7 +963,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     }
     ok = 1;
 done:
-    free(terrain); free(reference); free(pixels);
+    free(terrain); free(reference); free(pixels); free(background_pixels);
     SDL_DestroyTexture(background); SDL_FreeSurface(surface);
     if (!ok) fprintf(stderr, "Surface model occlusion check failed: %s\n", SDL_GetError());
     return ok;
@@ -1035,7 +1043,7 @@ int main(int argc, char **argv)
     unsigned fps = 0, fps_frames = 0;
     int fighter_ai = 1, tank_ai = 1, show_hud = 1;
     int third_person = 0, no_sound = 0, no_music = 0;
-    int fog_enabled = 1, i, running = 1, ok = 0;
+    int fog_enabled = 1, skylight_enabled = 1, i, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
     TvObjects objects = {0};
@@ -1127,6 +1135,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--third-person")) third_person = 1;
         else if (!strcmp(argv[i], "--hud")) show_hud = 1;
         else if (!strcmp(argv[i], "--no-fog")) fog_enabled = 0;
+        else if (!strcmp(argv[i], "--no-skylight")) skylight_enabled = 0;
         else if (!strcmp(argv[i], "--no-sound")) no_sound = 1;
         else if (!strcmp(argv[i], "--no-music")) no_music = 1;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
@@ -1276,6 +1285,7 @@ load_level:
                info.flags & SDL_RENDERER_ACCELERATED ? "Vulkan" : "software");
     }
     if (!sky_load(path, level_name, renderer, terrain, &sky)) goto done;
+    terrain->light.enabled = skylight_enabled;
     if (!tv_pickups_load(path, level_name, &surface_pickups)) goto done;
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;

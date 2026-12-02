@@ -11,6 +11,7 @@ typedef struct {
     double clip_z_min, clip_z_max; /* World-space slice, enabled when max > min. */
     double clip_x_min, clip_x_max;
     double near_clip; /* Zero preserves the normal 0.15-tile near plane. */
+    const TvOutdoorLight *light; /* Set only by the outdoor scene, never inherited by tunnel rendering. */
 } TvFlightCamera;
 
 typedef struct {
@@ -35,6 +36,9 @@ typedef struct {
     double x, y, z;
     float u, v;
 } TvFlightVertex;
+
+SDL_Color tv_flight_light_color(const TvOutdoorLight *light, const TvFlightVertex points[3],
+                                SDL_Color color, double fog);
 
 typedef struct {
     double distance_squared;

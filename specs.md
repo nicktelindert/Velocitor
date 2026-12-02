@@ -58,7 +58,13 @@ Doel: meer diepte en sfeer door renderingverbeteringen, met behoud van het
 uiterlijk van de originele textures. Dit combineren met AI-upscaling voor
 gebouwen en modellen en procedureel detail voor het terrein.
 
-- [ ] Beginnen met ambient occlusion en dynamische belichting.
+- [x] Eerste buitenbelichting: hemisferisch hemel-/grondlicht afgeleid van de
+  levelkleuren, met vlaknormalen voor terrein, gebouwen, vijanden en het vliegtuig.
+  Werkt met Original en Enhanced; tunnels en tunnelmonden blijven ongemoeid.
+  HUD, lucht, effecten, pickups, vertrekmarkering en menuvoorbeelden niet belichten.
+  Bestaande terreinmist behoudt zijn verre kleuren; dit is nog geen AO, zonlicht
+  of lokale dynamische belichting.
+- [ ] Ambient occlusion en dynamische belichting toevoegen op deze basis.
 - [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
 - [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.
 

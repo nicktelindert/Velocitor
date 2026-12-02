@@ -7,6 +7,11 @@ enum { TV_MAP_SIZE = 256, TV_TILE_SIZE = 64, TV_MAX_TEXTURES = 256,
        TV_FOG_LEVELS = 16, TV_PALETTE_SIZE = 256 };
 
 typedef struct {
+    double sky[3], ground[3];
+    int enabled;
+} TvOutdoorLight;
+
+typedef struct {
     unsigned char heights[TV_MAP_SIZE * TV_MAP_SIZE];
     unsigned char tiles[TV_MAP_SIZE * TV_MAP_SIZE];
     unsigned char palette[256 * 3];
@@ -15,12 +20,15 @@ typedef struct {
     unsigned char *texture_sources[TV_MAX_TEXTURES];
     char texture_names[TV_MAX_TEXTURES][33];
     size_t texture_count;
+    TvOutdoorLight light;
 } TvTerrain;
 
 int tv_terrain_load(const char *pod_path, TvTerrain *terrain);
 int tv_terrain_load_level(const char *pod_path, const char *level, TvTerrain *terrain);
 int tv_terrain_load_fog(const char *pod_path, const char *level, TvTerrain *terrain);
 void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_palette[256 * 3]);
+void tv_terrain_skylight(TvTerrain *terrain, const unsigned char sky_pixels[4096],
+                         const unsigned char sky_palette[768]);
 double tv_terrain_height(const TvTerrain *terrain, double x, double z);
 void tv_terrain_free(TvTerrain *terrain);
 

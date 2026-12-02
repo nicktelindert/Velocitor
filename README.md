@@ -439,6 +439,31 @@ pixel dimensions (including HiDPI), keeping the original vertical field of view:
 The same projection is used for terrain, models, shots, sights, effects and tunnels.
 The original terrain draw distance is unchanged.
 
+### Outdoor ambient lighting
+
+The flight view uses hemispheric sky/ground lighting on outdoor terrain,
+buildings, enemies and the player ship, in both Original and Enhanced texture
+modes. Each level's visible sky pixels provide a subtle sky tint; the terrain
+tiles actually used on its map provide the ground-bounce tint. Upward-facing
+surfaces receive more sky light, while sides and undersides are darker.
+Model lighting follows the transformed face normals, including pitch and bank.
+Dark sky artwork changes the tint, not the overall exposure.
+
+This is flat face-based ambient lighting, not a directional sun, ambient
+occlusion, local dynamic lights or cast shadows. Existing texture shading is
+retained. Terrain lighting fades out into the existing palette fog, preserving
+its distant colors. Tunnel interiors, tunnel mouths and their contents retain
+their previous rendering; sky, HUD, effects, pickups, departure markers and
+menu previews are not tinted.
+
+For an exact same-frame A/B capture, the check-only `flight_viewer_check`
+accepts `--no-skylight` alongside `--output FILE.bmp`.
+The lighting tests cover sky/ground tint sampling, face orientation,
+transformed models, all terrain fog bands and unchanged tunnel-interior pixels,
+using software rendering and Vulkan model checks.
+
+### HUD
+
 The new industrial corner HUD uses beveled metal frames, green bitmap lettering
 and orange accents, with an unobstructed center:
 

@@ -82,6 +82,31 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
             CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
             CHECK(!memcmp(pixel, colors[i], 3));
         }
+        TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
+        eye.light = &light;
+        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
+        for (int side = 0; side < (crossing ? 2 : 1); ++side) {
+            SDL_Rect point = {crossing ? 448 + side * 128 : 512, 384, 1, 1};
+            CHECK(!SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            for (int c = 0; c < 3; ++c) {
+                double gain = (crossing || i < 4 ? .8 : .6) - c * .1;
+                CHECK(abs(pixel[c] - (int)lround(colors[crossing ? (size_t)side : i][c] * gain)) <= 1);
+            }
+        }
+        if (!crossing) for (int direction = -1; direction <= 1; direction += 2) {
+            double pitch = direction * 1.5707963267948966;
+            TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
+            TvFlightCamera eye = {.y = -4 * sin(pitch), .z = -4 * cos(pitch), .pitch = pitch, .light = &light};
+            TvFighter pose = {.enabled = 1, .pitch = pitch};
+            CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+            CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
+            CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            for (int c = 0; c < 3; ++c) {
+                double gain = (direction > 0 ? 1 : .6) - c * .1;
+                CHECK(abs(pixel[c] - (int)lround(colors[0][c] * gain)) <= 1);
+            }
+        }
     }
     tv_model_scene_free(scene);
     free(terrain);

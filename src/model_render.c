@@ -467,6 +467,7 @@ static int draw_bsp(const BspNode *node, ModelDraw *draw)
             points[k] = (TvFlightVertex){draw->x + rx * draw->cy + z * draw->sy, draw->y + y,
                 draw->z - rx * draw->sy + z * draw->cy, p.u, p.v};
         }
+        color = tv_flight_light_color(draw->camera->light, points, color, 0);
         if (!tv_flight_perspective_polygon_batch(&draw->batch, texture, draw->camera, points, 3, color))
             return 0;
     }

@@ -13,6 +13,26 @@ TvFlightProjection tv_flight_projection(const TvFlightCamera *camera)
     return (TvFlightProjection){camera->width > 0 ? camera->width : 1024, height, height * 330.0 / 768.0};
 }
 
+SDL_Color tv_flight_light_color(const TvOutdoorLight *light, const TvFlightVertex points[3],
+                                SDL_Color color, double fog)
+{
+    if (!light || !light->enabled) return color;
+    double ax = points[1].x - points[0].x, ay = points[1].y - points[0].y, az = points[1].z - points[0].z;
+    double bx = points[2].x - points[0].x, by = points[2].y - points[0].y, bz = points[2].z - points[0].z;
+    double nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    double length = hypot(hypot(nx, ny), nz);
+    if (length < 1e-14) return color;
+    double sky = .5 + .5 * ny / length;
+    double fade = fmax(0, fmin(1, fog));
+    Uint8 *components[] = {&color.r, &color.g, &color.b};
+    for (int c = 0; c < 3; ++c) {
+        double gain = light->ground[c] * (1 - sky) + light->sky[c] * sky;
+        gain = gain * (1 - fade) + fade;
+        *components[c] = (Uint8)lround(*components[c] * fmax(0, fmin(1, gain)));
+    }
+    return color;
+}
+
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
                           size_t count, SDL_Color color, int perspective, double near_plane,
@@ -155,8 +175,12 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
                                   + b[i].v * TV_TILE_SIZE) / batch->texture_height);
             }
         }
+        /* Terrain winding points downward; lighting needs the sky-facing normal. */
+        TvFlightVertex normal[3] = {points[0], points[2], points[1]};
+        SDL_Color color = tv_flight_light_color(camera->light, normal, (SDL_Color){255, 255, 255, 255},
+                                                 level / (double)(TV_FOG_LEVELS - 1));
         if (n >= 3 && !flight_polygon(renderer, batch ? batch->texture : textures[level],
-                                       camera, b, n, (SDL_Color){255, 255, 255, 255},
+                                       camera, b, n, color,
                                        1, near_clip(camera), batch)) return 0;
     }
     return 1;

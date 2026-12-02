@@ -12,6 +12,28 @@ void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_pa
     memcpy(terrain->palette + 240 * 3, sky_palette + 192 * 3, 16 * 3);
 }
 
+void tv_terrain_skylight(TvTerrain *terrain, const unsigned char sky_pixels[4096],
+                         const unsigned char sky_palette[768])
+{
+    double sky[3] = {0}, ground[3] = {0};
+    for (size_t i = 0; i < 4096; ++i)
+        for (int c = 0; c < 3; ++c) sky[c] += sky_palette[sky_pixels[i] * 3 + c];
+    /* Sample the actual map, so unused technical/artwork tiles cannot tint the ground bounce. */
+    for (size_t i = 0; i < TV_MAP_SIZE * TV_MAP_SIZE; ++i) {
+        const unsigned char *tile = terrain->textures + terrain->tiles[i] * 4096;
+        for (int c = 0; c < 3; ++c)
+            ground[c] += terrain->palette[tile[(i * 73) % 4096] * 3 + c];
+    }
+    double sky_max = fmax(sky[0], fmax(sky[1], sky[2]));
+    double ground_max = fmax(ground[0], fmax(ground[1], ground[2]));
+    for (int c = 0; c < 3; ++c) {
+        /* Use hue gently; dark/night sky artwork must not make the game unreadable. */
+        terrain->light.sky[c] = .86 + .14 * (sky_max > 0 ? sky[c] / sky_max : 1);
+        terrain->light.ground[c] = .52 + .10 * (ground_max > 0 ? ground[c] / ground_max : 1);
+    }
+    terrain->light.enabled = 1;
+}
+
 double tv_terrain_height(const TvTerrain *terrain, double x, double z)
 {
     unsigned ix, iz, nx, nz;
