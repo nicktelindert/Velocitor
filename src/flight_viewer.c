@@ -156,7 +156,7 @@ static int texture_progress(void *context, size_t current, size_t total)
         || !tv_hud_draw_text(renderer, w / 8, h / 2 - 100 * scale, 4 * scale,
                              "PREPARING ENHANCED TEXTURES", (SDL_Color){172, 216, 164, 255})
         || !tv_hud_draw_text(renderer, w / 8, h / 2 - 55 * scale, 2 * scale,
-                             "PROCEDURAL TERRAIN + AI MODELS - ESC TO CANCEL", (SDL_Color){172, 216, 164, 255})
+                             "CLEARREALITY + TERRAIN DETAIL - ESC TO CANCEL", (SDL_Color){172, 216, 164, 255})
         || !tv_hud_draw_text(renderer, w / 8, h / 2 + 40 * scale, 2 * scale,
                              count, (SDL_Color){172, 216, 164, 255})
         || !SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255)
@@ -202,7 +202,7 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
                 if (pass) {
                     fogged = malloc((size_t)side * side * 4);
                     if (!fogged) {
-                        fprintf(stderr, "Cannot allocate procedural terrain fog buffer\n");
+                        fprintf(stderr, "Cannot allocate enhanced terrain fog buffer\n");
                         free(scaled); SDL_DestroySurface(surface); goto fail;
                     }
                     if (fog_enabled)
@@ -2042,7 +2042,7 @@ run_loop:
                             front.enhanced_textures = was_enhanced;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Texture setting unavailable",
                                 "Could not change texture mode. The previous mode is still active.\n"
-                                "AI requires the local x4plus runtime and startup consent.\n"
+                                "AI requires local ClearReality/Upscayl and startup consent.\n"
                                 "See README setup instructions and the application log.", window)) goto done;
                         }
                     }

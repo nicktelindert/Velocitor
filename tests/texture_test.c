@@ -119,7 +119,7 @@ static int inference_checks(const char *root, const char *runtime, const char *f
     int corruptions = 0;
     CHECK(files);
     while ((entry = readdir(files))) {
-        if (strncmp(entry->d_name, "ai-x4plus-", 10)) continue;
+        if (strncmp(entry->d_name, "ai-clearreality-", strlen("ai-clearreality-"))) continue;
         char path[1024];
         snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
         FILE *file = fopen(path, "wb");
@@ -131,11 +131,7 @@ static int inference_checks(const char *root, const char *runtime, const char *f
     cached = tv_texture_enhance(source, 16, 16, palette, 0);
     CHECK(cached && !memcmp(base, cached, 64 * 64 * 4));
     free(cached);
-    /* A valid cache works even if the executable disappears after setup. */
-    CHECK(!unlink(link));
-    cached = tv_texture_enhance(source, 16, 16, palette, 0);
-    CHECK(cached && !memcmp(base, cached, 64 * 64 * 4));
-    free(cached);
+    /* Check warm model and terrain caches before and after removing the runtime. */
     {
         TvTerrain *replacement = calloc(1, sizeof(*replacement));
         CHECK(replacement);
@@ -144,6 +140,7 @@ static int inference_checks(const char *root, const char *runtime, const char *f
         CHECK(replacement->textures);
         memset(replacement->textures, 96, 4096);
         memcpy(replacement->palette, palette, sizeof(palette));
+        memset(replacement->palette + 96 * 3, 96, 3);
         strcpy(replacement->texture_names[0], "ART\\MARK0.RAW");
         unsigned char *first = tv_texture_terrain(replacement, 0);
         unsigned char *second = tv_texture_terrain(replacement, 0);
@@ -153,19 +150,25 @@ static int inference_checks(const char *root, const char *runtime, const char *f
             const unsigned char *pixel = first + (y * 256 + x) * 4;
             CHECK(pixel[3] == 255);
             if (!x || !y || x == 255 || y == 255)
-                CHECK(!memcmp(pixel, palette + 96 * 3, 3));
-            else differences += pixel[0] != palette[96 * 3];
+                CHECK(!memcmp(pixel, replacement->palette + 96 * 3, 3));
+            else differences += pixel[0] != 96;
         }
         CHECK(differences > 256 * 256 / 2);
         CHECK(tv_texture_select(0) && !tv_texture_enabled());
         CHECK(tv_texture_select(1) && tv_texture_enabled());
         strcpy(replacement->texture_names[0], "ART\\MARK1.RAW");
         unsigned char *rocky = tv_texture_terrain(replacement, 0);
-        CHECK(rocky);
-        free(rocky);
+        CHECK(rocky && memcmp(rocky, first, 256 * 256 * 4));
+        CHECK(!unlink(link));
+        unsigned char *warm = tv_texture_terrain(replacement, 0);
+        CHECK(warm && !memcmp(warm, rocky, 256 * 256 * 4));
+        free(warm); free(rocky);
         free(first); free(second);
         tv_terrain_free(replacement); free(replacement);
     }
+    cached = tv_texture_enhance(source, 16, 16, palette, 0);
+    CHECK(cached && !memcmp(base, cached, 64 * 64 * 4));
+    free(cached);
     source[1] ^= 32;
     CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
     CHECK(!symlink(fixture, link));

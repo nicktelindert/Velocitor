@@ -34,7 +34,7 @@ On Fedora the added build packages include `SDL3-devel`, `vulkan-headers`,
 `vulkan-loader-devel`, `glslang` and `libpng-devel`. SDL2 and sdl2-compat are no
 longer used.
 Original textures require no AI model. Optional AI enhancement uses an external
-Real-ESRGAN Vulkan runtime; CUDA and ROCm are not required. The 3D shaders are
+Upscayl NCNN Vulkan runtime; CUDA and ROCm are not required. The 3D shaders are
 compiled and embedded during the build; no shader compiler is needed at runtime.
 
 ```sh
@@ -196,11 +196,12 @@ The unbranded original briefing panel (`BRIEF.RAW`), story/credits backdrop
 
 ### Enhanced textures
 
-**Original / Enhanced** are the only modes. Enhanced combines procedural terrain
-with local Real-ESRGAN x4plus upscaling for buildings, models and other non-terrain
-textures. The former non-AI Scale4x scaler
+**Original / Enhanced** are the only modes. Enhanced uses local ClearRealityV1
+(Normal, SPAN 4x) upscaling for terrain, buildings, models and other textures,
+with 50% procedural material-detail strength added to terrain only.
+The former non-AI Scale4x scaler
 has been removed. Original is the initial mode; installing the optional local
-Real-ESRGAN x4plus runtime enables a startup consent dialog. Nothing is downloaded
+ClearReality/Upscayl runtime enables a startup consent dialog. Nothing is downloaded
 by the game. "Original for now" does not authorize inference and leaves AI
 unavailable for that session; restart to reconsider. After approval, preparation
 happens as textures are loaded, with a progress screen and Esc cancellation.
@@ -208,7 +209,9 @@ Preparation can take several minutes on first use or when visiting new levels.
 Inference runs locally via Vulkan in a child process, one texture at a time,
 with tile32, one processing worker and no TTA or repeated AI passes. The model
 does not remain loaded during flight. AI textures are 4x in each dimension;
-procedural terrain tiles are always 256x256.
+terrain tiles are always 256x256. Native 256x256 terrain sources are inferred at
+full resolution, then the 1024x1024 result is box-filtered back to 256x256 for the
+existing atlas. This retains the atlas's memory footprint.
 
 **F6** during flight switches Original/Enhanced immediately, saves the selection
 and displays a short texture-mode message. Holding the key does not repeat the
@@ -216,8 +219,10 @@ switch; failed changes retain the active mode and display an error message.
 
 The RGB cache, `textures-ai.cfg`, and `ai-consent.cfg` live in SDL's preference directory
 (`~/.local/share/Velocitor/Velocitor/` on a typical Linux setup; Flatpak may relocate
-it). Old Scale4x caches/settings are ignored, never treated as AI data, and not
-automatically deleted. Original POD files are never modified. Cache keys include
+it). Old Scale4x and x4plus caches are ignored and not automatically deleted.
+Existing `ai-x4plus` texture/consent settings are accepted; new writes use
+`ai-clearreality`, preserving the user's Original/Enhanced selection and consent.
+Original POD files are never modified. Cache keys include
 source indices, the palette, dimensions, processing profile, algorithm
 version and runtime/model fingerprints. Cache records verify exact input and output
 checksums. Corrupt entries are reported and rebuilt. Warm caches require no inference.
@@ -227,24 +232,29 @@ preserved with the original nearest-neighbor alpha mask; transparent input RGB i
 padded from opaque neighbors before inference to reduce dark fringes. A single
 terrain boundary texel retains the bilinearly interpolated source edge, feathered
 inward over eight enhanced texels to avoid thick pixelated border strips. Terrain
-fog transfers the palette's color mapping to procedural detail and attenuates detail as the
+fog transfers the palette's color mapping to enhanced RGB and attenuates detail as the
 fog palette loses contrast.
 
-All terrain in the 26 campaign entries is generated locally without AI inference
-or downloaded artwork. The original colors, large-scale patterns and markings
-remain the basis: 64x64 sources are interpolated to 256x256, while native 256x256
-sources retain their full detail. Resource families select material profiles;
+Terrain combines ClearReality with the existing deterministic procedural material
+profiles. Only multiplicative luminance detail is extracted from those profiles
+and applied at 50% strength: this is not a 50/50 blend of two complete images,
+and does not mix the interpolated source's blur into the AI result.
+Dark source regions (mean RGB below 8) receive no extra detail. The source colors,
+large-scale patterns and markings remain the basis. Resource families select material profiles;
 source colors blend grass/rock/snow, rock/lava and grass/rock/water within
 transition tiles. Grass uses deterministic short blades; rock uses multiscale
 grain and fine creases, sand uses grain and ripples, and snow/water use gentler
 detail. Mixed base/platform tiles preserve their layouts and apply natural
 detail to the corresponding colored regions. Technical surfaces and unknown
 resource names receive only a subtle surface grain; photographic/text artwork
-in the `TRI` family retains its source appearance without added grain.
-The detail fields are periodic in both directions. Final tile boundaries retain
+in the `TRI` family receives no additional procedural grain.
+The detail fields are periodic in both directions. Unlike the standalone blend
+comparison (which kept AI edges), gameplay feathers the AI result to the original
+source over eight enhanced texels to preserve tile joins. Final tile boundaries retain
 the original edge colors rather than forcing unrelated opposite edges to match.
-Terrain is rebuilt when loading a level, not per frame, and ignores old terrain
-AI cache entries without deleting them. Original mode and POD files are unchanged.
+Raw ClearReality results are cached, including native-resolution inference.
+The inexpensive detail and boundary treatment are rebuilt when loading a level,
+not per frame. Original mode and POD files are unchanged.
 Surface, sky, model, pickup, tunnel and explosion textures use the selected mode;
 menu artwork and the vector-style HUD retain their existing rendering.
 Preparation, timeout, cancellation and allocation failures are logged and surfaced,
@@ -255,40 +265,54 @@ input. `ai-inference.log` records external runtime diagnostics.
 #### Optional Linux x86_64 AI runtime setup
 
 The implementation uses the external
-[Real-ESRGAN ncnn Vulkan runtime](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan)
-and the official
-[20220424 model bundle](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0).
-The runtime is MIT-licensed; Real-ESRGAN is BSD-3-Clause-licensed.
-Download `realesrgan-ncnn-vulkan-20220424-ubuntu.zip` from that official release, then:
+[Upscayl NCNN Vulkan runtime](https://github.com/upscayl/upscayl-ncnn/releases/tag/20251207-174704)
+and [Kim2091's ClearRealityV1 Normal](https://huggingface.co/Kim2091/ClearRealityV1).
+The older Real-ESRGAN executable cannot run this SPAN conversion.
+Download `upscayl-bin-20251207-174704-linux.zip` from the linked official release.
+Provide a recent [pnnx converter](https://github.com/pnnx/pnnx) with ONNX support
+(tested with `pnnx==20261020`), then:
 
 ```sh
-cmake -DARCHIVE=/path/to/realesrgan-ncnn-vulkan-20220424-ubuntu.zip \
+cmake -DARCHIVE=/path/to/upscayl-bin-20251207-174704-linux.zip \
+  -DPNNX=/absolute/path/to/pnnx \
   -DDESTINATION="$HOME/.local/share/Velocitor/Velocitor" \
   -P tools/install_ai.cmake
 ```
 
-The installer verifies the supported archive's SHA-256, extracts only x4plus and
-the runtime, and downloads both license notices with pinned checksums. It refuses
-to overwrite an existing `ai/` installation. It does not change texture settings
-or consent. Use the actual SDL preference directory if relocated by Flatpak.
+The installer verifies the runtime archive, downloads the pinned author ONNX
+and license/model-card notices with SHA-256 checks, and converts locally to NCNN.
+It renames input/output blobs to `data`/`output`; it does not edit model weights.
+The resulting `ai-clearreality/` directory includes conversion logs and provenance.
+An existing `ai/` installation is left untouched; an existing `ai-clearreality/`
+is never overwritten. It does not change texture settings or consent.
+Use the actual SDL preference directory if relocated by Flatpak.
 For another local installation, set absolute `TV_AI_RUNTIME` (executable path)
-and `TV_AI_MODELS` (directory with `realesrgan-x4plus.bin` and `.param`) instead.
+and `TV_AI_MODELS` (directory with `clearreality-v1.bin` and `.param`) instead.
+The CLI must support Upscayl's `-z 4 -s 4` model/output-scale arguments.
+
+The runtime bundle includes an AGPL-3.0 license; its corresponding source is
+available from the linked release repository. The author's pinned model card
+declares Apache-2.0, whereas OpenModelDB lists a conflicting license. Keep these
+notices and clarify the discrepancy before redistributing the model. No model
+weights or external runtime binaries are shipped in this repository.
 
 GPU 0 is used explicitly, both for the hardware check and runtime. A hardware
 Vulkan GPU and a device-local heap of at least the estimated 384 MiB workspace
 are required. This is a conservative allocation estimate, **not** a universal VRAM
 minimum or a guarantee of available memory. When `VK_EXT_memory_budget` is exposed,
 the check uses the current free budget instead of total heap size; if not, this
-limitation is logged explicitly. Approximately 295 MiB of AI client
-allocation was observed for a 256px input/tile32 on an RX 7800 XT, in addition to
-the game and other applications. Shared-memory devices and driver behavior vary;
+limitation is logged explicitly. The 384 MiB guard is retained conservatively
+from the previous runtime, not a measured ClearReality minimum.
+Shared-memory devices and driver behavior vary;
 the consent dialog explains this and allocation failures retain Original.
 
 `texture_settings` and `terrain_procedural` need no model. With the original
 campaign data present, `terrain_procedural_campaign` checks every terrain tile
-across all 26 entries without a GPU or AI runtime. It checks opaque output,
+across all 26 entries without a GPU or AI runtime, using source-based stand-ins
+for the AI baseline. It checks opaque output,
 source-edge preservation and unchanged original pixels; synthetic checks also
-cover determinism, distinct material detail and native-resolution preservation.
+cover determinism, distinct material detail, luminance-only modulation, the 50%
+strength bounds, unchanged AI border pixels and the dark-region guard.
 Optional `texture_vulkan_ai` and
 `flight_vulkan_enhanced_textures` require the two environment variables above and
 `TV_ENABLE_VULKAN_TESTS=ON`; otherwise they are explicitly skipped. They check real
@@ -304,7 +328,8 @@ from the repository root.
 
 The optional probe explicitly authorizes inference in its own output cache and
 exports Original/Enhanced BMPs (legacy `-ai.bmp` filenames) and a source manifest.
-Terrain samples use the same procedural path as gameplay; model samples use AI.
+Terrain samples use the same ClearReality-plus-detail path as gameplay; other
+samples use ClearReality alone.
 From the repository root, with
 the original game data and the runtime environment variables set:
 
@@ -316,9 +341,9 @@ mkdir -p /path/to/probe
 magick /path/to/probe/terrain-1-original.bmp /path/to/probe/input.png
 ./build/texture_ai_profile /path/to/probe/metrics.csv \
   /sys/class/drm/card0/device/mem_info_vram_used \
-  /path/to/realesrgan-ncnn-vulkan \
+  /path/to/upscayl-bin \
   -i /path/to/probe/input.png -o /path/to/probe/ai.png \
-  -m /path/to/models -n realesrgan-x4plus -s 4 -t 32 -j 1:1:1 -g 0
+  -m /path/to/models -n clearreality-v1 -z 4 -s 4 -t 32 -j 1:1:1 -g 0
 ```
 
 Choose the GPU ID and DRM counter for the same physical GPU. The profiler measures
@@ -331,9 +356,8 @@ do not establish a universal minimum VRAM requirement. Inference failures propag
 their exit status rather than becoming successful measurements.
 
 No game textures are uploaded; keep extracted and enhanced game assets local.
-Real-ESRGAN can invent details or smooth source features. It has no CFG scale or
-diffusion sampling steps. TTA and a second pass did not convincingly improve the
-two grass samples, so neither is used in the game.
+ClearReality can invent details or smooth source features. It has no CFG scale
+or diffusion sampling steps. Neither TTA nor a second inference pass is used.
 
 After departure, the planet preview and debrief show destroyed air/ground/organic
 targets and uniquely discovered tunnels. Continuing loads the next entry from

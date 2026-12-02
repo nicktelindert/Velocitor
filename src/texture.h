@@ -20,7 +20,9 @@ unsigned char *tv_texture_enhance(const unsigned char *source, int width, int he
                                   const unsigned char palette[768], int masked);
 void tv_texture_fog(const unsigned char *rgba, unsigned char *output, size_t count,
                      const unsigned char palette[768], const unsigned char remap[256]);
-/* Owned 256x256 RGBA terrain tile; deterministic and independent of the AI runtime. */
+/* Apply 50% procedural luminance detail to a 256x256 RGBA tile, without inference. */
+int tv_texture_terrain_detail(const TvTerrain *terrain, size_t index, unsigned char *rgba);
+/* Owned 256x256 ClearReality terrain tile, with source joins and 50% material detail. */
 unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int wrap);

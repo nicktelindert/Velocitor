@@ -6,13 +6,21 @@
 
 int main(int argc, char **argv)
 {
-    const char *input = NULL, *output = NULL, *mode = getenv("TV_AI_FIXTURE_MODE");
+    const char *input = NULL, *output = NULL, *model = NULL, *scale = NULL, *model_scale = NULL;
+    const char *mode = getenv("TV_AI_FIXTURE_MODE");
     png_image image = {.version = PNG_IMAGE_VERSION};
     for (int i = 1; i + 1 < argc; ++i) {
         if (!strcmp(argv[i], "-i")) input = argv[++i];
         else if (!strcmp(argv[i], "-o")) output = argv[++i];
+        else if (!strcmp(argv[i], "-n")) model = argv[++i];
+        else if (!strcmp(argv[i], "-s")) scale = argv[++i];
+        else if (!strcmp(argv[i], "-z")) model_scale = argv[++i];
     }
     if (!input || !output || !mode) { fprintf(stderr, "Missing AI failure fixture arguments\n"); return 1; }
+    if (!model || strcmp(model, "clearreality-v1") || !scale || strcmp(scale, "4")
+        || !model_scale || strcmp(model_scale, "4")) {
+        fprintf(stderr, "Incorrect ClearReality runtime arguments\n"); return 1;
+    }
     if (!strcmp(mode, "exit")) return 42;
     if (!strcmp(mode, "wait")) {
         const char *path = getenv("TV_AI_FIXTURE_STARTED");

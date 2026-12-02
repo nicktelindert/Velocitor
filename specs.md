@@ -43,20 +43,25 @@ Alle dependencies in een AppImage om dependency hell te voorkomen.
 - Compilen tegen de Steam Linux Runtime 2.0
 
 ### Texturestrategie
-- Gebouwen en overige modellen behouden lokale Real-ESRGAN x4plus-upscaling.
-- Terrein krijgt procedureel detail op basis van de originele kleuren en
-  structuur, met materiaalgeschikte patronen en behoud van tegelaansluitingen.
+- ClearRealityV1 Normal (SPAN 4x) voor terrein, gebouwen en overige modellen,
+  lokaal via de Upscayl NCNN Vulkan-runtime.
+- Terrein krijgt daarbovenop 50% van het bestaande procedurele helderheidsdetail,
+  geen 50/50-menging van complete textures. Tegelaansluitingen behouden.
+- Terreintegels blijven 256x256 voor de bestaande atlas; native 256px-bronnen
+  volledig door AI verwerken en het resultaat terugschalen naar 256px.
 - Original blijft beschikbaar; de verbeterde modus combineert beide technieken.
 - [x] De bestaande procedurele grastegel uitbreiden naar de overige
-  terreinmaterialen in alle 26 campagnelevels; AI-upscaling voor terrein vervangen.
+  terreinmaterialen in alle 26 campagnelevels.
   Originele terreinstructuren en markeringen behouden, native 256px-bronnen
   gebruiken en materiaalgericht detail toevoegen. Technische oppervlakken krijgen
-  een subtiele korrel; foto-/teksttegels behouden hun bronbeeld.
+  een subtiele korrel; foto-/teksttegels krijgen geen extra procedurele korrel.
+- [x] ClearReality voor alle AI-textures met 50% procedureel terreindetail.
+  Cache van het oude model niet hergebruiken; instellingen en toestemming behouden.
 
 ### TODO: modernere rendering
 Doel: meer diepte en sfeer door renderingverbeteringen, met behoud van het
 uiterlijk van de originele textures. Dit combineren met AI-upscaling voor
-gebouwen en modellen en procedureel detail voor het terrein.
+terrein, gebouwen en modellen en aanvullend procedureel detail voor het terrein.
 
 - [x] Eerste buitenbelichting: hemisferisch hemel-/grondlicht afgeleid van de
   levelkleuren, met vlaknormalen voor terrein, gebouwen, vijanden en het vliegtuig.

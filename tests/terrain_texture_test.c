@@ -26,6 +26,27 @@ static double original_component(const TvTerrain *terrain, size_t tile, int x, i
     return a * (1 - fy) + b * fy;
 }
 
+static unsigned char *detail_sample(const TvTerrain *terrain, size_t tile)
+{
+    unsigned char *rgba = malloc(256 * 256 * 4);
+    if (!rgba) { fprintf(stderr, "Cannot allocate terrain detail sample\n"); return NULL; }
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+        int edge = x < y ? x : y;
+        if (255 - x < edge) edge = 255 - x;
+        if (255 - y < edge) edge = 255 - y;
+        double weight = edge < 8 ? ((8 - edge) * 100 / 8) / 100.0 : 0;
+        for (int c = 0; c < 3; ++c) {
+            double original = original_component(terrain, tile, x, y, c);
+            double base = terrain->texture_sources[tile]
+                ? terrain->palette[terrain->texture_sources[tile][y * 256 + x] * 3 + c] : original;
+            rgba[(y * 256 + x) * 4 + c] = (unsigned char)lround(base * (1 - weight) + original * weight);
+        }
+        rgba[(y * 256 + x) * 4 + 3] = 255;
+    }
+    if (!tv_texture_terrain_detail(terrain, tile, rgba)) { free(rgba); return NULL; }
+    return rgba;
+}
+
 static int check_pixels(const TvTerrain *terrain, size_t tile, const unsigned char *rgba)
 {
     for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
@@ -65,7 +86,7 @@ static int synthetic_checks(void)
     for (size_t s = 0; s < sizeof(samples) / sizeof(samples[0]); ++s) {
         snprintf(terrain->texture_names[0], sizeof(terrain->texture_names[0]), "ART\\%s.RAW", samples[s].name);
         memcpy(terrain->palette + 96 * 3, samples[s].rgb, 3);
-        unsigned char *first = tv_texture_terrain(terrain, 0), *second = tv_texture_terrain(terrain, 0);
+        unsigned char *first = detail_sample(terrain, 0), *second = detail_sample(terrain, 0);
         CHECK(first && second && !memcmp(first, second, 256 * 256 * 4));
         CHECK(!check_pixels(terrain, 0, first));
         unsigned differences = 0;
@@ -95,9 +116,9 @@ static int synthetic_checks(void)
     for (size_t s = 0; s < sizeof(profiles) / sizeof(profiles[0]); ++s) {
         memcpy(terrain->palette + 96 * 3, profiles[s].rgb, 3);
         strcpy(terrain->texture_names[0], "ART\\APANEL1.RAW");
-        unsigned char *tech = tv_texture_terrain(terrain, 0);
+        unsigned char *tech = detail_sample(terrain, 0);
         snprintf(terrain->texture_names[0], sizeof(terrain->texture_names[0]), "ART\\%s.RAW", profiles[s].name);
-        unsigned char *material = tv_texture_terrain(terrain, 0);
+        unsigned char *material = detail_sample(terrain, 0);
         CHECK(tech && material && memcmp(tech, material, 256 * 256 * 4));
         free(tech); free(material);
     }
@@ -108,13 +129,45 @@ static int synthetic_checks(void)
         terrain->palette[i * 3] = terrain->palette[i * 3 + 1] = terrain->palette[i * 3 + 2] = (unsigned char)i;
     for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x)
         terrain->texture_sources[0][y * 256 + x] = (unsigned char)((x + y) % 256);
-    unsigned char *native = tv_texture_terrain(terrain, 0);
+    unsigned char *native = detail_sample(terrain, 0);
     CHECK(native && !check_pixels(terrain, 0, native));
     for (int y = 8; y < 248; ++y) for (int x = 8; x < 248; ++x)
         for (int c = 0; c < 3; ++c)
             CHECK(native[(y * 256 + x) * 4 + c] == terrain->texture_sources[0][y * 256 + x]);
     free(native);
     CHECK(!tv_texture_terrain(NULL, 0) && !tv_texture_terrain(terrain, 1));
+    CHECK(!tv_texture_terrain_detail(terrain, 0, NULL));
+    unsigned char *ai = malloc(256 * 256 * 4), *dark = malloc(256 * 256 * 4);
+    CHECK(ai && dark);
+    strcpy(terrain->texture_names[0], "ART\\MARK0.RAW");
+    free(terrain->texture_sources[0]); terrain->texture_sources[0] = NULL;
+    memset(terrain->textures, 96, 4096);
+    memcpy(terrain->palette + 96 * 3, (unsigned char[]){80, 120, 55}, 3);
+    for (int i = 0; i < 256 * 256; ++i) {
+        memcpy(ai + i * 4, (unsigned char[]){120, 60, 30, 255}, 4);
+        memcpy(dark + i * 4, ai + i * 4, 4);
+    }
+    CHECK(tv_texture_terrain_detail(terrain, 0, ai));
+    unsigned differences = 0;
+    unsigned minimum = 255, maximum = 0;
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+        const unsigned char *pixel = ai + (y * 256 + x) * 4;
+        CHECK(pixel[3] == 255);
+        CHECK(pixel[0] >= 93 && pixel[0] <= 153);
+        CHECK(abs(pixel[0] - 2 * pixel[1]) <= 1);
+        CHECK(abs(pixel[0] - 4 * pixel[2]) <= 2);
+        if (pixel[0] < minimum) minimum = pixel[0];
+        if (pixel[0] > maximum) maximum = pixel[0];
+        if (!x || !y || x == 255 || y == 255) CHECK(!memcmp(pixel, dark + (y * 256 + x) * 4, 4));
+        differences += pixel[0] != 120;
+    }
+    CHECK(differences > 65536 / 2);
+    CHECK(minimum == 93 && maximum == 153);
+    memset(terrain->palette + 96 * 3, 7, 3);
+    CHECK(tv_texture_terrain_detail(terrain, 0, dark));
+    for (int i = 0; i < 256 * 256; ++i)
+        CHECK(!memcmp(dark + i * 4, (unsigned char[]){120, 60, 30, 255}, 4));
+    free(ai); free(dark);
     tv_terrain_free(terrain); free(terrain);
     return 0;
 }
@@ -167,7 +220,7 @@ static int campaign_checks(const char *directory)
         memcpy(saved, terrain->textures, terrain->texture_count * 4096);
         for (size_t i = 0; i < terrain->texture_count; ++i) {
             uint64_t native_hash = terrain->texture_sources[i] ? source_hash(terrain->texture_sources[i], 65536) : 0;
-            unsigned char *pixels = tv_texture_terrain(terrain, i);
+            unsigned char *pixels = detail_sample(terrain, i);
             CHECK(pixels && !check_pixels(terrain, i, pixels));
             if (terrain->texture_sources[i]) CHECK(native_hash == source_hash(terrain->texture_sources[i], 65536));
             if (directory) CHECK(!export_sample(directory, level, terrain, i, pixels));

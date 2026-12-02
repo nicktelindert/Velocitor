@@ -93,9 +93,10 @@ static int read_setting(const char *name, int *enabled)
     file = fopen(path, "rb");
     if (file) {
         ok = fgets(option, sizeof(option), file)
-            && (!strcmp(option, "original\n") || !strcmp(option, "ai-x4plus\n"))
+            && (!strcmp(option, "original\n") || !strcmp(option, "ai-clearreality\n")
+                || !strcmp(option, "ai-x4plus\n"))
             && fgetc(file) == EOF && !ferror(file);
-        if (ok) *enabled = !strcmp(option, "ai-x4plus\n");
+        if (ok) *enabled = strcmp(option, "original\n") != 0;
         else fprintf(stderr, "Invalid AI texture setting %s\n", path);
         fclose(file);
     } else if (errno != ENOENT) {
@@ -115,8 +116,8 @@ int tv_texture_init(const char *directory)
         fprintf(stderr, "Cannot create AI cache directory %s: %s\n", directory, strerror(errno)); return 0;
     }
     state.directory = SDL_strdup(directory);
-    state.runtime = runtime ? SDL_strdup(runtime) : join_path(directory, "ai/realesrgan-ncnn-vulkan");
-    state.models = models ? SDL_strdup(models) : join_path(directory, "ai/models");
+    state.runtime = runtime ? SDL_strdup(runtime) : join_path(directory, "ai-clearreality/upscayl-bin");
+    state.models = models ? SDL_strdup(models) : join_path(directory, "ai-clearreality/models");
     if (!state.directory || !state.runtime || !state.models
         || !read_setting("textures-ai.cfg", &state.enhanced)
         || !read_setting("ai-consent.cfg", &state.authorized)) {
@@ -166,12 +167,12 @@ static int hash_file(const char *path, uint64_t *hash)
 
 static int runtime_check(void)
 {
-    char *bin = join_path(state.models, "realesrgan-x4plus.bin");
-    char *param = join_path(state.models, "realesrgan-x4plus.param");
+    char *bin = join_path(state.models, "clearreality-v1.bin");
+    char *param = join_path(state.models, "clearreality-v1.param");
     uint64_t hash = UINT64_C(14695981039346656037);
     int ok = bin && param && !access(state.runtime, X_OK)
         && hash_file(state.runtime, &hash) && hash_file(bin, &hash) && hash_file(param, &hash);
-    if (!ok) fprintf(stderr, "AI runtime/models unavailable. Install Real-ESRGAN x4plus; see README.\n");
+    if (!ok) fprintf(stderr, "AI runtime/models unavailable. Install ClearRealityV1 and Upscayl; see README.\n");
     free(bin); free(param);
     if (ok) state.model_hash = hash;
     return ok;
@@ -223,7 +224,7 @@ static int device_check(void)
                 available = free_bytes;
         }
     }
-    printf("Vulkan AI textures: %s; device-local heap %" PRIu64 " MiB; x4plus tile32\n",
+    printf("Vulkan AI textures: %s; device-local heap %" PRIu64 " MiB; ClearRealityV1 tile32\n",
            properties.deviceName, largest / (1024 * 1024));
     if (budget_supported) printf("AI Vulkan memory budget currently available: %" PRIu64 " MiB\n", available / (1024 * 1024));
     else puts("AI Vulkan memory budget unavailable; the heap size is not a free-memory measurement.");
@@ -239,7 +240,7 @@ done:
 int tv_texture_authorize(void)
 {
     if (!state.directory || !runtime_check() || !device_check()) return 0;
-    if (!save_setting("ai-consent.cfg", "ai-x4plus\n")) return 0;
+    if (!save_setting("ai-consent.cfg", "ai-clearreality\n")) return 0;
     state.authorized = state.ready = 1;
     return 1;
 }
@@ -249,7 +250,7 @@ int tv_texture_select(int enhanced)
     if (!state.directory || (enhanced && !tv_texture_available())) {
         fprintf(stderr, "AI textures are unavailable; install the runtime and opt in at startup\n"); return 0;
     }
-    if (!save_setting("textures-ai.cfg", enhanced ? "ai-x4plus\n" : "original\n")) return 0;
+    if (!save_setting("textures-ai.cfg", enhanced ? "ai-clearreality\n" : "original\n")) return 0;
     state.enhanced = !!enhanced;
     return 1;
 }
@@ -273,11 +274,11 @@ int tv_texture_start(SDL_Window *window, TvTextureProgress progress, void *conte
         };
         const SDL_MessageBoxData dialog = {.flags = SDL_MESSAGEBOX_INFORMATION, .window = window,
             .title = "Optional enhanced textures", .message =
-            "Use procedural terrain and AI-upscaled buildings and models?\n"
-            "Real-ESRGAN x4plus runs locally via Vulkan for non-terrain textures.\n"
+            "Use ClearReality-upscaled terrain, buildings and models?\n"
+            "ClearRealityV1 runs locally via Vulkan; terrain adds 50% procedural detail.\n"
             "Preparation can take several minutes; Esc cancels. No game data is uploaded.\n"
-            "About 300 MiB of AI GPU allocation was observed on the test GPU with tile32;\n"
-            "actual needs and available memory vary. This is additional to the game.\n"
+            "A conservative 384 MiB of available GPU workspace is required;\n"
+            "actual allocation varies. This is additional to the game.\n"
             "Original textures remain available. No AI model stays loaded during flight.",
             .numbuttons = 2, .buttons = buttons};
         int selected = 0;
@@ -328,7 +329,7 @@ static int inference(const unsigned char *rgb, int width, int height, unsigned c
         if (dup2(log_fd, STDERR_FILENO) < 0 || dup2(log_fd, STDOUT_FILENO) < 0) _exit(126);
         close(log_fd);
         execl(state.runtime, state.runtime, "-i", input, "-o", output, "-m", state.models,
-              "-n", "realesrgan-x4plus", "-s", "4", "-t", "32", "-j", "1:1:1", "-g", "0", (char *)NULL);
+              "-n", "clearreality-v1", "-z", "4", "-s", "4", "-t", "32", "-j", "1:1:1", "-g", "0", (char *)NULL);
         static const char message[] = "Cannot execute Vulkan AI runtime\n";
         (void)write(STDERR_FILENO, message, sizeof(message) - 1); _exit(127);
     }
@@ -469,7 +470,7 @@ unsigned char *tv_texture_enhance(const unsigned char *source, int width, int he
     if (!output || !key || !saved_key) { fprintf(stderr, "Cannot allocate AI texture cache buffers\n"); goto fail; }
     memcpy(key, source, count); memcpy(key + count, palette, 768);
     uint64_t hash = pixel_hash(key, key_size);
-    snprintf(name, sizeof(name), "ai-x4plus-v2-t32-%016" PRIx64 "-%dx%d-%d00-%016" PRIx64 ".bin",
+    snprintf(name, sizeof(name), "ai-clearreality-v2-t32-%016" PRIx64 "-%dx%d-%d00-%016" PRIx64 ".bin",
              state.model_hash, width, height, masked, hash);
     path = join_path(state.directory, name);
     if (!path) goto fail;
@@ -655,13 +656,10 @@ static double terrain_noise(int x, int y, int cells)
 
 static double unit_weight(double value) { return fmax(0, fmin(1, value)); }
 
-unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index)
+static unsigned char *terrain_procedural(const TvTerrain *terrain, size_t index)
 {
     if (!terrain || !terrain->textures || index >= terrain->texture_count || index >= TV_MAX_TEXTURES) {
         fprintf(stderr, "Invalid procedural terrain texture index\n"); return NULL;
-    }
-    if (state.progress && (cancelled() || !state.progress(state.context, state.completed, 0))) {
-        fprintf(stderr, "Procedural terrain preparation cancelled\n"); return NULL;
     }
     TerrainStyle style = terrain_style(terrain->texture_names[index]);
     int flat_grass = !strcasecmp(terrain->texture_names[index], "ART\\MARK0.RAW");
@@ -719,7 +717,78 @@ unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index)
         rgba[(y * 256 + x) * 4 + 3] = 255;
     }
     free(blades);
-    if (state.progress) ++state.completed;
+    return rgba;
+}
+
+int tv_texture_terrain_detail(const TvTerrain *terrain, size_t index, unsigned char *rgba)
+{
+    if (!rgba) { fprintf(stderr, "Missing terrain detail pixels\n"); return 0; }
+    unsigned char *procedural = terrain_procedural(terrain, index);
+    if (!procedural) return 0;
+    const unsigned char *indices = terrain->textures + index * 4096;
+    const unsigned char *native = terrain->texture_sources[index];
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+        double edge = boundary_weight(x, y, 256, 256) / 100.0;
+        double numerator = 0, denominator = 0, brightness = 0;
+        size_t offset = (size_t)(y * 256 + x) * 4;
+        for (int c = 0; c < 3; ++c) {
+            double original = source_component(indices, 64, 64, terrain->palette, x, y, c);
+            double base = native ? terrain->palette[native[y * 256 + x] * 3 + c] : original;
+            base = base * (1 - edge) + original * edge;
+            numerator += base * procedural[offset + c];
+            denominator += base * base;
+            brightness += base;
+        }
+        /* Extract luminance detail only, matching the approved 50% comparison. */
+        double detail = brightness < 24 || edge == 1 ? 0
+            : fmax(-.45, fmin(.55, numerator / fmax(1, denominator) - 1));
+        for (int c = 0; c < 3; ++c)
+            rgba[offset + c] = (unsigned char)lround(fmax(0, fmin(255, rgba[offset + c] * (1 + .5 * detail))));
+        rgba[offset + 3] = 255;
+    }
+    free(procedural);
+    return 1;
+}
+
+unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index)
+{
+    if (!terrain || !terrain->textures || index >= terrain->texture_count || index >= TV_MAX_TEXTURES) {
+        fprintf(stderr, "Invalid enhanced terrain texture index\n"); return NULL;
+    }
+    if (state.progress && (cancelled() || !state.progress(state.context, state.completed, 0))) {
+        fprintf(stderr, "Enhanced terrain preparation cancelled\n"); return NULL;
+    }
+    const unsigned char *indices = terrain->textures + index * 4096;
+    const unsigned char *native = terrain->texture_sources[index];
+    unsigned char *ai = tv_texture_enhance(native ? native : indices, native ? 256 : 64,
+                                          native ? 256 : 64, terrain->palette, 0);
+    if (!ai) return NULL;
+    unsigned char *rgba = native ? malloc(256 * 256 * 4) : ai;
+    if (!rgba) { fprintf(stderr, "Cannot allocate enhanced terrain tile\n"); free(ai); return NULL; }
+    if (native) {
+        /* Keep the atlas at 256px per tile, but infer from the full native source. */
+        for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                unsigned sum = 0;
+                for (int dy = 0; dy < 4; ++dy) for (int dx = 0; dx < 4; ++dx)
+                    sum += ai[((y * 4 + dy) * 1024 + x * 4 + dx) * 4 + c];
+                rgba[(y * 256 + x) * 4 + c] = (unsigned char)((sum + 8) / 16);
+            }
+            rgba[(y * 256 + x) * 4 + 3] = 255;
+        }
+        free(ai);
+    }
+    /* Preserve joins with neighbouring tiles, including mixed-resolution sources. */
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+        double edge = boundary_weight(x, y, 256, 256) / 100.0;
+        if (!edge) continue;
+        for (int c = 0; c < 3; ++c) {
+            size_t offset = (size_t)(y * 256 + x) * 4 + c;
+            double original = source_component(indices, 64, 64, terrain->palette, x, y, c);
+            rgba[offset] = (unsigned char)lround(rgba[offset] * (1 - edge) + original * edge);
+        }
+    }
+    if (!tv_texture_terrain_detail(terrain, index, rgba)) { free(rgba); return NULL; }
     return rgba;
 }
 
