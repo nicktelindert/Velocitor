@@ -2,7 +2,7 @@
 #define TV_NOTICE_H
 
 #include "route.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 typedef struct TvNotice TvNotice;
 

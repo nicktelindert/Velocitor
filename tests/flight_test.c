@@ -1,3 +1,5 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "flight.h"
 
 #include <math.h>
@@ -86,11 +88,11 @@ static int check_skylight(void)
 
 static int check_terrain_skylight(SDL_Renderer *renderer)
 {
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 64, 64 * TV_FOG_LEVELS, 32, SDL_PIXELFORMAT_RGBA32);
-    CHECK(surface && !SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 255, 255, 255, 255)));
+    SDL_Surface *surface = SDL_CreateSurface(64, 64 * TV_FOG_LEVELS, SDL_PIXELFORMAT_RGBA32);
+    CHECK(surface && SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255)));
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
     SDL_Texture *levels[TV_FOG_LEVELS];
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     CHECK(texture);
     for (int i = 0; i < TV_FOG_LEVELS; ++i) levels[i] = texture;
     TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
@@ -101,14 +103,14 @@ static int check_terrain_skylight(SDL_Renderer *renderer)
         TvFlightVertex points[] = {{-depth,-depth,depth,0,0}, {depth,-depth,depth,1,0}, {0,depth,depth,.5,1}};
         TvFlightCamera eye = {.light = mode < 2 ? &light : NULL};
         unsigned char pixel[4];
-        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         if (mode == 0) CHECK(tv_flight_fog_polygon(renderer, levels, &eye, points));
         else {
             TvFlightBatch batch = {0};
             CHECK(tv_flight_batch_init(&batch, renderer, texture));
             CHECK(tv_flight_fog_atlas_polygon(&batch, 0, &eye, points) && tv_flight_batch_flush(&batch));
         }
-        CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512,384,1,1}, pixel, 4));
         for (int c = 0; c < 3; ++c) {
             double ambient = (.8 - c * .1) * (1 - light.sunlight);
             double gain = mode == 2 ? 1 : ambient * (1 - fog / 15.0) + fog / 15.0;
@@ -121,9 +123,9 @@ static int check_terrain_skylight(SDL_Renderer *renderer)
         TvFlightVertex points[] = {{-1,0,1,0,0}, {1,0,1,1,0}, {0,0,2,.5,1}};
         TvFlightCamera eye = {.y = 1, .pitch = -atan(1 / 1.5), .light = &light};
         unsigned char pixel[4];
-        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         CHECK(tv_flight_fog_polygon(renderer, levels, &eye, points));
-        CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512,384,1,1}, pixel, 4));
         for (int c = 0; c < 3; ++c)
             CHECK(abs(pixel[c] - (int)lround(255 * ((1 - c * .1) * .65 + .35 * .8))) <= 1);
     }
@@ -136,14 +138,14 @@ static int check_stable_texture_planes(SDL_Renderer *renderer)
     TvFlightVertex quad[4] = {{-.8,-.4,-.05,0,0},{.9,-.3,1.8,1,0},
                              {.6,.8,2.4,1,1},{-.7,.7,.4,0,1}};
     TvFlightVertex triangles[2][3] = {{quad[0],quad[1],quad[2]},{quad[0],quad[2],quad[3]}};
-    SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *gradient = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
     SDL_Texture *texture;
     unsigned char *reference = malloc(1024 * 768 * 4), *image = malloc(1024 * 768 * 4);
     int x, y, test, mode;
     CHECK(gradient && reference && image);
     for (y = 0; y < 64; ++y) for (x = 0; x < 64; ++x)
         ((Uint32 *)((unsigned char *)gradient->pixels + y * gradient->pitch))[x]
-            = SDL_MapRGBA(gradient->format, x * 4, y * 4, 100, 255);
+            = SDL_MapSurfaceRGBA(gradient, x * 4, y * 4, 100, 255);
     texture = SDL_CreateTextureFromSurface(renderer, gradient);
     CHECK(texture);
     for (test = 0; test < 4; ++test) {
@@ -151,7 +153,7 @@ static int check_stable_texture_planes(SDL_Renderer *renderer)
                                .near_clip = test == 0 ? .15 : .005};
         for (mode = 0; mode < 3; ++mode) {
             TvFlightBatch batch = {.renderer = renderer};
-            CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
             if (mode == 0) {
                 for (int i = 0; i < 2; ++i)
                     CHECK(tv_flight_perspective_polygon(renderer, texture, &eye, triangles[i], 3,
@@ -164,13 +166,13 @@ static int check_stable_texture_planes(SDL_Renderer *renderer)
                                                          (SDL_Color){255,255,255,255}));
                 CHECK(tv_flight_batch_flush(&batch));
             }
-            CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, image, 1024 * 4));
+            CHECK(tv_render_read_rgba(renderer, NULL, image, 1024 * 4));
             if (!mode) memcpy(reference, image, 1024 * 768 * 4);
             else CHECK(!memcmp(reference, image, 1024 * 768 * 4));
         }
     }
     SDL_DestroyTexture(texture);
-    SDL_FreeSurface(gradient);
+    SDL_DestroySurface(gradient);
     free(reference); free(image);
     return 0;
 }
@@ -377,16 +379,29 @@ int main(void)
         tv_flight_sort_items(same_tile, 2);
         CHECK(!same_tile[0].is_object && same_tile[1].is_object);
     }
-    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
-    surface = SDL_CreateRGBSurfaceWithFormat(0, 1024, 768, 32, SDL_PIXELFORMAT_RGBA32);
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    surface = SDL_CreateSurface(1024, 768, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
+    {
+        unsigned char pixels[24];
+        memset(pixels, 123, sizeof(pixels));
+        CHECK(SDL_SetRenderDrawColor(renderer, 17, 83, 201, 255) && SDL_RenderClear(renderer));
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){3, 5, 2, 2}, pixels, 12));
+        for (int row = 0; row < 2; ++row) {
+            CHECK(!memcmp(pixels + row * 12, (unsigned char[]){17,83,201,255,17,83,201,255}, 8));
+            for (int column = 8; column < 12; ++column) CHECK(pixels[row * 12 + column] == 123);
+        }
+        CHECK(!tv_render_read_rgba(renderer, &(SDL_Rect){3, 5, 2, 2}, NULL, 12));
+        CHECK(*SDL_GetError());
+        SDL_ClearError();
+    }
     CHECK(check_stable_texture_planes(renderer) == 0);
     CHECK(!check_terrain_skylight(renderer));
     camera = (TvFlightCamera){0};
     {
-        SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 64, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *gradient = SDL_CreateSurface(64, 1, SDL_PIXELFORMAT_RGBA32);
         SDL_Texture *texture;
         SDL_Texture *textures[TV_FOG_LEVELS];
         TvFlightVertex triangle[] = {
@@ -397,25 +412,23 @@ int main(void)
         CHECK(gradient != NULL);
         for (i = 0; i < 64; ++i) {
             SDL_Rect col = {(int)i, 0, 1, 1};
-            CHECK(SDL_FillRect(gradient, &col, SDL_MapRGBA(gradient->format, (Uint8)(i * 4), 0, 0, 255)) == 0);
+            CHECK(SDL_FillSurfaceRect(gradient, &col, SDL_MapSurfaceRGBA(gradient, (Uint8)(i * 4), 0, 0, 255)));
         }
         texture = SDL_CreateTextureFromSurface(renderer, gradient);
         CHECK(texture != NULL);
         for (i = 0; i < TV_FOG_LEVELS; ++i) textures[i] = texture;
         CHECK(tv_flight_fog_polygon(renderer, textures, &camera, triangle));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){500, 300, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){500, 300, 1, 1}, pixel, 4));
         CHECK(pixel[0] >= 44 && pixel[0] <= 60);
         CHECK(tv_flight_perspective_polygon(renderer, texture, &camera, triangle, 3,
                                              (SDL_Color){255,255,255,255}));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){500, 300, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){500, 300, 1, 1}, pixel, 4));
         CHECK(pixel[0] >= 44 && pixel[0] <= 60);
         SDL_DestroyTexture(texture);
-        SDL_FreeSurface(gradient);
+        SDL_DestroySurface(gradient);
     }
     {
-        SDL_Surface *gradient = SDL_CreateRGBSurfaceWithFormat(0, 256, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *gradient = SDL_CreateSurface(256, 1, SDL_PIXELFORMAT_RGBA32);
         SDL_Texture *texture;
         TvFlightVertex triangle[] = {
             {-312.0 / 330, 184.0 / 330, 1, 0, 0},
@@ -426,7 +439,7 @@ int main(void)
         CHECK(gradient != NULL);
         for (i = 0; i < 256; ++i) {
             SDL_Rect col = {(int)i, 0, 1, 1};
-            CHECK(SDL_FillRect(gradient, &col, SDL_MapRGBA(gradient->format, (Uint8)i, 0, 0, 255)) == 0);
+            CHECK(SDL_FillSurfaceRect(gradient, &col, SDL_MapSurfaceRGBA(gradient, (Uint8)i, 0, 0, 255)));
         }
         texture = SDL_CreateTextureFromSurface(renderer, gradient);
         CHECK(texture != NULL);
@@ -436,88 +449,80 @@ int main(void)
             double b = (x + 0.5 - 200) / 600.0;
             double c = 50.5 / 500.0;
             double expected = 255 * (b / 4) / (1 - b - c + c + b / 4);
-            CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){x, 250, 1, 1},
-                                       SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){x, 250, 1, 1}, pixel, 4));
             CHECK(fabs(pixel[0] - expected) <= 4);
         }
         SDL_DestroyTexture(texture);
-        SDL_FreeSurface(gradient);
+        SDL_DestroySurface(gradient);
     }
     {
         SDL_Texture *fog_textures[TV_FOG_LEVELS];
-        SDL_Surface *color_surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *color_surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
         TvFlightVertex triangle[] = {{-2, -2, 2, 0, 0}, {4, -4, 4, 0, 0}, {0, 4, 4, 0, 0}};
         unsigned char near_pixel[4], far_pixel[4];
         CHECK(color_surface != NULL);
         for (i = 0; i < TV_FOG_LEVELS; ++i) {
-            CHECK(SDL_FillRect(color_surface, NULL,
-                               SDL_MapRGBA(color_surface->format, (Uint8)(i * 16), 0, 0, 255)) == 0);
+            CHECK(SDL_FillSurfaceRect(color_surface, NULL,
+                               SDL_MapSurfaceRGBA(color_surface, (Uint8)(i * 16), 0, 0, 255)));
             fog_textures[i] = SDL_CreateTextureFromSurface(renderer, color_surface);
             CHECK(fog_textures[i] != NULL);
         }
         CHECK(tv_flight_fog_polygon(renderer, fog_textures, &camera, triangle));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){250, 500, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, near_pixel, 4) == 0);
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){700, 500, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, far_pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){250, 500, 1, 1}, near_pixel, 4));
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){700, 500, 1, 1}, far_pixel, 4));
         CHECK(far_pixel[0] > near_pixel[0]);
         {
-            SDL_Surface *atlas = SDL_CreateRGBSurfaceWithFormat(0, 1024, 2048, 32, SDL_PIXELFORMAT_RGBA32);
+            SDL_Surface *atlas = SDL_CreateSurface(1024, 2048, SDL_PIXELFORMAT_RGBA32);
             SDL_Texture *texture;
             TvFlightBatch batch;
             unsigned char actual[4];
             CHECK(atlas != NULL);
             for (i = 0; i < TV_FOG_LEVELS; ++i) {
                 SDL_Rect tile = {64, (int)(16 + i) * 64, 64, 64};
-                CHECK(SDL_FillRect(atlas, &tile, SDL_MapRGBA(atlas->format, (Uint8)(i * 16), 0, 0, 255)) == 0);
+                CHECK(SDL_FillSurfaceRect(atlas, &tile, SDL_MapSurfaceRGBA(atlas, (Uint8)(i * 16), 0, 0, 255)));
             }
             texture = SDL_CreateTextureFromSurface(renderer, atlas);
             CHECK(texture != NULL);
             CHECK(tv_flight_batch_init(&batch, renderer, texture));
             CHECK(tv_flight_fog_atlas_polygon(&batch, 17, &camera, triangle));
             CHECK(tv_flight_batch_flush(&batch));
-            CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){250, 500, 1, 1},
-                                       SDL_PIXELFORMAT_RGBA32, actual, 4) == 0);
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){250, 500, 1, 1}, actual, 4));
             CHECK(memcmp(actual, near_pixel, 4) == 0);
-            CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){700, 500, 1, 1},
-                                       SDL_PIXELFORMAT_RGBA32, actual, 4) == 0);
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){700, 500, 1, 1}, actual, 4));
             CHECK(memcmp(actual, far_pixel, 4) == 0);
             SDL_DestroyTexture(texture);
-            SDL_FreeSurface(atlas);
+            SDL_DestroySurface(atlas);
         }
         for (i = 0; i < TV_FOG_LEVELS; ++i) SDL_DestroyTexture(fog_textures[i]);
-        SDL_FreeSurface(color_surface);
+        SDL_DestroySurface(color_surface);
     }
     {
         TvFlightBatch batch = {.renderer = renderer};
         TvFlightVertex triangle[] = {{-1, -1, 2, 0, 0}, {1, -1, 2, 0, 0}, {0, 1, 2, 0, 0}};
         SDL_Color red = {255, 0, 0, 255}, blue = {0, 0, 255, 255};
-        SDL_Surface *sample = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *sample = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
         SDL_Texture *texture;
         unsigned char reference[4];
         CHECK(sample != NULL);
-        CHECK(SDL_FillRect(sample, NULL, SDL_MapRGBA(sample->format, 0, 255, 0, 128)) == 0);
+        CHECK(SDL_FillSurfaceRect(sample, NULL, SDL_MapSurfaceRGBA(sample, 0, 255, 0, 128)));
         texture = SDL_CreateTextureFromSurface(renderer, sample);
         CHECK(texture != NULL);
-        CHECK(SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND) == 0);
+        CHECK(SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND));
         CHECK(tv_flight_polygon(renderer, NULL, &camera, triangle, 3, red));
         CHECK(tv_flight_polygon(renderer, texture, &camera, triangle, 3, (SDL_Color){255, 255, 255, 255}));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, reference, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512, 384, 1, 1}, reference, 4));
         CHECK(tv_flight_polygon_batch(&batch, NULL, &camera, triangle, 3, red));
         CHECK(tv_flight_polygon_batch(&batch, texture, &camera, triangle, 3, (SDL_Color){255, 255, 255, 255}));
         CHECK(tv_flight_batch_flush(&batch));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512, 384, 1, 1}, pixel, 4));
         CHECK(memcmp(pixel, reference, 4) == 0);
         CHECK(tv_flight_polygon_batch(&batch, NULL, &camera, triangle, 3, red));
         CHECK(tv_flight_polygon_batch(&batch, NULL, &camera, triangle, 3, blue));
         CHECK(tv_flight_batch_flush(&batch));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1},
-                                   SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512, 384, 1, 1}, pixel, 4));
         CHECK(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 255);
         SDL_DestroyTexture(texture);
-        SDL_FreeSurface(sample);
+        SDL_DestroySurface(sample);
     }
     for (i = 0; i < 2; ++i) {
         SDL_Color color = items[i].is_object
@@ -525,11 +530,10 @@ int main(void)
         CHECK(tv_flight_polygon(renderer, NULL, &camera,
                                 items[i].is_object ? far_quad : near_quad, 4, color));
     }
-    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){512, 384, 1, 1},
-                               SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512, 384, 1, 1}, pixel, 4));
     CHECK(pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0);
     SDL_DestroyRenderer(renderer);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     {
         const int sizes[][2] = {{1024, 768}, {1920, 1080}, {1280, 800}, {2560, 1080}};
         size_t size;
@@ -542,21 +546,21 @@ int main(void)
             TvFlightVertex edge[] = {
                 {1.9, -.1, 1, 0, 0}, {2.02, -.1, 1, 1, 0}, {2.02, .1, 1, 1, 1}, {1.9, .1, 1, 0, 1}
             };
-            SDL_Surface *sample = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+            SDL_Surface *sample = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
             SDL_Texture *texture;
             TvFlightBatch batch;
             unsigned char *pixels = malloc((size_t)view.width * view.height * 4);
             int mode;
-            surface = SDL_CreateRGBSurfaceWithFormat(0, view.width, view.height, 32, SDL_PIXELFORMAT_RGBA32);
+            surface = SDL_CreateSurface(view.width, view.height, SDL_PIXELFORMAT_RGBA32);
             CHECK(sample && surface && pixels);
             renderer = SDL_CreateSoftwareRenderer(surface);
             CHECK(renderer);
-            CHECK(SDL_FillRect(sample, NULL, SDL_MapRGBA(sample->format, 255, 255, 255, 255)) == 0);
+            CHECK(SDL_FillSurfaceRect(sample, NULL, SDL_MapSurfaceRGBA(sample, 255, 255, 255, 255)));
             texture = SDL_CreateTextureFromSurface(renderer, sample);
             CHECK(texture && tv_flight_batch_init(&batch, renderer, texture));
             for (mode = 0; mode < 4; ++mode) {
                 int x, y, min_x = view.width, max_x = 0, min_y = view.height, max_y = 0;
-                CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+                CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
                 if (mode == 0) CHECK(tv_flight_polygon(renderer, NULL, &view, square, 4,
                                                       (SDL_Color){255, 255, 255, 255}));
                 if (mode == 1) CHECK(tv_flight_perspective_polygon(renderer, texture, &view, square, 4,
@@ -568,7 +572,7 @@ int main(void)
                                                   (SDL_Color){255, 255, 255, 255}));
                     CHECK(tv_flight_batch_flush(&batch));
                 }
-                CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, view.width * 4) == 0);
+                CHECK(tv_render_read_rgba(renderer, NULL, pixels, view.width * 4));
                 for (y = 0; y < view.height; ++y) for (x = 0; x < view.width; ++x)
                     if (pixels[4 * ((size_t)y * view.width + x)] == 255) {
                         if (x < min_x) min_x = x;
@@ -581,22 +585,21 @@ int main(void)
                 CHECK(fabs((min_y + max_y + 1) / 2.0 - view.height / 2.0) <= 1);
                 CHECK(fabs(max_y - min_y + 1 - projection.focal * .4) <= 2);
             }
-            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
             CHECK(tv_flight_tunnel_polygon(renderer, texture, &view, edge, 4, (SDL_Color){255, 255, 255, 255}));
             if ((double)view.width / view.height >= 16.0 / 9) {
                 SDL_Rect point = {(int)(view.width / 2 + projection.focal * 1.95), view.height / 2, 1, 1};
-                CHECK(SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+                CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
                 CHECK(pixel[0] == 255);
             } else {
-                CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){view.width - 1, view.height / 2, 1, 1},
-                                           SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){view.width - 1, view.height / 2, 1, 1}, pixel, 4));
                 CHECK(pixel[0] == 0);
             }
             free(pixels);
             SDL_DestroyTexture(texture);
-            SDL_FreeSurface(sample);
+            SDL_DestroySurface(sample);
             SDL_DestroyRenderer(renderer);
-            SDL_FreeSurface(surface);
+            SDL_DestroySurface(surface);
         }
     }
     SDL_Quit();

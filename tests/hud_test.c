@@ -1,3 +1,5 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "../src/hud.c"
 #include <stdlib.h>
 
@@ -7,9 +9,9 @@
 
 static int snapshot(SDL_Renderer *renderer, const TvHudState *state, unsigned char *pixels, int width)
 {
-    return SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0
+    return SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
         && tv_hud_draw(renderer, state)
-        && SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, width * 4) == 0;
+        && tv_render_read_rgba(renderer, NULL, pixels, width * 4);
 }
 
 static size_t differences(const unsigned char *a, const unsigned char *b, int width,
@@ -30,7 +32,7 @@ static int overlaps(SDL_FRect a, SDL_FRect b)
 
 static int check_size(int width, int height, int real_data)
 {
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer *renderer;
     TvHudLayout layout = tv_hud_layout(width, height);
     SDL_FRect panels[] = {layout.vitals, layout.radar, layout.weapon, layout.navigation};
@@ -74,23 +76,23 @@ static int check_size(int width, int height, int real_data)
             waypoint.type = type < 8 ? (int)type : 0;
             state.tunnel_active = type == 8;
             CHECK(snapshot(renderer, &state, a, width));
-            CHECK(SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255) == 0);
-            CHECK(SDL_RenderClear(renderer) == 0);
-            CHECK(SDL_RenderSetScale(renderer, layout.scale, layout.scale) == 0);
+            CHECK(SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255));
+            CHECK(SDL_RenderClear(renderer));
+            CHECK(SDL_SetRenderScale(renderer, layout.scale, layout.scale));
             CHECK(text(renderer, label.x, label.y, 2, expected, green));
-            CHECK(SDL_RenderSetScale(renderer, 1, 1) == 0);
-            CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, b, width * 4) == 0);
+            CHECK(SDL_SetRenderScale(renderer, 1, 1));
+            CHECK(tv_render_read_rgba(renderer, NULL, b, width * 4));
             CHECK(differences(a, b, width, label, layout.scale) == 0);
         }
         waypoint.type = 0;
         state.tunnel_active = 0;
         CHECK(snapshot(renderer, &state, a, width));
     }
-    CHECK(SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255) == 0 && SDL_RenderClear(renderer) == 0);
-    CHECK(SDL_RenderSetScale(renderer, layout.scale, layout.scale) == 0);
+    CHECK(SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255) && SDL_RenderClear(renderer));
+    CHECK(SDL_SetRenderScale(renderer, layout.scale, layout.scale));
     CHECK(text(renderer, layout.navigation.x + 24, layout.navigation.y + 76, 2, "DIST 16", green));
-    CHECK(SDL_RenderSetScale(renderer, 1, 1) == 0);
-    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, b, width * 4) == 0);
+    CHECK(SDL_SetRenderScale(renderer, 1, 1));
+    CHECK(tv_render_read_rgba(renderer, NULL, b, width * 4));
     CHECK(differences(a, b, width, (SDL_FRect){layout.navigation.x + 24, layout.navigation.y + 76, 180, 10},
                       layout.scale) == 0);
     boost.fuel = 60;
@@ -129,7 +131,7 @@ static int check_size(int width, int height, int real_data)
         float cx = layout.radar.x + layout.radar.w / 2, cy = layout.radar.y + layout.radar.h / 2;
         SDL_Rect point = {(int)((cx + layout.radar.w / 2 - 24) * layout.scale), (int)(cy * layout.scale), 1, 1};
         unsigned char pixel[4];
-        CHECK(SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
         CHECK(pixel[0] == target_red.r && pixel[1] == target_red.g && pixel[2] == target_red.b);
     }
     player.x = 0;
@@ -140,11 +142,11 @@ static int check_size(int width, int height, int real_data)
         float cx = layout.radar.x + layout.radar.w / 2, cy = layout.radar.y + layout.radar.h / 2;
         SDL_Rect point = {(int)((cx + layout.radar.w / 2 - 24) * layout.scale), (int)(cy * layout.scale), 1, 1};
         unsigned char pixel[4];
-        CHECK(SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
         CHECK(pixel[0] == target_red.r && pixel[1] == target_red.g && pixel[2] == target_red.b);
         object.destroyed = 1;
         CHECK(snapshot(renderer, &state, b, width));
-        CHECK(SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
         CHECK(pixel[0] != target_red.r);
         object.destroyed = 0;
     }
@@ -165,23 +167,23 @@ static int check_size(int width, int height, int real_data)
     CHECK(differences(a, b, width, layout.navigation, layout.scale) > 5);
     id = 0;
     CHECK(tv_hud_draw_fps(renderer, 123));
-    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, a, width * 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, NULL, a, width * 4));
     CHECK(tv_hud_draw_fps(renderer, 456));
-    CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, b, width * 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, NULL, b, width * 4));
     {
         size_t changed = differences(a, b, width, (SDL_FRect){0, layout.height - 35, layout.width, 35}, layout.scale);
         printf("HUD %dx%d: %zu changed FPS pixels\n", width, height, changed);
         CHECK(changed > 5);
     }
     CHECK(differences(a, b, width, layout.navigation, layout.scale) == 0);
-    CHECK(SDL_RenderSetScale(renderer, 1.25f, 1.5f) == 0);
+    CHECK(SDL_SetRenderScale(renderer, 1.25f, 1.5f));
     CHECK(tv_hud_draw(renderer, &state));
-    SDL_RenderGetScale(renderer, &sx, &sy);
+    SDL_GetRenderScale(renderer, &sx, &sy);
     CHECK(sx == 1.25f && sy == 1.5f);
     CHECK(tv_hud_draw_fps(renderer, 500));
-    SDL_RenderGetScale(renderer, &sx, &sy);
+    SDL_GetRenderScale(renderer, &sx, &sy);
     CHECK(sx == 1.25f && sy == 1.5f);
-    CHECK(SDL_RenderSetScale(renderer, 1, 1) == 0);
+    CHECK(SDL_SetRenderScale(renderer, 1, 1));
     {
         char count[16];
         count_label(count, sizeof(count), 120); CHECK(!strcmp(count, "120"));
@@ -203,7 +205,7 @@ static int check_size(int width, int height, int real_data)
     }
     free(a); free(b);
     SDL_DestroyRenderer(renderer);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     return 0;
 }
 
@@ -211,7 +213,7 @@ int main(int argc, char **argv)
 {
     const int sizes[][2] = {{1024, 768}, {1920, 1080}, {1280, 800}, {2560, 1080}, {640, 480}, {3840, 2160}};
     size_t i;
-    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
     CHECK(fabs(wrap_delta(255.9 - .1) + .2) < 1e-10);
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
         CHECK(check_size(sizes[i][0], sizes[i][1], argc > 1 && strcmp(argv[1], "--real-data") == 0) == 0);

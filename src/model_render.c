@@ -756,7 +756,8 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
                 corners[k].position.x = (float)(WIDTH / 2.0 + zoom * (wx - wz) * 1.6 + pan_x);
                 corners[k].position.y = (float)(HEIGHT / 2.0 + zoom * (90.0 + (wx + wz) * 1.05
                                                   - (h + vy) * 2.4 - HEIGHT / 2.0) + pan_y);
-                corners[k].color = color;
+                corners[k].color = (SDL_FColor){color.r / 255.f, color.g / 255.f,
+                                                color.b / 255.f, color.a / 255.f};
                 corners[k].tex_coord.x = face->corners[k].u / 16777216.0f;
                 corners[k].tex_coord.y = face->corners[k].v / 16777216.0f;
             }
@@ -765,7 +766,7 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
                 vertices[n++] = corners[k];
                 vertices[n++] = corners[k + 1];
             }
-            if (SDL_RenderGeometry(renderer, texture, vertices, n, NULL, 0) != 0) {
+            if (!SDL_RenderGeometry(renderer, texture, vertices, n, NULL, 0)) {
                 fprintf(stderr, "Cannot render model: %s\n", SDL_GetError());
                 free(order);
                 return 0;

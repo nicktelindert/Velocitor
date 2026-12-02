@@ -6,7 +6,7 @@
 #include "flight.h"
 #include "fighter.h"
 #include "model.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 typedef struct TvModelScene TvModelScene;
 

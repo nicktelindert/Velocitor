@@ -5,7 +5,7 @@
 #include "tank.h"
 #include "route.h"
 #include "weapon.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 typedef struct {
     float scale, width, height;

@@ -1,3 +1,5 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "cinematic.h"
 #include "model_render.h"
 
@@ -71,26 +73,25 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
             pose.yaw = 1.5707963267948966;
             eye.x = eye.z; eye.z = 0; eye.yaw += pose.yaw;
         }
-        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
         if (crossing) {
             for (int side = 0; side < 2; ++side) {
-                CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){448 + side * 128,384,1,1},
-                                             SDL_PIXELFORMAT_RGBA32, pixel, 4));
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){448 + side * 128,384,1,1}, pixel, 4));
                 CHECK(!memcmp(pixel, colors[side], 3));
             }
         } else {
-            CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512,384,1,1}, pixel, 4));
             CHECK(!memcmp(pixel, colors[i], 3));
         }
         TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
         light.sunlight = sunlight * .35;
         eye.light = &light;
-        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
         for (int side = 0; side < (crossing ? 2 : 1); ++side) {
             SDL_Rect point = {crossing ? 448 + side * 128 : 512, 384, 1, 1};
-            CHECK(!SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
             for (int c = 0; c < 3; ++c) {
                 double gain = (crossing || i < 4 ? .8 : .6) - c * .1;
                 double sun = crossing ? (i >= 2 ? 0 : side ? .36 : .576) : (i < 2 ? .36 : 0);
@@ -104,9 +105,9 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
             light.sunlight = sunlight * .35;
             TvFlightCamera eye = {.y = -4 * sin(pitch), .z = -4 * cos(pitch), .pitch = pitch, .light = &light};
             TvFighter pose = {.enabled = 1, .pitch = pitch};
-            CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
             CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
-            CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512,384,1,1}, pixel, 4));
             for (int c = 0; c < 3; ++c) {
                 double gain = (direction > 0 ? 1 : .6) - c * .1;
                 gain = gain * (1 - light.sunlight) + light.sunlight * (direction > 0 ? .8 : 0);
@@ -134,17 +135,16 @@ static int check_render(int vulkan)
     int test;
     CHECK(terrain && tv_terrain_load("TV/CDROM.POD", terrain));
     CHECK(tv_mission_load("TV/CDROM.POD", "ARTIC.LVL", &mission));
-    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
-    surface = SDL_CreateRGBSurfaceWithFormat(0, 1024, 768, 32, SDL_PIXELFORMAT_RGBA32);
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    surface = SDL_CreateSurface(1024, 768, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface);
     if (vulkan) {
-        SDL_RendererInfo info;
         CHECK(SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE));
         CHECK(SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "gpu", SDL_HINT_OVERRIDE));
-        window = SDL_CreateWindow("Cinematic regression", 0, 0, 1024, 768, SDL_WINDOW_HIDDEN);
+        window = SDL_CreateWindow("Cinematic regression", 1024, 768, SDL_WINDOW_HIDDEN);
         CHECK(window);
-        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
-        CHECK(renderer && SDL_GetRendererInfo(renderer, &info) == 0 && !strcmp(info.name, "gpu"));
+        renderer = SDL_CreateRenderer(window, "gpu");
+        CHECK(renderer && !strcmp(SDL_GetRendererName(renderer), "gpu"));
     } else renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer);
     CHECK(check_model_face_order(renderer, 0) == 0);
@@ -161,9 +161,9 @@ static int check_render(int vulkan)
             uint64_t hash = UINT64_C(14695981039346656037);
             CHECK(tv_model_scene_load_briefing(models, "TV/STARTUP.POD", "TV/CDROM.POD",
                                                renderer, terrain, names[t], "MARK32.RAW"));
-            CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
             CHECK(tv_model_scene_draw_briefing(models, renderer, terrain, 1024, 768, 2));
-            CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch));
+            CHECK(tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch));
             for (size_t i = 0; i < 1024 * 768; ++i) {
                 if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
                 for (int c = 0; c < 3; ++c) hash = (hash ^ pixels[4 * i + c]) * UINT64_C(1099511628211);
@@ -189,9 +189,9 @@ static int check_render(int vulkan)
             tv_cinematic_depart(&cinema, &ship, .5, terrain);
             tv_cinematic_step(&cinema, &ship, terrain, (test - 1) * 2 * TV_GAME_SECOND);
         }
-        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         CHECK(tv_model_scene_draw_player(models, renderer, terrain, &ship, &cinema.eye));
-        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, surface->pitch) == 0);
+        CHECK(tv_render_read_rgba(renderer, NULL, pixels, surface->pitch));
         for (i = 0; i < 1024 * 768; ++i)
             if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
         CHECK(colored > 500);
@@ -202,9 +202,9 @@ static int check_render(int vulkan)
         TvFlightCamera eye = {.x = tv_world_to_map(goal->x), .z = tv_world_to_map(goal->z),
                                .pitch = -1.5707963267948966, .near_clip = .002};
         eye.y = tv_terrain_height(terrain, eye.x, eye.z) + 1;
-        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) == 0 && SDL_RenderClear(renderer) == 0);
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         CHECK(tv_model_scene_draw_departure(models, renderer, terrain, goal, &eye));
-        CHECK(SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, surface->pitch) == 0);
+        CHECK(tv_render_read_rgba(renderer, NULL, pixels, surface->pitch));
         for (i = 0; i < 1024 * 768; ++i)
             if (pixels[4 * i] || pixels[4 * i + 1] || pixels[4 * i + 2]) ++colored;
         CHECK(colored > 1000);
@@ -212,7 +212,7 @@ static int check_render(int vulkan)
     tv_model_scene_free(models);
     SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     SDL_Quit();
     tv_mission_free(&mission);
     tv_terrain_free(terrain);

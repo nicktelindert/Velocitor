@@ -217,39 +217,39 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
 {
     SDL_Keycode key;
     int count = item_count(f);
-    if (e->type == SDL_QUIT) return TV_FRONT_EXIT;
-    if (e->type == SDL_KEYUP && e->key.keysym.sym == f->held_key) {
+    if (e->type == SDL_EVENT_QUIT) return TV_FRONT_EXIT;
+    if (e->type == SDL_EVENT_KEY_UP && e->key.key == f->held_key) {
         f->held_key = SDLK_UNKNOWN;
         return TV_FRONT_NONE;
     }
-    if (e->type == SDL_MOUSEBUTTONUP) {
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
         f->held_mouse = 0;
         return TV_FRONT_NONE;
     }
-    if (e->type == SDL_MOUSEMOTION && count) {
+    if (e->type == SDL_EVENT_MOUSE_MOTION && count) {
         int i;
         SDL_FPoint point = {(float)e->motion.x, (float)e->motion.y};
         for (i = 0; i < count; ++i) {
             SDL_FRect r = tv_frontend_button(w, h, i, count);
-            if (SDL_PointInFRect(&point, &r)) f->selection = i;
+            if (SDL_PointInRectFloat(&point, &r)) f->selection = i;
         }
     }
-    if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT && !f->held_mouse) {
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT && !f->held_mouse) {
         f->held_mouse = 1;
         if (count) {
             int i;
             SDL_FPoint p = {(float)e->button.x, (float)e->button.y};
             for (i = 0; i < count; ++i) {
                 SDL_FRect r = tv_frontend_button(w, h, i, count);
-                if (SDL_PointInFRect(&p, &r)) { f->selection = i; return choose(f); }
+                if (SDL_PointInRectFloat(&p, &r)) { f->selection = i; return choose(f); }
             }
             return TV_FRONT_NONE;
         }
         return choose(f);
     }
-    if (e->type != SDL_KEYDOWN || e->key.repeat || e->key.keysym.sym == f->held_key)
+    if (e->type != SDL_EVENT_KEY_DOWN || e->key.repeat || e->key.key == f->held_key)
         return TV_FRONT_NONE;
-    key = e->key.keysym.sym;
+    key = e->key.key;
     f->held_key = key;
     if (f->screen <= TV_FRONT_TITLE) return advance(f);
     if (key == SDLK_F1 && f->screen >= TV_FRONT_MAIN && f->screen <= TV_FRONT_RESTART) {
@@ -270,10 +270,10 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         case TV_FRONT_RESTART: screen(f, TV_FRONT_PLAY); break;
         default: screen(f, TV_FRONT_MAIN); break;
         }
-    } else if ((key == SDLK_y || key == SDLK_n)
+    } else if ((key == SDLK_Y || key == SDLK_N)
                && (f->screen == TV_FRONT_RETURN || f->screen == TV_FRONT_QUIT
                    || f->screen == TV_FRONT_RESTART)) {
-        f->selection = key == SDLK_y ? 0 : 1;
+        f->selection = key == SDLK_Y ? 0 : 1;
         return choose(f);
     } else if (count && (key == SDLK_UP || key == SDLK_DOWN)) {
         f->selection = (f->selection + (key == SDLK_UP ? count - 1 : 1)) % count;
@@ -297,24 +297,24 @@ static SDL_Texture *picture(const char *path, const TvPod *pod, SDL_Renderer *re
     int x, y;
     if (!entry || entry->size != (unsigned)width * height) goto done;
     pixels = malloc(entry->size);
-    surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+    surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
     if (!pixels || !surface || !tv_pod_read_entry(path, entry, pixels, entry->size)) goto done;
     for (y = 0; y < height; ++y) {
         Uint32 *row = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
         for (x = 0; x < width; ++x) {
             const unsigned char *rgb = &palette[pixels[y * width + x] * 3];
-            row[x] = SDL_MapRGBA(surface->format, rgb[0], rgb[1], rgb[2], 255);
+            row[x] = SDL_MapSurfaceRGBA(surface, rgb[0], rgb[1], rgb[2], 255);
         }
     }
     texture = SDL_CreateTextureFromSurface(renderer, surface);
-    if (texture && SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear)) {
+    if (texture && !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)) {
         SDL_DestroyTexture(texture);
         texture = NULL;
     }
 done:
     if (!texture) fprintf(stderr, "Cannot load menu image %s: %s\n", name, SDL_GetError());
     free(pixels);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     return texture;
 }
 
@@ -330,7 +330,8 @@ static int read_palette(const char *path, const TvPod *pod, const char *name, un
 
 static SDL_Texture *bundled_picture(SDL_Renderer *renderer, const char *name)
 {
-    char *base = SDL_GetBasePath(), *path = NULL;
+    const char *base = SDL_GetBasePath();
+    char *path = NULL;
     png_image image = {.version = PNG_IMAGE_VERSION};
     SDL_Surface *surface = NULL;
     SDL_Texture *texture = NULL;
@@ -349,7 +350,7 @@ static SDL_Texture *bundled_picture(SDL_Renderer *renderer, const char *name)
         goto done;
     }
     image.format = PNG_FORMAT_RGBA;
-    surface = SDL_CreateRGBSurfaceWithFormat(0, (int)image.width, (int)image.height, 32, SDL_PIXELFORMAT_RGBA32);
+    surface = SDL_CreateSurface((int)image.width, (int)image.height, SDL_PIXELFORMAT_RGBA32);
     if (!surface) {
         fprintf(stderr, "Cannot allocate bundled artwork %s: %s\n", path, SDL_GetError()); goto done;
     }
@@ -357,15 +358,14 @@ static SDL_Texture *bundled_picture(SDL_Renderer *renderer, const char *name)
         fprintf(stderr, "Cannot decode bundled artwork %s: %s\n", path, image.message); goto done;
     }
     texture = SDL_CreateTextureFromSurface(renderer, surface);
-    if (!texture || SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear)) {
+    if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)) {
         fprintf(stderr, "Cannot create bundled artwork %s: %s\n", path, SDL_GetError());
         SDL_DestroyTexture(texture); texture = NULL;
     }
 done:
     png_image_free(&image);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     free(path);
-    SDL_free(base);
     return texture;
 }
 
@@ -507,8 +507,8 @@ static int body(SDL_Renderer *r, const char *text, float x, float y,
 
 static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width, int height, int contain)
 {
-    int w, h;
-    if (SDL_QueryTexture(f->pictures[image], NULL, NULL, &w, &h)) {
+    float w, h;
+    if (!SDL_GetTextureSize(f->pictures[image], &w, &h)) {
         fprintf(stderr, "Cannot query frontend artwork: %s\n", SDL_GetError()); return 0;
     }
     /* Original 320x200 DOS artwork uses non-square pixels for a 4:3 presentation. */
@@ -516,8 +516,8 @@ static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width
     float scale = (float)(contain ? fmin(width / aspect, height) : fmax(width / aspect, height));
     SDL_FRect dst = {(float)((width - aspect * scale) / 2), (height - scale) / 2,
                      (float)(aspect * scale), scale};
-    return SDL_SetRenderDrawColor(r, 0, 0, 0, 255) == 0 && SDL_RenderClear(r) == 0
-        && SDL_RenderCopyF(r, f->pictures[image], NULL, &dst) == 0;
+    return SDL_SetRenderDrawColor(r, 0, 0, 0, 255) && SDL_RenderClear(r)
+        && SDL_RenderTexture(r, f->pictures[image], NULL, &dst);
 }
 
 int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, void *context)
@@ -528,10 +528,10 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     char option[4][64], stats[512];
     const char *items[6] = {0};
     SDL_Rect clip = {0};
-    if (SDL_GetRendererOutputSize(r, &width, &height)) return 0;
+    if (!SDL_GetCurrentRenderOutputSize(r, &width, &height)) return 0;
     if (f->screen == TV_FRONT_INTRO) {
         scale = (float)fmin(width / 1280.0, height / 720.0);
-        return SDL_SetRenderDrawColor(r, 4, 12, 14, 255) == 0 && SDL_RenderClear(r) == 0
+        return SDL_SetRenderDrawColor(r, 4, 12, 14, 255) && SDL_RenderClear(r)
             && label(r, (width - 9 * 7 * 10 * scale) / 2, height / 2 - 35 * scale,
                      10 * scale, "VELOCITOR", green);
     }
@@ -540,9 +540,9 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
             f->screen >= TV_FRONT_BRIEFING ? BRIEF : MENU, width, height, 0)) return 0;
     scale = (float)fmin(width / 1280.0, height / 720.0);
     vw = width / scale; vh = height / scale;
-    if (SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
-        || SDL_SetRenderDrawColor(r, 4, 12, 14, 180) || SDL_RenderFillRect(r, NULL)
-        || SDL_RenderSetScale(r, scale, scale)) return 0;
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
+        || !SDL_SetRenderDrawColor(r, 4, 12, 14, 180) || !SDL_RenderFillRect(r, NULL)
+        || !SDL_SetRenderScale(r, scale, scale)) return 0;
     if (!label(r, 80, 60, 7, "VELOCITOR", green)
         || !label(r, 82, 116, 2, "FLIGHT OPERATIONS", orange)) goto done;
     switch (f->screen) {
@@ -597,10 +597,10 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         title = f->screen == TV_FRONT_BRIEFING ? "MISSION BRIEFING" :
             f->screen == TV_FRONT_TACTICAL ? "TACTICAL REPORT" : "MISSION DEBRIEFING";
         if (!tv_hud_draw_panel(r, frame)) goto done;
-        if (SDL_RenderSetScale(r, 1, 1)) goto done;
+        if (!SDL_SetRenderScale(r, 1, 1)) goto done;
         if (preview && (f->screen == TV_FRONT_TACTICAL || f->briefing_model[0])
             && !preview(context, r, f, viewport)) goto done;
-        if (SDL_RenderSetScale(r, scale, scale)) goto done;
+        if (!SDL_SetRenderScale(r, scale, scale)) goto done;
         if (f->screen == TV_FRONT_TACTICAL) {
             text = f->objects->definitions[f->objects->objects[f->report_object].definition].description;
             limit = (size_t)(f->time * 24);
@@ -621,9 +621,9 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
             y -= (float)f->scroll;
         }
         clip = (SDL_Rect){80, 270, (int)text_width, (int)(vh - 370)};
-        if (SDL_RenderSetClipRect(r, &clip)
+        if (!SDL_SetRenderClipRect(r, &clip)
             || !body(r, text, 80, y, text_width, vh - 100, text_scale, limit)
-            || SDL_RenderSetClipRect(r, NULL)) goto done;
+            || !SDL_SetRenderClipRect(r, NULL)) goto done;
         break;
     }
     default: break;
@@ -648,8 +648,8 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
                               "UP / DOWN - SELECT   ENTER - CONFIRM   ESC - BACK", green)) goto done;
     ok = 1;
 done:
-    if (SDL_RenderSetClipRect(r, NULL) || SDL_RenderSetScale(r, 1, 1)
-        || SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    if (!SDL_SetRenderClipRect(r, NULL) || !SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
     if (!ok) fprintf(stderr, "Cannot draw frontend screen %d: %s\n", f->screen, SDL_GetError());
     return ok;
 }

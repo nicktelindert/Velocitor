@@ -1,7 +1,7 @@
 #ifndef TV_FLIGHT_H
 #define TV_FLIGHT_H
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include "mission.h"
 #include "terrain.h"
 
@@ -52,7 +52,7 @@ typedef struct {
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     SDL_Color color;
-    int texture_width, texture_height;
+    float texture_width, texture_height;
     int texture_scale;
     TvFlightProjection projection;
     SDL_Vertex vertices[TV_FLIGHT_BATCH_VERTICES];

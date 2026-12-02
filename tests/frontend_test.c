@@ -1,3 +1,5 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "frontend.h"
 #include "flight.h"
 #include "hud.h"
@@ -17,10 +19,10 @@ static TvFrontendAction key(TvFrontend *f, SDL_Keycode code)
     SDL_Event event;
     TvFrontendAction action;
     SDL_zero(event);
-    event.type = SDL_KEYDOWN;
-    event.key.keysym.sym = code;
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = code;
     action = tv_frontend_event(f, &event, 1280, 720);
-    event.type = SDL_KEYUP;
+    event.type = SDL_EVENT_KEY_UP;
     tv_frontend_event(f, &event, 1280, 720);
     return action;
 }
@@ -34,7 +36,7 @@ static int state_tests(void)
     TvFrontend f;
     SDL_Event event;
     SDL_zero(event);
-    event.type = SDL_KEYDOWN;
+    event.type = SDL_EVENT_KEY_DOWN;
     tv_frontend_init(&f, &scene);
     CHECK(f.screen == TV_FRONT_INTRO && !f.has_game);
     tv_frontend_step(&f, 1.99 * TV_GAME_SECOND);
@@ -42,7 +44,7 @@ static int state_tests(void)
     tv_frontend_step(&f, .02 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_TITLE);
     tv_frontend_init(&f, &scene);
-    event.key.keysym.sym = SDLK_SPACE;
+    event.key.key = SDLK_SPACE;
     tv_frontend_event(&f, &event, 1280, 720);
     CHECK(f.screen == TV_FRONT_TITLE);
     tv_frontend_event(&f, &event, 1280, 720);
@@ -50,7 +52,7 @@ static int state_tests(void)
     event.key.repeat = 1;
     tv_frontend_event(&f, &event, 1280, 720);
     CHECK(f.screen == TV_FRONT_TITLE);
-    event.type = SDL_KEYUP;
+    event.type = SDL_EVENT_KEY_UP;
     tv_frontend_event(&f, &event, 1280, 720);
     tv_frontend_step(&f, 3.99 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_TITLE);
@@ -63,7 +65,7 @@ static int state_tests(void)
     key(&f, SDLK_UP);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_QUIT);
-    key(&f, SDLK_n);
+    key(&f, SDLK_N);
     CHECK(!f.selection);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_PLAY && !f.selection);
@@ -78,16 +80,16 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_SPACE) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
     tv_frontend_return(&f);
     CHECK(f.selection == 1);
-    CHECK(key(&f, SDLK_n) == TV_FRONT_RESUME);
+    CHECK(key(&f, SDLK_N) == TV_FRONT_RESUME);
     tv_frontend_return(&f);
-    key(&f, SDLK_y);
+    key(&f, SDLK_Y);
     CHECK(f.screen == TV_FRONT_MAIN && f.has_game);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_PLAY && f.selection == 1);
     key(&f, SDLK_UP);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_RESTART && f.selection == 1);
-    key(&f, SDLK_n);
+    key(&f, SDLK_N);
     CHECK(f.screen == TV_FRONT_PLAY && f.selection == 1);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_FLIGHT);
@@ -121,9 +123,9 @@ static int state_tests(void)
     CHECK(f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_ESCAPE);
     CHECK(f.screen == TV_FRONT_QUIT && f.selection == 1);
-    CHECK(key(&f, SDLK_n) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    CHECK(key(&f, SDLK_N) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_ESCAPE);
-    CHECK(key(&f, SDLK_y) == TV_FRONT_EXIT);
+    CHECK(key(&f, SDLK_Y) == TV_FRONT_EXIT);
     f.screen = TV_FRONT_FLIGHT;
     tv_frontend_controls(&f);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_FLIGHT);
@@ -154,13 +156,13 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     tv_frontend_init(&f, &scene);
     SDL_zero(event);
-    event.type = SDL_MOUSEBUTTONDOWN;
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     event.button.button = SDL_BUTTON_LEFT;
     tv_frontend_event(&f, &event, 1280, 720);
     CHECK(f.screen == TV_FRONT_TITLE);
     tv_frontend_event(&f, &event, 1280, 720);
     CHECK(f.screen == TV_FRONT_TITLE);
-    event.type = SDL_MOUSEBUTTONUP;
+    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     tv_frontend_event(&f, &event, 1280, 720);
     tv_frontend_step(&f, 3.99 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_TITLE);
@@ -215,8 +217,8 @@ static int original_picture_checks(SDL_Renderer *renderer, SDL_Texture *texture,
     CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, palette, sizeof(palette)));
     entry = tv_pod_find(&pod, name);
     CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, indices, sizeof(indices)));
-    CHECK(!SDL_RenderCopy(renderer, texture, NULL, &destination));
-    CHECK(!SDL_RenderReadPixels(renderer, &destination, SDL_PIXELFORMAT_RGBA32, rgba, 320 * 4));
+    CHECK(SDL_RenderTexture(renderer, texture, NULL, &(SDL_FRect){0, 0, 320, 200}));
+    CHECK(tv_render_read_rgba(renderer, &destination, rgba, 320 * 4));
     for (size_t i = 0; i < 64000; ++i) {
         CHECK(!memcmp(rgba + i * 4, palette + indices[i] * 3, 3));
         CHECK(rgba[i * 4 + 3] == 255);
@@ -230,7 +232,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
     TvFrontend f;
     TvObjects scene = {0};
     SDL_Window *window = NULL;
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer *renderer;
     int i;
     size_t pixel, nonblack;
@@ -238,9 +240,9 @@ static int render_size(int width, int height, int vulkan, const char *output)
     if (vulkan) {
         CHECK(SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE));
         CHECK(SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "gpu", SDL_HINT_OVERRIDE));
-        window = SDL_CreateWindow("Menu test", 0, 0, width, height, SDL_WINDOW_HIDDEN);
+        window = SDL_CreateWindow("Menu test", width, height, SDL_WINDOW_HIDDEN);
         CHECK(window);
-        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        renderer = SDL_CreateRenderer(window, "gpu");
     } else renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer);
     {
@@ -251,22 +253,21 @@ static int render_size(int width, int height, int vulkan, const char *output)
                                   {27, 28}, {113, 28}, {113, 66}, {27, 66}};
         unsigned char pixel[4];
         size_t p;
-        CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         CHECK(tv_hud_draw_panel_outline(renderer, bounds, orange));
         for (p = 0; p < sizeof(corners) / sizeof(*corners); ++p) {
             SDL_Rect point = {corners[p].x, corners[p].y, 1, 1};
-            CHECK(!SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
             CHECK(!pixel[0] && !pixel[1] && !pixel[2]);
         }
         for (p = 0; p < sizeof(edges) / sizeof(*edges); ++p) {
             SDL_Rect point = {edges[p].x, edges[p].y, 1, 1};
-            CHECK(!SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4));
+            CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
             CHECK(pixel[0] == orange.r && pixel[1] == orange.g && pixel[2] == orange.b);
         }
     }
     if (vulkan) {
-        SDL_RendererInfo info;
-        CHECK(!SDL_GetRendererInfo(renderer, &info) && !strcmp(info.name, "gpu"));
+        CHECK(!strcmp(SDL_GetRendererName(renderer), "gpu"));
     }
     tv_frontend_init(&f, &scene);
     char startup[] = "/tmp/velocitor-unbranded-startup-XXXXXX";
@@ -275,8 +276,8 @@ static int render_size(int width, int height, int vulkan, const char *output)
     CHECK(!unlink(startup));
     CHECK(loaded);
     for (i = 0; i < 4; ++i) {
-        int w, h;
-        CHECK(!SDL_QueryTexture(f.pictures[i], NULL, NULL, &w, &h));
+        float w, h;
+        CHECK(SDL_GetTextureSize(f.pictures[i], &w, &h));
         if (i < 2) CHECK(w >= 1280 && fabs((double)w / h - 16.0 / 9) < .01);
         else CHECK(w == 320 && h == 200);
     }
@@ -291,7 +292,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
         CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
-        CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch));
+        CHECK(tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch));
         nonblack = 0;
         for (pixel = 0; pixel < (size_t)width * height; ++pixel) {
             const unsigned char *p = (unsigned char *)surface->pixels + 4 * pixel;
@@ -303,14 +304,14 @@ static int render_size(int width, int height, int vulkan, const char *output)
             const unsigned char *bottom = (unsigned char *)surface->pixels + (height - 1) * surface->pitch;
             CHECK(!top[0] && !top[1] && !top[2] && !bottom[0] && !bottom[1] && !bottom[2]);
         }
-        if (output && width == 1920 && i == TV_FRONT_MAIN) CHECK(!SDL_SaveBMP(surface, output));
+        if (output && width == 1920 && i == TV_FRONT_MAIN) CHECK(SDL_SaveBMP(surface, output));
         if (output && width == 1920 && (i == TV_FRONT_INTRO || i == TV_FRONT_TITLE
                                        || i == TV_FRONT_STORY || i == TV_FRONT_BRIEFING)) {
             char path[1024];
             const char *name = i == TV_FRONT_INTRO ? "intro" : i == TV_FRONT_TITLE ? "title" :
                 i == TV_FRONT_STORY ? "story" : "briefing";
             CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output, name) < (int)sizeof(path));
-            CHECK(!SDL_SaveBMP(surface, path));
+            CHECK(SDL_SaveBMP(surface, path));
         }
         SDL_RenderPresent(renderer);
     }
@@ -326,14 +327,14 @@ static int render_size(int width, int height, int vulkan, const char *output)
         SDL_FRect b = tv_frontend_button(width, height, i, 5);
         SDL_Event e;
         SDL_zero(e);
-        e.type = SDL_MOUSEBUTTONDOWN;
+        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
         CHECK(b.x >= 0 && b.y >= 0 && b.x + b.w <= width && b.y + b.h < height - 20);
         e.button.button = SDL_BUTTON_LEFT;
         e.button.x = (int)(b.x + b.w / 2);
         e.button.y = (int)(b.y + b.h / 2);
         tv_frontend_event(&f, &e, width, height);
         CHECK(f.screen != TV_FRONT_MAIN);
-        e.type = SDL_MOUSEBUTTONUP;
+        e.type = SDL_EVENT_MOUSE_BUTTON_UP;
         tv_frontend_event(&f, &e, width, height);
         f.screen = TV_FRONT_MAIN;
     }
@@ -352,7 +353,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
     tv_objects_free(&scene);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     return 0;
 }
 
@@ -361,7 +362,7 @@ int main(int argc, char **argv)
     int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan");
     CHECK(!state_tests());
     if (argc > 1) {
-        CHECK(!SDL_Init(SDL_INIT_VIDEO));
+        CHECK(SDL_Init(SDL_INIT_VIDEO));
         CHECK(!render_size(1024, 768, vulkan, NULL));
         CHECK(!render_size(1280, 800, vulkan, NULL));
         CHECK(!render_size(1920, 1080, vulkan, argc > 2 ? argv[2] : NULL));

@@ -140,10 +140,11 @@ int tv_texture_disable_enhanced(const char *reason)
         free(state.pairs);
         state.pairs = next;
     }
-    if (SDL_QuitRequested()) return 0;
+    SDL_PumpEvents();
+    if (SDL_HasEvent(SDL_EVENT_QUIT)) return 0;
     return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Enhanced textures unavailable",
         "Could not load enhanced textures. Original textures will be used.\n"
-        "Check the application log and ai-inference.log for details. The next launch will retry.", NULL) == 0;
+        "Check the application log and ai-inference.log for details. The next launch will retry.", NULL);
 }
 
 static int hash_file(const char *path, uint64_t *hash)
@@ -279,7 +280,7 @@ int tv_texture_start(SDL_Window *window, TvTextureProgress progress, void *conte
             "Original textures remain available. No AI model stays loaded during flight.",
             .numbuttons = 2, .buttons = buttons};
         int selected = 0;
-        if (SDL_ShowMessageBox(&dialog, &selected)) return 0;
+        if (!SDL_ShowMessageBox(&dialog, &selected)) return 0;
         if (selected != 1) { state.enhanced = 0; return 1; }
         if (!tv_texture_authorize() || !tv_texture_select(1)) return 0;
     } else if (!runtime_check() || !device_check()) return 0;
@@ -291,8 +292,8 @@ static int cancelled(void)
 {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) {
-            if (event.type == SDL_QUIT && SDL_PushEvent(&event) != 1)
+        if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
+            if (event.type == SDL_EVENT_QUIT && SDL_PushEvent(&event) != 1)
                 fprintf(stderr, "Cannot preserve quit request after AI cancellation: %s\n", SDL_GetError());
             fprintf(stderr, "AI texture preparation cancelled\n"); return 1;
         }
@@ -332,12 +333,12 @@ static int inference(const unsigned char *rgb, int width, int height, unsigned c
     }
     close(log_fd);
     if (pid < 0) { fprintf(stderr, "Cannot launch AI runtime: %s\n", strerror(errno)); goto done; }
-    Uint64 start = SDL_GetTicks64();
+    Uint64 start = SDL_GetTicks();
     for (;;) {
         do result = waitpid(pid, &status, WNOHANG); while (result < 0 && errno == EINTR);
         if (result == pid) break;
         if (result < 0) { fprintf(stderr, "Cannot wait for AI runtime: %s\n", strerror(errno)); goto done; }
-        if (cancelled() || SDL_GetTicks64() - start > 300000) {
+        if (cancelled() || SDL_GetTicks() - start > 300000) {
             fprintf(stderr, "AI preparation cancelled or exceeded 300 seconds per texture\n");
             kill(pid, SIGKILL);
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
@@ -767,7 +768,7 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
             scaled = tv_texture_enhance(source, width, height, palette, masked);
             if (!scaled) goto fail;
         }
-        surface = SDL_CreateRGBSurfaceWithFormat(0, width * factor, height * factor, 32, SDL_PIXELFORMAT_RGBA32);
+        surface = SDL_CreateSurface(width * factor, height * factor, SDL_PIXELFORMAT_RGBA32);
         if (!surface) goto fail;
         for (int y = 0; y < surface->h; ++y) {
             unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
@@ -779,10 +780,10 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
             }
         }
         SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
-        SDL_FreeSurface(surface); surface = NULL;
+        SDL_DestroySurface(surface); surface = NULL;
         if (pass) enhanced = texture; else original = texture;
-        if (!texture || SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)
-            || (masked && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) goto fail;
+        if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)
+            || (masked && !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) goto fail;
         if (!pass) original_ready = 1;
     }
     free(scaled);
@@ -792,7 +793,7 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
     return original;
 fail:
     fprintf(stderr, "Cannot create AI/indexed texture (%dx%d): %s\n", width, height, SDL_GetError());
-    SDL_FreeSurface(surface); free(scaled);
+    SDL_DestroySurface(surface); free(scaled);
     if (original_ready) {
         SDL_DestroyTexture(enhanced);
         if (tv_texture_disable_enhanced("Cannot allocate or generate an AI texture")) return original;

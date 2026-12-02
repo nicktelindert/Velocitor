@@ -1,3 +1,5 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "../src/notice.c"
 
 #define CHECK(c) do { if (!(c)) { \
@@ -32,8 +34,8 @@ int main(int argc, char **argv)
     CHECK(!parse_font(index, sizeof(index), sizeof(font), glyphs));
     index[0] = '1';
     CHECK(parse_font(index, sizeof(index), sizeof(font), glyphs));
-    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
-    surface = SDL_CreateRGBSurfaceWithFormat(0, 320, 200, 32, SDL_PIXELFORMAT_RGBA32);
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    surface = SDL_CreateSurface(320, 200, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
@@ -41,20 +43,20 @@ int main(int argc, char **argv)
     notice.checkpoint = make_message(renderer, "Checkpoint", glyphs, font, palette, &notice.checkpoint_width);
     CHECK(notice.target && notice.checkpoint);
     CHECK(notice.target_width == 16 && notice.checkpoint_width == 10);
-    CHECK(SDL_SetRenderDrawColor(renderer, 100, 110, 120, 255) == 0);
-    CHECK(SDL_RenderClear(renderer) == 0);
+    CHECK(SDL_SetRenderDrawColor(renderer, 100, 110, 120, 255));
+    CHECK(SDL_RenderClear(renderer));
     CHECK(tv_notice_draw(&notice, renderer, TV_ROUTE_TARGET_DESTROYED));
-    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){167, 60, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){167, 60, 1, 1}, pixel, 4));
     CHECK(pixel[0] == 10 && pixel[1] == 11 && pixel[2] == 12);
-    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){168, 59, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){168, 59, 1, 1}, pixel, 4));
     CHECK(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0);
-    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){152, 50, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){152, 50, 1, 1}, pixel, 4));
     CHECK(pixel[0] == 100 && pixel[1] == 110 && pixel[2] == 120);
     CHECK(tv_notice_draw(&notice, renderer, TV_ROUTE_NO_NOTICE));
-    CHECK(SDL_SetRenderDrawColor(renderer, 100, 110, 120, 255) == 0);
-    CHECK(SDL_RenderClear(renderer) == 0);
+    CHECK(SDL_SetRenderDrawColor(renderer, 100, 110, 120, 255));
+    CHECK(SDL_RenderClear(renderer));
     CHECK(tv_notice_draw(&notice, renderer, TV_ROUTE_CHECKPOINT));
-    CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){164, 60, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){164, 60, 1, 1}, pixel, 4));
     CHECK(pixel[0] == 10 && pixel[1] == 11 && pixel[2] == 12);
     SDL_DestroyTexture(notice.target);
     SDL_DestroyTexture(notice.checkpoint);
@@ -69,20 +71,20 @@ int main(int argc, char **argv)
         CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
         entry = tv_pod_find(&pod, "ART\\VGA.ACT");
         CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, real_palette, sizeof(real_palette)));
-        CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 255, 255) == 0);
-        CHECK(SDL_RenderClear(renderer) == 0);
+        CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 255, 255));
+        CHECK(SDL_RenderClear(renderer));
         CHECK(tv_notice_draw(real, renderer, TV_ROUTE_TARGET_DESTROYED));
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){65, 50, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){65, 50, 1, 1}, pixel, 4));
         CHECK(pixel[0] == real_palette[3] && pixel[1] == real_palette[4] && pixel[2] == real_palette[5]);
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){64, 49, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){64, 49, 1, 1}, pixel, 4));
         CHECK(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0);
-        CHECK(SDL_RenderReadPixels(renderer, &(SDL_Rect){10, 50, 1, 1}, SDL_PIXELFORMAT_RGBA32, pixel, 4) == 0);
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){10, 50, 1, 1}, pixel, 4));
         CHECK(pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 255);
         tv_pod_free(&pod);
         tv_notice_free(real);
     }
     SDL_DestroyRenderer(renderer);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     SDL_Quit();
     return 0;
 }

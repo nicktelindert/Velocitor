@@ -1,3 +1,5 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "flight.h"
 #include "audio.h"
 #include "hud.h"
@@ -17,7 +19,7 @@
 #include "texture.h"
 #include "campaign.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,19 +148,19 @@ static int texture_progress(void *context, size_t current, size_t total)
     int w, h;
     float scale;
     char count[64];
-    if (SDL_GetRendererOutputSize(renderer, &w, &h)) return 0;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &w, &h)) return 0;
     scale = (float)fmin(w / 1280.0, h / 720.0);
     if (total) snprintf(count, sizeof(count), "%zu / %zu", current, total);
     else snprintf(count, sizeof(count), "%zu TEXTURES READY", current);
-    if (SDL_SetRenderDrawColor(renderer, 4, 12, 14, 255) || SDL_RenderClear(renderer)
+    if (!SDL_SetRenderDrawColor(renderer, 4, 12, 14, 255) || !SDL_RenderClear(renderer)
         || !tv_hud_draw_text(renderer, w / 8, h / 2 - 100 * scale, 4 * scale,
                              "PREPARING ENHANCED TEXTURES", (SDL_Color){172, 216, 164, 255})
         || !tv_hud_draw_text(renderer, w / 8, h / 2 - 55 * scale, 2 * scale,
                              "PROCEDURAL TERRAIN + AI MODELS - ESC TO CANCEL", (SDL_Color){172, 216, 164, 255})
         || !tv_hud_draw_text(renderer, w / 8, h / 2 + 40 * scale, 2 * scale,
                              count, (SDL_Color){172, 216, 164, 255})
-        || SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255)
-        || SDL_RenderFillRect(renderer, &(SDL_Rect){w / 8, h / 2,
+        || !SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255)
+        || !SDL_RenderFillRect(renderer, &(SDL_FRect){w / 8, h / 2,
             total ? (int)((w * 3 / 4) * current / total) : (int)((w * 3 / 4) * ((current % 20) + 1) / 20), 12}))
         return 0;
     SDL_RenderPresent(renderer);
@@ -168,11 +170,12 @@ static int texture_progress(void *context, size_t current, size_t total)
 static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain, int fog_enabled)
 {
     SDL_Texture *original = NULL, *enhanced = NULL;
-    SDL_RendererInfo info;
+    SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
+    int max_texture_size = (int)SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
     int columns = 16, passes = tv_texture_available() ? 2 : 1, original_ready = 0;
-    if (SDL_GetRendererInfo(renderer, &info)) return NULL;
+    if (!properties) return NULL;
     if (passes == 2) {
-        columns = info.max_texture_width ? info.max_texture_width / (TV_TILE_SIZE * 4) : 64;
+        columns = max_texture_size ? max_texture_size / (TV_TILE_SIZE * 4) : 64;
         if (columns > 64) columns = 64;
         if (columns < 1) { fprintf(stderr, "Renderer cannot hold enhanced terrain tiles\n"); return NULL; }
     }
@@ -181,19 +184,18 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
         int width = columns * side;
         int height = (int)((terrain->texture_count + columns - 1) / columns) * TV_FOG_LEVELS * side;
         SDL_Surface *surface;
-        if ((info.max_texture_width && width > info.max_texture_width)
-            || (info.max_texture_height && height > info.max_texture_height)) {
+        if (max_texture_size && (width > max_texture_size || height > max_texture_size)) {
             fprintf(stderr, "Terrain atlas %dx%d exceeds renderer limit %dx%d\n",
-                    width, height, info.max_texture_width, info.max_texture_height); goto fail;
+                    width, height, max_texture_size, max_texture_size); goto fail;
         }
-        surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate terrain atlas: %s\n", SDL_GetError()); goto fail; }
         for (size_t i = 0; i < terrain->texture_count; ++i) {
             const unsigned char *indices = terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE;
             unsigned char *scaled = NULL;
             if (pass) {
                 scaled = tv_texture_terrain(terrain, i);
-                if (!scaled) { SDL_FreeSurface(surface); goto fail; }
+                if (!scaled) { SDL_DestroySurface(surface); goto fail; }
             }
             for (int level = 0; level < TV_FOG_LEVELS; ++level) {
                 unsigned char *fogged = NULL;
@@ -201,7 +203,7 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
                     fogged = malloc((size_t)side * side * 4);
                     if (!fogged) {
                         fprintf(stderr, "Cannot allocate procedural terrain fog buffer\n");
-                        free(scaled); SDL_FreeSurface(surface); goto fail;
+                        free(scaled); SDL_DestroySurface(surface); goto fail;
                     }
                     if (fog_enabled)
                         tv_texture_fog(scaled, fogged, (size_t)side * side, terrain->palette,
@@ -225,9 +227,9 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
             free(scaled);
         }
         SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
-        SDL_FreeSurface(surface);
+        SDL_DestroySurface(surface);
         if (pass) enhanced = texture; else original = texture;
-        if (!texture || SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
+        if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
             fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError()); goto fail;
         }
         if (!pass) original_ready = 1;
@@ -349,12 +351,12 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
     for (sy = sky_top; sy <= sky_bottom; ++sy) {
         for (sx = sky_left; sx <= sky_right; ++sx) {
-            SDL_Rect sky_rect = {sx * sky_width - sky_offset,
+            SDL_FRect sky_rect = {sx * sky_width - sky_offset,
                                  sy * height + sky_vertical_offset, sky_width, height};
-            SDL_Point center = {width / 2 - sky_rect.x, height / 2 - sky_rect.y};
-            if (SDL_RenderCopyEx(renderer, tv_texture_resolve(sky), NULL, &sky_rect,
+            SDL_FPoint center = {width / 2 - sky_rect.x, height / 2 - sky_rect.y};
+            if (!SDL_RenderTextureRotated(renderer, tv_texture_resolve(sky), NULL, &sky_rect,
                                  camera->roll * 180.0 / 3.141592653589793,
-                                 &center, SDL_FLIP_NONE) != 0) {
+                                 &center, SDL_FLIP_NONE)) {
                 fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
             }
         }
@@ -512,11 +514,11 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
 
 static int draw_shields(SDL_Renderer *renderer, const TvPlayerHealth *health)
 {
-    SDL_Rect background = {20, 20, 204, 16}, fill = {22, 22, 200 * health->shields / 65535, 12};
-    if (SDL_SetRenderDrawColor(renderer, 25, 25, 25, 255)
-        || SDL_RenderFillRect(renderer, &background)
-        || SDL_SetRenderDrawColor(renderer, 30, 200, 80, 255)
-        || SDL_RenderFillRect(renderer, &fill)) {
+    SDL_FRect background = {20, 20, 204, 16}, fill = {22, 22, 200 * health->shields / 65535, 12};
+    if (!SDL_SetRenderDrawColor(renderer, 25, 25, 25, 255)
+        || !SDL_RenderFillRect(renderer, &background)
+        || !SDL_SetRenderDrawColor(renderer, 30, 200, 80, 255)
+        || !SDL_RenderFillRect(renderer, &fill)) {
         fprintf(stderr, "Cannot draw shields: %s\n", SDL_GetError());
         return 0;
     }
@@ -667,9 +669,9 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
 {
     FrontendPreview *p = context;
     int ok = 0;
-    if (SDL_RenderSetViewport(renderer, &viewport)
-        || SDL_SetRenderDrawColor(renderer, 2, 5, 10, 255)
-        || SDL_RenderFillRect(renderer, NULL)) goto done;
+    if (!SDL_SetRenderViewport(renderer, &viewport)
+        || !SDL_SetRenderDrawColor(renderer, 2, 5, 10, 255)
+        || !SDL_RenderFillRect(renderer, NULL)) goto done;
     if (front->screen == TV_FRONT_TACTICAL) {
         const TvObject *obj = &p->objects->objects[front->report_object];
         const TvObjectDefinition *def = &p->objects->definitions[obj->definition];
@@ -695,15 +697,15 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
             NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, NULL, NULL);
     } else {
         unsigned i;
-        if (SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
+        if (!SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
         for (i = 0; i < 180; ++i)
-            if (SDL_RenderDrawPoint(renderer, (int)((i * 197 + 31) % (unsigned)viewport.w),
+            if (!SDL_RenderPoint(renderer, (int)((i * 197 + 31) % (unsigned)viewport.w),
                                     (int)((i * 83 + 17) % (unsigned)viewport.h))) goto done;
         ok = tv_model_scene_draw_briefing(p->models, renderer, p->terrain,
                                           viewport.w, viewport.h, front->time);
     }
 done:
-    if (SDL_RenderSetViewport(renderer, NULL)) ok = 0;
+    if (!SDL_SetRenderViewport(renderer, NULL)) ok = 0;
     return ok;
 }
 
@@ -724,16 +726,16 @@ static int frontend_check_key(SDL_Keycode key)
 {
     SDL_Event event;
     SDL_zero(event);
-    event.type = SDL_KEYDOWN;
-    event.key.keysym.sym = key;
-    event.key.keysym.scancode = SDL_GetScancodeFromKey(key);
-    event.key.state = SDL_PRESSED;
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = key;
+    event.key.scancode = SDL_GetScancodeFromKey(key, NULL);
+    event.key.down = true;
     if (SDL_PushEvent(&event) != 1) {
         fprintf(stderr, "Cannot queue frontend key press: %s\n", SDL_GetError());
         return 0;
     }
-    event.type = SDL_KEYUP;
-    event.key.state = SDL_RELEASED;
+    event.type = SDL_EVENT_KEY_UP;
+    event.key.down = false;
     if (SDL_PushEvent(&event) != 1) {
         fprintf(stderr, "Cannot queue frontend key release: %s\n", SDL_GetError());
         return 0;
@@ -747,14 +749,13 @@ static int frontend_check_capture(SDL_Renderer *renderer, const char *path, cons
     char *filename = NULL;
     int width, height, ok = 0;
     if (SDL_asprintf(&filename, "%s%s", path, suffix) < 0
-        || SDL_GetRendererOutputSize(renderer, &width, &height)) goto done;
-    surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32,
-            surface->pixels, surface->pitch) || SDL_SaveBMP(surface, filename)) goto done;
+        || !SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
+    surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+    if (!surface || !tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch) || !SDL_SaveBMP(surface, filename)) goto done;
     ok = 1;
 done:
     if (!ok) fprintf(stderr, "Cannot capture frontend screen: %s\n", SDL_GetError());
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     SDL_free(filename);
     return ok;
 }
@@ -824,17 +825,17 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
     TvTunnelPortal saved_portal = tunnel->portals.portals[0];
     TvTunnelSegment saved_segment = tunnel->tunnel.segments[0];
     SDL_Texture *saved_mouth = tunnel->mouth;
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     unsigned char *pixels = NULL, *heights = NULL;
     size_t bytes;
     int test, ok = 0, width, height;
-    if (!surface || SDL_GetRendererOutputSize(renderer, &width, &height)) goto done;
+    if (!surface || !SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
     bytes = (size_t)width * height * 4;
     pixels = malloc(bytes);
     heights = malloc(sizeof(terrain->heights));
     if (heights) memcpy(heights, terrain->heights, sizeof(terrain->heights));
     if (!pixels || !heights) { fprintf(stderr, "Cannot allocate portal occlusion check\n"); goto done; }
-    if (SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 251, 1, 253, 255))) goto done;
+    if (!SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, 251, 1, 253, 255))) goto done;
     tunnel->mouth = SDL_CreateTextureFromSurface(renderer, surface);
     if (!tunnel->mouth) goto done;
     tunnel->portals.portals[0].entrance[0] = 0;
@@ -849,7 +850,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
                                &eye, NULL, NULL, &shots, 0, &eye, NULL, 0,
                                draw_surface_tunnel_mouths, &mouths)
-            || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, width * 4)) goto done;
+            || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         for (p = 0; p < (size_t)width * height; ++p)
             colored += pixels[4 * p] == 251 && pixels[4 * p + 1] == 1 && pixels[4 * p + 2] == 253;
         printf("Portal occlusion %d: %zu visible pixels\n", test, colored);
@@ -864,7 +865,7 @@ done:
     tunnel->mouth = saved_mouth;
     tunnel->portals.portals[0] = saved_portal;
     tunnel->tunnel.segments[0] = saved_segment;
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     free(pixels); free(heights);
     if (!ok) fprintf(stderr, "Portal occlusion check failed: %s\n", SDL_GetError());
     return ok;
@@ -895,12 +896,11 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         }
     }
     object.definition = (int32_t)definition;
-    if (!largest || !terrain || SDL_GetRendererOutputSize(renderer, &width, &height)) goto done;
+    if (!largest || !terrain || !SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
     *terrain = *source;
     memset(terrain->tiles, 0, sizeof(terrain->tiles));
-    surface = SDL_CreateRGBSurfaceWithFormat(0, TV_TILE_SIZE, TV_TILE_SIZE * TV_FOG_LEVELS,
-                                             32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface || SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, marker[0], marker[1], marker[2], 255)))
+    surface = SDL_CreateSurface(TV_TILE_SIZE, TV_TILE_SIZE * TV_FOG_LEVELS, SDL_PIXELFORMAT_RGBA32);
+    if (!surface || !SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, marker[0], marker[1], marker[2], 255)))
         goto done;
     background = SDL_CreateTextureFromSurface(renderer, surface);
     if (!background) goto done;
@@ -934,19 +934,19 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         }
         pose = (TvFighter){.enabled = 1, .x = ship.x, .y = ship.y, .z = ship.z,
                            .yaw = ship.yaw};
-        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || SDL_RenderClear(renderer)) goto done;
+        if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) goto done;
         if (kind) {
             if (!tv_model_scene_draw_flight_object(models, renderer, terrain, &single, 0, &eye, &pose))
                 goto done;
         } else if (!tv_model_scene_draw_player(models, renderer, terrain, &ship, &eye)) goto done;
-        if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, reference, width * 4)
+        if (!tv_render_read_rgba(renderer, NULL, reference, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, &empty,
                 NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, NULL, NULL)
-            || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, background_pixels, width * 4)
+            || !tv_render_read_rgba(renderer, NULL, background_pixels, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, kind ? &single : &empty,
                 NULL, NULL, &pickups, &ship, kind ? &pose : NULL, NULL, &shots, 0, &eye,
                 NULL, !kind, NULL, NULL)
-            || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, width * 4)) goto done;
+            || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         for (size_t p = 0; p < (size_t)width * height; ++p) {
             int differs = memcmp(pixels + p * 4, background_pixels + p * 4, 3) != 0;
             changed += differs;
@@ -964,7 +964,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     ok = 1;
 done:
     free(terrain); free(reference); free(pixels); free(background_pixels);
-    SDL_DestroyTexture(background); SDL_FreeSurface(surface);
+    SDL_DestroyTexture(background); SDL_DestroySurface(surface);
     if (!ok) fprintf(stderr, "Surface model occlusion check failed: %s\n", SDL_GetError());
     return ok;
 }
@@ -1225,16 +1225,17 @@ load_level:
         puts("Experimental fighter movement and shields enabled.");
     }
     if (!window) {
-        if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto done; }
+        if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto done; }
         if (!no_sound && ((!check && !output) || check_audio || check_frontend)) {
             audio = tv_audio_load(startup_path);
             if (!audio) goto done;
             if (!no_music && !frontend_enabled && !tv_audio_start_music(audio, path, level_name)) goto done;
         }
-        window = SDL_CreateWindow("Velocitor", SDL_WINDOWPOS_CENTERED,
-                                  SDL_WINDOWPOS_CENTERED, output_width, output_height,
-                                  !check_fullscreen && (check || check_tunnel || check_afterburner || check_performance || check_widescreen || check_cinematics || check_frontend || check_level || check_portals || check_models || output)
-                                  ? SDL_WINDOW_HIDDEN : SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI);
+        window = SDL_CreateWindow("Velocitor", output_width, output_height,
+                                  !check_fullscreen && (check || check_tunnel || check_afterburner
+                                  || check_performance || check_widescreen || check_cinematics
+                                  || check_frontend || check_level || check_portals || check_models || output)
+                                  ? SDL_WINDOW_HIDDEN : SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (!window) { fprintf(stderr, "Cannot create window: %s\n", SDL_GetError()); goto done; }
 #ifdef TV_FLIGHT_CHECK
         software_check = strcmp(SDL_GetCurrentVideoDriver(), "dummy") == 0;
@@ -1244,7 +1245,7 @@ load_level:
                                         SDL_HINT_OVERRIDE)) {
             fprintf(stderr, "Cannot select Vulkan renderer: %s\n", SDL_GetError()); goto done;
         }
-        renderer = SDL_CreateRenderer(window, -1, software_check ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED);
+        renderer = SDL_CreateRenderer(window, software_check ? "software" : "gpu");
         if (!renderer) {
             fprintf(stderr, "Cannot create %s renderer: %s\n",
                     software_check ? "test software" : "Vulkan GPU", SDL_GetError()); goto done;
@@ -1260,9 +1261,10 @@ load_level:
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start(window, texture_progress, renderer);
                 if (!ready) {
-                    if (texture_cache || SDL_QuitRequested()) goto done;
+                    SDL_PumpEvents();
+                    if (texture_cache || SDL_HasEvent(SDL_EVENT_QUIT)) goto done;
                     fprintf(stderr, "AI texture setup failed; using original textures\n");
-                    if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "AI textures unavailable",
+                    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "AI textures unavailable",
                         "Could not initialize AI textures. Original textures will be used.\n"
                         "Check the application log for details. Setup will be retried next time.", window)) goto done;
                     tv_texture_shutdown();
@@ -1271,19 +1273,20 @@ load_level:
         }
     }
     front.enhanced_textures = tv_texture_enabled();
-    if (SDL_GetRendererOutputSize(renderer, &camera.width, &camera.height)) {
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
     }
     {
-        SDL_RendererInfo info;
-        if (SDL_GetRendererInfo(renderer, &info) != 0) {
+        const char *name = SDL_GetRendererName(renderer);
+        if (!name) {
             fprintf(stderr, "Cannot inspect renderer: %s\n", SDL_GetError()); goto done;
         }
-        if (!software_check && (!(info.flags & SDL_RENDERER_ACCELERATED) || strcmp(info.name, "gpu") != 0)) {
-            fprintf(stderr, "Vulkan GPU renderer unavailable (selected %s)\n", info.name); goto done;
+        SDL_GPUDevice *device = software_check ? NULL : SDL_GetGPURendererDevice(renderer);
+        if (!software_check && (strcmp(name, "gpu") != 0 || !device
+            || strcmp(SDL_GetGPUDeviceDriver(device), "vulkan") != 0)) {
+            fprintf(stderr, "Vulkan GPU renderer unavailable (selected %s)\n", name); goto done;
         }
-        printf("Renderer: %s (%s)\n", info.name,
-               info.flags & SDL_RENDERER_ACCELERATED ? "Vulkan" : "software");
+        printf("Renderer: %s (%s)\n", name, software_check ? "software" : "Vulkan");
     }
     if (!sky_load(path, level_name, renderer, terrain, &sky)) goto done;
     terrain->light.enabled = skylight_enabled;
@@ -1411,7 +1414,7 @@ load_level:
             sky_view.y = 1000;
             sky_view.pitch = 0.2;
             sky_view.roll = rolls[roll];
-            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || SDL_RenderClear(renderer)
+            if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
                 || !draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models,
                              &pickup_object_list, &surface_pickups, &sky_view, fighters, tanks, &shots, 0))
                 goto done;
@@ -1419,7 +1422,7 @@ load_level:
                 unsigned char pixel[4];
                 SDL_Rect point = {corner & 1 ? camera.width - 1 : 0,
                                   corner & 2 ? camera.height - 1 : 0, 1, 1};
-                if (SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4)
+                if (!tv_render_read_rgba(renderer, &point, pixel, 4)
                     || !(pixel[0] || pixel[1] || pixel[2])) {
                     fprintf(stderr, "Full HD sky has an unrendered corner at roll %.3f: %s\n",
                             rolls[roll], SDL_GetError()); goto done;
@@ -1464,13 +1467,13 @@ load_level:
         ok = 1; goto done;
     }
     if (output && !check_cinematics && !check_frontend) {
-        SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, camera.width, camera.height, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *surface = SDL_CreateSurface(camera.width, camera.height, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate screenshot: %s\n", SDL_GetError()); goto done; }
-        if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch)
-            || SDL_SaveBMP(surface, output)) {
-            fprintf(stderr, "Cannot save screenshot: %s\n", SDL_GetError()); SDL_FreeSurface(surface); goto done;
+        if (!tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch)
+            || !SDL_SaveBMP(surface, output)) {
+            fprintf(stderr, "Cannot save screenshot: %s\n", SDL_GetError()); SDL_DestroySurface(surface); goto done;
         }
-        SDL_FreeSurface(surface);
+        SDL_DestroySurface(surface);
     }
     if (check_widescreen) {
         if (camera.width != 1920 || camera.height != 1080) {
@@ -1481,12 +1484,18 @@ load_level:
         goto done;
     }
     if (check_fullscreen) {
-        SDL_DisplayMode desktop;
-        int width, height, display = SDL_GetWindowDisplayIndex(window);
+        if (!SDL_SetWindowFullscreen(window, false) || !SDL_SyncWindow(window)
+            || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)
+            || !SDL_SetWindowFullscreen(window, true) || !SDL_SyncWindow(window)) {
+            fprintf(stderr, "Fullscreen round trip failed: %s\n", SDL_GetError()); goto done;
+        }
+        SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(display);
+        int width, height;
         SDL_GetWindowSize(window, &width, &height);
-        if (display < 0 || SDL_GetDesktopDisplayMode(display, &desktop)
-            || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN_DESKTOP
-            || width != desktop.w || height != desktop.h || camera.width <= 0 || camera.height <= 0) {
+        if (!display || !desktop
+            || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != SDL_WINDOW_FULLSCREEN
+            || width != desktop->w || height != desktop->h || camera.width <= 0 || camera.height <= 0) {
             fprintf(stderr, "Desktop fullscreen verification failed: %s\n", SDL_GetError()); goto done;
         }
         printf("Desktop fullscreen %dx%d; drawable %dx%d\n", width, height, camera.width, camera.height);
@@ -1497,7 +1506,7 @@ load_level:
         size_t p, changed = 0;
         before = malloc(WIDTH * HEIGHT * 4); after = malloc(WIDTH * HEIGHT * 4);
         if (!before || !after) { fprintf(stderr, "Cannot allocate test buffers\n"); goto done; }
-        if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+        if (!tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
             fprintf(stderr, "Cannot read first frame: %s\n", SDL_GetError()); goto done;
         }
         if (before[0] == 0 && before[1] == 0 && before[2] == 0) {
@@ -1508,7 +1517,7 @@ load_level:
             if (sight.face_count != 4
                 || !draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                        &weapon, &sight, sight_palette, 1, 0)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render original flight sight: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p) {
@@ -1534,7 +1543,7 @@ load_level:
             };
             if (!draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                     &test_weapon, &sight, sight_palette, 0, 0)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render player projectile: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p) {
@@ -1556,11 +1565,11 @@ load_level:
             for (side = -1; side <= 1; side += 2) {
                 double sx = 0, sy = 0, sxy = 0;
                 size_t count = 0;
-                if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-                    || SDL_RenderClear(renderer)
+                if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+                    || !SDL_RenderClear(renderer)
                     || !tv_model_scene_draw_plasma(models, renderer, terrain, &test_view,
                                                    side * 0.3, 9.83, 0.55, 0, 0, 0)
-                    || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                    || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                     fprintf(stderr, "Cannot test plasma orientation: %s\n", SDL_GetError()); goto done;
                 }
                 for (p = 0; p < WIDTH * HEIGHT; ++p) {
@@ -1581,13 +1590,13 @@ load_level:
             TvWeaponImpact impact = {.x = 0, .y = 10, .z = 2, .size = 0.4,
                                      .destroyed = 1, .type = TV_IMPACT_GROUND};
             size_t pixels = 0;
-            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || SDL_RenderClear(renderer)) {
+            if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) {
                 fprintf(stderr, "Cannot clear explosion test frame: %s\n", SDL_GetError()); goto done;
             }
             tv_effects_add(effects, &impact);
             tv_effects_step(effects, 0.45);
             if (!tv_effects_draw(effects, renderer, &test_view)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render explosion test frame: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1596,8 +1605,8 @@ load_level:
                 fprintf(stderr, "Explosion not visible: %zu pixels\n", pixels); goto done;
             }
             tv_effects_step(effects, 2);
-            if (SDL_RenderClear(renderer) || !tv_effects_draw(effects, renderer, &test_view)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+            if (!SDL_RenderClear(renderer) || !tv_effects_draw(effects, renderer, &test_view)
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot check explosion expiry: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1624,17 +1633,17 @@ load_level:
             test_view.z = tv_world_offset_to_map(obj->z, def->offset_z) - 3;
             test_view.y = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
                         + def->offset_y / 1048576.0 + 0.3;
-            if (SDL_RenderClear(renderer)
+            if (!SDL_RenderClear(renderer)
                 || !tv_model_scene_draw_flight_object(models, renderer, terrain, &objects,
                                                       object_index, &test_view, NULL)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)
-                || SDL_RenderClear(renderer)) {
+                || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)
+                || !SDL_RenderClear(renderer)) {
                 fprintf(stderr, "Cannot render intact building test: %s\n", SDL_GetError()); goto done;
             }
             obj->destroyed = 1;
             if (!tv_model_scene_draw_flight_object(models, renderer, terrain, &objects,
                                                    object_index, &test_view, NULL)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render wreck test: %s\n", SDL_GetError()); goto done;
             }
             obj->destroyed = 0;
@@ -1645,7 +1654,7 @@ load_level:
             }
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot restore building test frame: %s\n", SDL_GetError()); goto done;
             }
         }
@@ -1655,7 +1664,7 @@ load_level:
             rolled.roll = 0.6;
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &rolled,
                              fighters, tanks, &shots, third_person)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read banked flight frame: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * 100; ++p)
@@ -1672,7 +1681,7 @@ load_level:
             inverted.y += 3;
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &inverted,
                              fighters, tanks, &shots, third_person)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read inverted flight frame: %s\n", SDL_GetError()); goto done;
             }
             if (after[(WIDTH * (HEIGHT - 1) + WIDTH - 1) * 4] == 0
@@ -1689,7 +1698,7 @@ load_level:
             TvHudState empty_state = hud_state;
             empty_state.health = &empty;
             if (!tv_hud_draw(renderer, &hud_state)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read HUD test frame: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1697,7 +1706,7 @@ load_level:
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
                 || !tv_hud_draw(renderer, &empty_state)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read empty-shield test frame: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1708,7 +1717,7 @@ load_level:
             }
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
-                || SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+                || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot restore HUD test frame: %s\n", SDL_GetError()); goto done;
             }
         }
@@ -1716,7 +1725,7 @@ load_level:
             size_t ship_pixels = 0;
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, 2)) goto done;
-            if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+            if (!tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read ship comparison frame: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1746,7 +1755,7 @@ load_level:
             }
         } else tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, TV_FLIGHT_START_SPEED);
         if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)) goto done;
-        if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, after, WIDTH * 4)) {
+        if (!tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
             fprintf(stderr, "Cannot read second frame: %s\n", SDL_GetError()); goto done;
         }
         for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1762,7 +1771,7 @@ load_level:
             if (!active) { fprintf(stderr, "Enemy did not fire an active projectile\n"); goto done; }
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &no_shots, third_person)) goto done;
-            if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, before, WIDTH * 4)) {
+            if (!tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read projectile comparison frame: %s\n", SDL_GetError()); goto done;
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
@@ -1790,7 +1799,7 @@ run_loop:
     while (running) {
         front.enhanced_textures = tv_texture_enabled();
         SDL_Event event;
-        const Uint8 *keys;
+        const bool *keys;
         Uint64 now = SDL_GetPerformanceCounter();
         double dt = (double)(now - last) / SDL_GetPerformanceFrequency();
         double fps_elapsed = (double)(now - fps_start) / SDL_GetPerformanceFrequency();
@@ -1899,11 +1908,11 @@ run_loop:
                 if (memcmp(&camera, &frontend_paused, sizeof(camera))) {
                     fprintf(stderr, "Flight advanced while paused\n"); goto done;
                 }
-                key = SDLK_n; ++frontend_stage;
+                key = SDLK_N; ++frontend_stage;
             } else if (frontend_stage == 13 && front.screen == TV_FRONT_FLIGHT) {
                 key = SDLK_ESCAPE; ++frontend_stage;
             } else if (frontend_stage == 14 && front.screen == TV_FRONT_RETURN) {
-                key = SDLK_y; ++frontend_stage;
+                key = SDLK_Y; ++frontend_stage;
             } else if (frontend_stage == 15 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 16 && front.screen == TV_FRONT_PLAY) {
@@ -2012,7 +2021,7 @@ run_loop:
                     if (front.enhanced_textures != was_enhanced) {
                         if (!tv_texture_select(front.enhanced_textures)) {
                             front.enhanced_textures = was_enhanced;
-                            if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Texture setting unavailable",
+                            if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Texture setting unavailable",
                                 "Could not change texture mode. The previous mode is still active.\n"
                                 "AI requires the local x4plus runtime and startup consent.\n"
                                 "See README setup instructions and the application log.", window)) goto done;
@@ -2020,26 +2029,26 @@ run_loop:
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if (front.fullscreen != was_fullscreen
-                        && SDL_SetWindowFullscreen(window, front.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)) {
+                        && !SDL_SetWindowFullscreen(window, front.fullscreen != 0)) {
                         fprintf(stderr, "Cannot change display mode: %s\n", SDL_GetError()); goto done;
                     }
                 }
                 continue;
             }
-            if (event.type == SDL_KEYUP && event.key.keysym.sym == cinematic_skip_key) {
+            if (event.type == SDL_EVENT_KEY_UP && event.key.key == cinematic_skip_key) {
                 cinematic_skip_key = SDLK_UNKNOWN;
                 continue;
             }
-            if (event.type == SDL_KEYDOWN && event.key.keysym.sym == cinematic_skip_key) continue;
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == cinematic_skip_key) continue;
             if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
-                && event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F1) {
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F1) {
                 tv_frontend_controls(&front);
                 front.held_key = SDLK_F1;
                 flight_controls = (TvFlightControls){0};
                 accumulator = 0;
                 continue;
             }
-            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F6) {
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F6) {
                 if (tv_texture_select(!tv_texture_enabled())) {
                     front.enhanced_textures = tv_texture_enabled();
                     texture_notice = front.enhanced_textures ? "TEXTURES: ENHANCED" : "TEXTURES: ORIGINAL";
@@ -2047,36 +2056,36 @@ run_loop:
                 texture_notice_time = 2.5;
                 continue;
             }
-            if (event.type == SDL_KEYDOWN && !event.key.repeat
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && (cinema.phase == TV_CINEMATIC_ARRIVAL || cinema.phase == TV_CINEMATIC_DEPARTURE)
-                && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_F1
-                    || (cinema.phase == TV_CINEMATIC_ARRIVAL && event.key.keysym.sym == SDLK_SPACE))) {
+                && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_F1
+                    || (cinema.phase == TV_CINEMATIC_ARRIVAL && event.key.key == SDLK_SPACE))) {
                 tv_cinematic_skip(&cinema);
-                cinematic_skip_key = event.key.keysym.sym;
+                cinematic_skip_key = event.key.key;
                 flight_controls = (TvFlightControls){0};
                 continue;
             }
-            if (frontend_enabled && event.type == SDL_KEYDOWN && !event.key.repeat
-                && event.key.keysym.sym == SDLK_ESCAPE) {
+            if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
+                && event.key.key == SDLK_ESCAPE) {
                 tv_frontend_return(&front);
                 front.held_key = SDLK_ESCAPE;
                 continue;
             }
-            if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN
-                && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_q))) running = 0;
+            if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN
+                && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_Q))) running = 0;
             if (cinema.phase != TV_CINEMATIC_FLIGHT) continue;
-            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_c) {
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_C) {
                 if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
                 third_person = !third_person;
             }
-            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_x)
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_X)
                 sight_enabled = !sight_enabled;
-            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_1)
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_1)
                 weapon.selected_ion = 0;
-            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_2
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_2
                 && weapon.ion_ammo > 0) weapon.selected_ion = 1;
-            if (show_hud && !tunnel.active && event.type == SDL_KEYDOWN && !event.key.repeat
-                && event.key.keysym.sym == SDLK_n && mission.waypoint_count > 1) {
+            if (show_hud && !tunnel.active && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
+                && event.key.key == SDLK_N && mission.waypoint_count > 1) {
                 tv_route_next(&route, &mission);
             }
         }
@@ -2132,7 +2141,7 @@ run_loop:
                 }
             }
         }
-        if (SDL_GetRendererOutputSize(renderer, &camera.width, &camera.height)) {
+        if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
             fprintf(stderr, "Cannot update drawable size: %s\n", SDL_GetError()); goto done;
         }
         keys = SDL_GetKeyboardState(NULL);
@@ -2442,10 +2451,10 @@ run_loop:
             performance_mouth += SDL_GetPerformanceCounter() - phase;
         if (check_performance) phase = SDL_GetPerformanceCounter();
         if (cinema.flash > 0) {
-            if (SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND)
-                || SDL_SetRenderDrawColor(renderer, 255, 220, 180, (Uint8)(192 * cinema.flash / .25))
-                || SDL_RenderFillRect(renderer, NULL)
-                || SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE)) {
+            if (!SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND)
+                || !SDL_SetRenderDrawColor(renderer, 255, 220, 180, (Uint8)(192 * cinema.flash / .25))
+                || !SDL_RenderFillRect(renderer, NULL)
+                || !SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE)) {
                 fprintf(stderr, "Cannot draw departure flash: %s\n", SDL_GetError()); goto done;
             }
         }
@@ -2474,15 +2483,14 @@ run_loop:
                 fprintf(stderr, "Mission cinematic sequence did not finish\n"); goto done;
             }
             if (output && !cinematic_captured && cinema.phase == TV_CINEMATIC_DEPARTURE && cinema.time >= 3) {
-                SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, camera.width, camera.height,
-                                                                       32, SDL_PIXELFORMAT_RGBA32);
+                SDL_Surface *surface = SDL_CreateSurface(camera.width, camera.height, SDL_PIXELFORMAT_RGBA32);
                 if (!surface) { fprintf(stderr, "Cannot allocate cinematic screenshot\n"); goto done; }
-                if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, surface->pixels, surface->pitch)
-                    || SDL_SaveBMP(surface, output)) {
+                if (!tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch)
+                    || !SDL_SaveBMP(surface, output)) {
                     fprintf(stderr, "Cannot save cinematic screenshot: %s\n", SDL_GetError());
-                    SDL_FreeSurface(surface); goto done;
+                    SDL_DestroySurface(surface); goto done;
                 }
-                SDL_FreeSurface(surface);
+                SDL_DestroySurface(surface);
                 cinematic_captured = 1;
             }
             if (cinema.phase == TV_CINEMATIC_COMPLETE) {

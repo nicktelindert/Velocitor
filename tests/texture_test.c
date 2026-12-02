@@ -1,3 +1,4 @@
+#include <SDL3/SDL_main.h>
 #include "texture.h"
 
 #include <dirent.h>
@@ -29,12 +30,13 @@ static int fog_checks(void)
     return 0;
 }
 
-static Uint32 cancel_inference(Uint32 interval, void *context)
+static Uint32 cancel_inference(void *context, SDL_TimerID timer, Uint32 interval)
 {
     SDL_Event event;
     (void)interval;
+    (void)timer;
     if (access(context, F_OK)) return 10;
-    SDL_zero(event); event.type = SDL_KEYDOWN; event.key.keysym.sym = SDLK_ESCAPE;
+    SDL_zero(event); event.type = SDL_EVENT_KEY_DOWN; event.key.key = SDLK_ESCAPE;
     if (SDL_PushEvent(&event) != 1) fprintf(stderr, "Cannot queue AI cancellation: %s\n", SDL_GetError());
     return 0;
 }
@@ -101,8 +103,8 @@ static int inference_checks(const char *root, const char *runtime, const char *f
         }
     }
     free(native_rgba); tv_terrain_free(native); free(native);
-    CHECK(!SDL_Init(SDL_INIT_VIDEO));
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    SDL_Surface *surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
     CHECK(renderer);
     SDL_Texture *texture = tv_texture_indexed(renderer, source, 16, 16, palette, 1, 0);
@@ -110,7 +112,7 @@ static int inference_checks(const char *root, const char *runtime, const char *f
     CHECK(tv_texture_select(0) && tv_texture_resolve(texture) == texture);
     CHECK(tv_texture_select(1) && tv_texture_resolve(texture) != texture);
     tv_texture_destroy(texture);
-    SDL_DestroyRenderer(renderer); SDL_FreeSurface(surface); SDL_Quit();
+    SDL_DestroyRenderer(renderer); SDL_DestroySurface(surface); SDL_Quit();
 
     DIR *files = opendir(root);
     struct dirent *entry;
@@ -174,19 +176,19 @@ static int inference_checks(const char *root, const char *runtime, const char *f
     }
     CHECK(!unsetenv("TV_AI_FIXTURE_MODE"));
     SDL_Event cancel;
-    SDL_zero(cancel); cancel.type = SDL_KEYDOWN; cancel.key.keysym.sym = SDLK_ESCAPE;
-    CHECK(!SDL_Init(SDL_INIT_EVENTS) && SDL_PushEvent(&cancel) == 1);
+    SDL_zero(cancel); cancel.type = SDL_EVENT_KEY_DOWN; cancel.key.key = SDLK_ESCAPE;
+    CHECK(SDL_Init(SDL_INIT_EVENTS) && SDL_PushEvent(&cancel) == 1);
     CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
     SDL_Quit();
-    CHECK(!SDL_Init(SDL_INIT_EVENTS | SDL_INIT_TIMER));
+    CHECK(SDL_Init(SDL_INIT_EVENTS));
     CHECK(!setenv("TV_AI_FIXTURE_MODE", "wait", 1));
     char marker[1024];
     snprintf(marker, sizeof(marker), "%s/fixture-started", root);
     CHECK(!setenv("TV_AI_FIXTURE_STARTED", marker, 1));
     CHECK(SDL_AddTimer(10, cancel_inference, marker));
-    Uint64 started = SDL_GetTicks64();
+    Uint64 started = SDL_GetTicks();
     CHECK(!tv_texture_enhance(source, 16, 16, palette, 0));
-    CHECK(SDL_GetTicks64() - started < 3000);
+    CHECK(SDL_GetTicks() - started < 3000);
     CHECK(!access(marker, F_OK) && !unsetenv("TV_AI_FIXTURE_STARTED"));
     CHECK(!unsetenv("TV_AI_FIXTURE_MODE"));
     SDL_Quit();

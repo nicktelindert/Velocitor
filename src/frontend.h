@@ -2,7 +2,7 @@
 #define TV_FRONTEND_H
 
 #include "objects.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 typedef enum {
     TV_FRONT_INTRO, TV_FRONT_TITLE,

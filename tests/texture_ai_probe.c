@@ -1,3 +1,4 @@
+#include <SDL3/SDL_main.h>
 #include "model.h"
 #include "terrain.h"
 #include "texture.h"
@@ -13,7 +14,7 @@ static int save_image(const char *directory, const char *name, const char *varia
                        const unsigned char *pixels, int side, const unsigned char palette[768])
 {
     char path[1024];
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, side, side, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32);
     int ok;
     if (!surface) { fprintf(stderr, "Cannot allocate probe image: %s\n", SDL_GetError()); return 0; }
     for (int y = 0; y < side; ++y) {
@@ -24,9 +25,9 @@ static int save_image(const char *directory, const char *name, const char *varia
         }
     }
     ok = snprintf(path, sizeof(path), "%s/%s-%s.bmp", directory, name, variant) < (int)sizeof(path)
-        && !SDL_SaveBMP(surface, path);
+        && SDL_SaveBMP(surface, path);
     if (!ok) fprintf(stderr, "Cannot save probe image: %s\n", SDL_GetError());
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     return ok;
 }
 
@@ -61,12 +62,11 @@ static int export_texture(const char *directory, const char *name, const char *a
     int ok = enhanced && save_image(directory, name, "original", pixels, side, palette);
     if (ok) {
         char path[1024];
-        SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom(enhanced, output_side, output_side, 32,
-                                                                  output_side * 4, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *surface = SDL_CreateSurfaceFrom(output_side, output_side, SDL_PIXELFORMAT_RGBA32, enhanced, output_side * 4);
         ok = surface && snprintf(path, sizeof(path), "%s/%s-ai.bmp", directory, name) < (int)sizeof(path)
-            && !SDL_SaveBMP(surface, path);
+            && SDL_SaveBMP(surface, path);
         if (!ok) fprintf(stderr, "Cannot save AI probe BMP: %s\n", SDL_GetError());
-        SDL_FreeSurface(surface);
+        SDL_DestroySurface(surface);
     }
     free(enhanced);
     if (ok) ok = fprintf(manifest, "%s\t%s\t%s\t%d\t%d\topaque\n",

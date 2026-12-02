@@ -3,7 +3,7 @@
 
 #include "tv_data.h"
 #include "terrain.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 /* Original textures remain the handles used by the renderer and its owners. */
 int tv_texture_init(const char *directory);

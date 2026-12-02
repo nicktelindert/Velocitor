@@ -18,31 +18,32 @@ TvHudLayout tv_hud_layout(int width, int height)
 
 static int ink(SDL_Renderer *renderer, SDL_Color c)
 {
-    return SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a) == 0;
+    return SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
 }
 
 static int rect(SDL_Renderer *renderer, float x, float y, float w, float h, SDL_Color c)
 {
     SDL_FRect r = {x, y, w, h};
-    return ink(renderer, c) && SDL_RenderFillRectF(renderer, &r) == 0;
+    return ink(renderer, c) && SDL_RenderFillRect(renderer, &r);
 }
 
 static int line(SDL_Renderer *renderer, float x, float y, float xx, float yy, SDL_Color c)
 {
-    return ink(renderer, c) && SDL_RenderDrawLineF(renderer, x, y, xx, yy) == 0;
+    return ink(renderer, c) && SDL_RenderLine(renderer, x, y, xx, yy);
 }
 
 static int polygon(SDL_Renderer *renderer, const SDL_FPoint *points, int n, SDL_Color c)
 {
     SDL_Vertex vertices[8];
     int indices[18], i;
-    for (i = 0; i < n; ++i) vertices[i] = (SDL_Vertex){points[i], c, {0, 0}};
+    for (i = 0; i < n; ++i)
+        vertices[i] = (SDL_Vertex){points[i], {c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f}, {0, 0}};
     for (i = 1; i + 1 < n; ++i) {
         indices[(i - 1) * 3] = 0;
         indices[(i - 1) * 3 + 1] = i;
         indices[(i - 1) * 3 + 2] = i + 1;
     }
-    return SDL_RenderGeometry(renderer, NULL, vertices, n, indices, (n - 2) * 3) == 0;
+    return SDL_RenderGeometry(renderer, NULL, vertices, n, indices, (n - 2) * 3);
 }
 
 static void bevel_points(SDL_FPoint p[9], SDL_FRect r, float cut)
@@ -67,7 +68,7 @@ int tv_hud_draw_panel_outline(SDL_Renderer *renderer, SDL_FRect bounds, SDL_Colo
 {
     SDL_FPoint points[9];
     bevel_points(points, (SDL_FRect){bounds.x + 2, bounds.y + 2, bounds.w - 4, bounds.h - 4}, 11);
-    return ink(renderer, color) && SDL_RenderDrawLinesF(renderer, points, 9) == 0;
+    return ink(renderer, color) && SDL_RenderLines(renderer, points, 9);
 }
 
 static int panel(SDL_Renderer *renderer, SDL_FRect r)
@@ -137,7 +138,7 @@ static int text(SDL_Renderer *renderer, float x, float y, float scale, const cha
             for (row = 0; row < 5; ++row)
                 if ((glyphs[found - chars][col] >> row) & 1)
                     pixels[count++] = (SDL_FRect){x + ((float)i * 7 + col) * scale, y + row * scale, scale, scale};
-        if (count && (!ink(renderer, c) || SDL_RenderFillRectsF(renderer, pixels, count))) return 0;
+        if (count && (!ink(renderer, c) || !SDL_RenderFillRects(renderer, pixels, count))) return 0;
     }
     return 1;
 }
@@ -184,7 +185,7 @@ static int circle(SDL_Renderer *renderer, float x, float y, float radius, SDL_Co
         double angle = i * 6.283185307179586 / 64;
         points[i] = (SDL_FPoint){x + radius * (float)cos(angle), y + radius * (float)sin(angle)};
     }
-    return ink(renderer, c) && SDL_RenderDrawLinesF(renderer, points, 65) == 0;
+    return ink(renderer, c) && SDL_RenderLines(renderer, points, 65);
 }
 
 static int radar(SDL_Renderer *renderer, SDL_FRect r, const TvHudState *state,
@@ -250,10 +251,10 @@ int tv_hud_draw(SDL_Renderer *renderer, const TvHudState *state)
                               ? &state->mission->waypoints[state->waypoint] : NULL;
     const char *target = "---";
     char buf[64];
-    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto error;
     layout = tv_hud_layout(width, height);
-    SDL_RenderGetScale(renderer, &old_x, &old_y);
-    if (SDL_RenderSetScale(renderer, layout.scale, layout.scale)) goto error;
+    SDL_GetRenderScale(renderer, &old_x, &old_y);
+    if (!SDL_SetRenderScale(renderer, layout.scale, layout.scale)) goto error;
     vitals = layout.vitals; weapon = layout.weapon; nav = layout.navigation;
     has_target = state->tunnel_active || (waypoint && tv_route_target_position(waypoint,
         state->objects, state->fighters, state->tanks, &tx, &ty, &tz));
@@ -308,7 +309,7 @@ int tv_hud_draw(SDL_Renderer *renderer, const TvHudState *state)
         || !radar(renderer, layout.radar, state, has_target, bearing)) goto restore;
     ok = 1;
 restore:
-    if (SDL_RenderSetScale(renderer, old_x, old_y)) ok = 0;
+    if (!SDL_SetRenderScale(renderer, old_x, old_y)) ok = 0;
     if (ok) return 1;
 error:
     fprintf(stderr, "Cannot draw HUD: %s\n", SDL_GetError());
@@ -321,14 +322,14 @@ int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps)
     float old_x, old_y;
     char label[32];
     TvHudLayout layout;
-    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto error;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto error;
     layout = tv_hud_layout(width, height);
-    SDL_RenderGetScale(renderer, &old_x, &old_y);
-    if (SDL_RenderSetScale(renderer, layout.scale, layout.scale)) goto error;
+    SDL_GetRenderScale(renderer, &old_x, &old_y);
+    if (!SDL_SetRenderScale(renderer, layout.scale, layout.scale)) goto error;
     snprintf(label, sizeof(label), "FPS %u", fps);
     ok = rect(renderer, layout.width / 2 - 82, layout.height - 30, 164, 20, (SDL_Color){6, 14, 13, 255})
         && text(renderer, layout.width / 2 - 76, layout.height - 24, 2, label, green);
-    if (SDL_RenderSetScale(renderer, old_x, old_y)) ok = 0;
+    if (!SDL_SetRenderScale(renderer, old_x, old_y)) ok = 0;
     if (ok) return 1;
 error:
     fprintf(stderr, "Cannot draw FPS counter: %s\n", SDL_GetError());

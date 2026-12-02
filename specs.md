@@ -18,7 +18,7 @@ Daarnaast heb je .VOX en .POD, en .TVI bestanden. Wat is de rol van deze bestand
 ### Technische details
 - We moeten leren hoe we de .POD en .VOX en .TVI bestanden uit kunnen lezen
 - In C eerst testen schrijven die de losse bestanden uit kunnen lezen
-- Daarna stapsgewijs de game implementeren via SDL2 en C
+- Daarna stapsgewijs de game implementeren via SDL3 en C
 - In een README.MD duidelijk maken dat de gebruiker ZELF de game moet aanleveren vanwege copyright.  Misschien zelfs een link plaatsen waar de game te koop is?
 - In de README.MD vermelden dat het gebouwd is voor versie 1.2 
 
@@ -68,7 +68,11 @@ gebouwen en modellen en procedureel detail voor het terrein.
   wereldrichting voor alle levels, gecombineerd met het bestaande hemellicht.
   Vlaknormalen bepalen de lichtinval; geen slagschaduwen. Tunnels, effecten en UI
   blijven ongewijzigd. Eerst in gameplay testen voordat de volgende stap begint.
-- [ ] Ambient occlusion en lokale dynamische belichting toevoegen op deze basis.
+- [x] Rechtstreeks naar SDL3 migreren, zonder bewuste wijzigingen aan beeld,
+  gameplay, menu's, invoer, audio of tunnels; sdl2-compat verwijderen.
+- [ ] Eigen 3D-renderpad met dieptebuffer en vervolgens screen-space ambient
+  occlusion toevoegen. Geen geometrisch voorgebakken AO als vervanging.
+- [ ] Lokale dynamische belichting toevoegen.
 - [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
 - [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.
 

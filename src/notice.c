@@ -63,10 +63,10 @@ static SDL_Texture *make_message(SDL_Renderer *renderer, const char *text, const
         fprintf(stderr, "Mission notice is too wide for the original display\n");
         return NULL;
     }
-    surface = SDL_CreateRGBSurfaceWithFormat(0, width + 2, FONT_HEIGHT + 2, 32, SDL_PIXELFORMAT_RGBA32);
+    surface = SDL_CreateSurface(width + 2, FONT_HEIGHT + 2, SDL_PIXELFORMAT_RGBA32);
     if (!surface) return NULL;
-    if (SDL_FillRect(surface, NULL, SDL_MapRGBA(surface->format, 0, 0, 0, 0))) {
-        SDL_FreeSurface(surface);
+    if (!SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, 0, 0, 0, 0))) {
+        SDL_DestroySurface(surface);
         return NULL;
     }
     for (i = 0; text[i]; ++i) {
@@ -80,7 +80,7 @@ static SDL_Texture *make_message(SDL_Renderer *renderer, const char *text, const
                     for (dx = -1; dx <= 1; ++dx) {
                         Uint32 *pixels = (Uint32 *)((unsigned char *)surface->pixels
                                            + (row + 1 + dy) * surface->pitch);
-                        pixels[x + (int)col + dx] = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
+                        pixels[x + (int)col + dx] = SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255);
                     }
             }
         }
@@ -89,17 +89,17 @@ static SDL_Texture *make_message(SDL_Renderer *renderer, const char *text, const
             for (col = 0; col < g->width; ++col) {
                 unsigned value = font[g->offset + row * g->width + col];
                 unsigned index = value >> 3;
-                if (value) pixels[x + col] = SDL_MapRGBA(surface->format, palette[3 * index],
+                if (value) pixels[x + col] = SDL_MapSurfaceRGBA(surface, palette[3 * index],
                                                          palette[3 * index + 1], palette[3 * index + 2], 255);
             }
         }
         x += (int)g->width;
     }
     texture = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     if (!texture) return NULL;
-    if (SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)
-        || SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)) {
+    if (!SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)
+        || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
         SDL_DestroyTexture(texture);
         return NULL;
     }
@@ -170,7 +170,7 @@ int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice
 {
     int width, height, text_width;
     SDL_Texture *texture;
-    SDL_Rect dst;
+    SDL_FRect dst;
     if (message == TV_ROUTE_NO_NOTICE) return 1;
     if (message == TV_ROUTE_TARGET_DESTROYED) {
         texture = notice->target;
@@ -197,14 +197,14 @@ int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice
         fprintf(stderr, "Unknown mission notice %d\n", (int)message);
         return 0;
     }
-    if (SDL_GetRendererOutputSize(renderer, &width, &height)) goto fail;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto fail;
     {
         double scale = fmin(width / (double)SCREEN_WIDTH, height / 200.0);
-        dst = (SDL_Rect){(width - (int)((text_width + 2) * scale)) / 2,
+        dst = (SDL_FRect){(width - (int)((text_width + 2) * scale)) / 2,
                          height / 4 - (int)scale,
                          (int)((text_width + 2) * scale), (int)((FONT_HEIGHT + 2) * scale)};
     }
-    if (SDL_RenderCopy(renderer, texture, NULL, &dst)) goto fail;
+    if (!SDL_RenderTexture(renderer, texture, NULL, &dst)) goto fail;
     return 1;
 fail:
     fprintf(stderr, "Cannot draw mission notice: %s\n", SDL_GetError());

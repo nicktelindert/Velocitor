@@ -905,7 +905,7 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
             last = k;
             break;
         }
-    if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || SDL_RenderClear(renderer)) goto error;
+    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) goto error;
     if (last == (int)flight->tunnel.count - 1) {
         const TvTunnelSegment *s = &flight->tunnel.segments[last];
         TvFlightVertex end[8];

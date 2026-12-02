@@ -1,9 +1,11 @@
+#include <SDL3/SDL_main.h>
+#include "render_readback.h"
 #include "terrain.h"
 #include "mission.h"
 #include "objects.h"
 #include "model_render.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +20,7 @@ static SDL_Texture *make_atlas(SDL_Renderer *renderer, const TvTerrain *terrain)
     SDL_Texture *texture;
     size_t i;
     int x, y;
-    surface = SDL_CreateRGBSurfaceWithFormat(0, ATLAS_SIZE, ATLAS_SIZE, 32, SDL_PIXELFORMAT_RGBA32);
+    surface = SDL_CreateSurface(ATLAS_SIZE, ATLAS_SIZE, SDL_PIXELFORMAT_RGBA32);
     if (surface == NULL) {
         fprintf(stderr, "Cannot allocate texture atlas: %s\n", SDL_GetError());
         return NULL;
@@ -39,12 +41,12 @@ static SDL_Texture *make_atlas(SDL_Renderer *renderer, const TvTerrain *terrain)
         }
     }
     texture = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     if (texture == NULL) {
         fprintf(stderr, "Cannot create texture atlas: %s\n", SDL_GetError());
         return NULL;
     }
-    if (SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest) != 0) {
+    if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot configure texture filtering: %s\n", SDL_GetError());
         SDL_DestroyTexture(texture);
         return NULL;
@@ -66,7 +68,7 @@ static SDL_Vertex vertex(const unsigned char *map, int x, int z, float u, float 
         { WIDTH / 2.0f + view->zoom * (x - z) * 1.6f + view->pan_x,
           HEIGHT / 2.0f + view->zoom * (90.0f + (x + z) * 1.05f
                                       - h * 0.075f - HEIGHT / 2.0f) + view->pan_y },
-        { 255, 255, 255, 255 },
+        { 1, 1, 1, 1 },
         { u, v }
     };
     return result;
@@ -77,7 +79,7 @@ static int draw(SDL_Renderer *renderer, const TvTerrain *terrain, SDL_Texture *a
 {
     const int count = (MAP_SIZE - 1) * (MAP_SIZE - 1) * 6;
     SDL_Vertex *vertices = malloc((size_t)count * sizeof(*vertices));
-    int sum, x, n = 0, result;
+    int sum, x, n = 0;
     if (vertices == NULL) {
         fprintf(stderr, "Cannot allocate terrain mesh\n");
         return 0;
@@ -102,11 +104,11 @@ static int draw(SDL_Renderer *renderer, const TvTerrain *terrain, SDL_Texture *a
             vertices[n++] = b; vertices[n++] = d; vertices[n++] = c;
         }
     }
-    result = SDL_SetRenderDrawColor(renderer, 12, 18, 30, 255);
-    if (result == 0) result = SDL_RenderClear(renderer);
-    if (result == 0) result = SDL_RenderGeometry(renderer, atlas, vertices, n, NULL, 0);
+    bool result = SDL_SetRenderDrawColor(renderer, 12, 18, 30, 255)
+               && SDL_RenderClear(renderer)
+               && SDL_RenderGeometry(renderer, atlas, vertices, n, NULL, 0);
     free(vertices);
-    if (result != 0) {
+    if (!result) {
         fprintf(stderr, "Terrain rendering failed: %s\n", SDL_GetError());
         return 0;
     }
@@ -128,15 +130,15 @@ static int draw_markers(SDL_Renderer *renderer, const TvTerrain *terrain,
         int sx = (int)(WIDTH / 2.0f + view->zoom * (x - z) * 1.6f + view->pan_x);
         int sy = (int)(HEIGHT / 2.0f + view->zoom * (90.0f + (x + z) * 1.05f
                                                     - h * 0.075f - HEIGHT / 2.0f) + view->pan_y);
-        SDL_Rect box = { sx - 5, sy - 5, 11, 11 };
+        SDL_FRect box = { sx - 5, sy - 5, 11, 11 };
         char number[24];
         int digit_x = sx + 8;
         const char *digit;
-        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) != 0
-            || SDL_RenderFillRect(renderer, &box) != 0) goto fail;
-        box = (SDL_Rect){ sx - 3, sy - 3, 7, 7 };
-        if (SDL_SetRenderDrawColor(renderer, 255, 215, 0, 255) != 0
-            || SDL_RenderFillRect(renderer, &box) != 0) goto fail;
+        if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+            || !SDL_RenderFillRect(renderer, &box)) goto fail;
+        box = (SDL_FRect){ sx - 3, sy - 3, 7, 7 };
+        if (!SDL_SetRenderDrawColor(renderer, 255, 215, 0, 255)
+            || !SDL_RenderFillRect(renderer, &box)) goto fail;
         snprintf(number, sizeof(number), "%zu", i + 1);
         for (digit = number; *digit; ++digit) {
             unsigned short bits = digits[*digit - '0'];
@@ -144,8 +146,8 @@ static int draw_markers(SDL_Renderer *renderer, const TvTerrain *terrain,
             for (row = 0; row < 5; ++row)
                 for (col = 0; col < 3; ++col)
                     if (bits & (1u << (14 - row * 3 - col))) {
-                        SDL_Rect pixel = {digit_x + col * 2, sy - 5 + row * 2, 2, 2};
-                        if (SDL_RenderFillRect(renderer, &pixel) != 0) goto fail;
+                        SDL_FRect pixel = {digit_x + col * 2, sy - 5 + row * 2, 2, 2};
+                        if (!SDL_RenderFillRect(renderer, &pixel)) goto fail;
                     }
             digit_x += 8;
         }
@@ -167,7 +169,7 @@ static int draw_objects(SDL_Renderer *renderer, const TvTerrain *terrain,
         int target = 0, sx, sy;
         double x, z;
         unsigned char height;
-        SDL_Rect rect;
+        SDL_FRect rect;
         for (j = 0; j < mission->waypoint_count && !target; ++j) {
             size_t k;
             for (k = 0; k < mission->waypoints[j].target_count; ++k)
@@ -180,11 +182,11 @@ static int draw_objects(SDL_Renderer *renderer, const TvTerrain *terrain,
         sx = (int)(WIDTH / 2.0 + view->zoom * (x - z) * 1.6 + view->pan_x);
         sy = (int)(HEIGHT / 2.0 + view->zoom * (90.0 + (x + z) * 1.05
                                                - height * 0.075 - HEIGHT / 2.0) + view->pan_y);
-        rect = (SDL_Rect){sx - (target ? 3 : 1), sy - (target ? 3 : 1),
+        rect = (SDL_FRect){sx - (target ? 3 : 1), sy - (target ? 3 : 1),
                           target ? 7 : 3, target ? 7 : 3};
-        if (SDL_SetRenderDrawColor(renderer, target ? 255 : 0, target ? 50 : 220,
-                                   target ? 30 : 255, 255) != 0
-            || SDL_RenderDrawRect(renderer, &rect) != 0) {
+        if (!SDL_SetRenderDrawColor(renderer, target ? 255 : 0, target ? 50 : 220,
+                                   target ? 30 : 255, 255)
+            || !SDL_RenderRect(renderer, &rect)) {
             fprintf(stderr, "Cannot render object markers: %s\n", SDL_GetError());
             return 0;
         }
@@ -221,17 +223,16 @@ static void print_mission(const TvMission *mission, const TvObjects *objects)
 
 static int check_pixels(SDL_Renderer *renderer, int show_all_objects)
 {
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = SDL_CreateSurface(WIDTH, HEIGHT, SDL_PIXELFORMAT_RGBA32);
     size_t changed = 0, colored = 0, markers = 0, targets = 0, objects = 0;
     int x, y;
     if (surface == NULL) {
         fprintf(stderr, "Cannot allocate test image: %s\n", SDL_GetError());
         return 0;
     }
-    if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32,
-                             surface->pixels, surface->pitch) != 0) {
+    if (!tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch)) {
         fprintf(stderr, "Cannot read rendered pixels: %s\n", SDL_GetError());
-        SDL_FreeSurface(surface);
+        SDL_DestroySurface(surface);
         return 0;
     }
     for (y = 0; y < HEIGHT; ++y) {
@@ -250,7 +251,7 @@ static int check_pixels(SDL_Renderer *renderer, int show_all_objects)
             }
         }
     }
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     printf("Rendered %zu terrain pixels, %zu colored pixels, %zu nav, %zu target and %zu object pixels\n",
            changed, colored, markers, targets, objects);
     if (changed < 10000 || colored < 1000 || markers < 100 || targets < 20
@@ -263,23 +264,22 @@ static int check_pixels(SDL_Renderer *renderer, int show_all_objects)
 
 static int save_image(SDL_Renderer *renderer, const char *path)
 {
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = SDL_CreateSurface(WIDTH, HEIGHT, SDL_PIXELFORMAT_RGBA32);
     int ok;
     if (surface == NULL) {
         fprintf(stderr, "Cannot allocate image: %s\n", SDL_GetError());
         return 0;
     }
-    ok = SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32,
-                              surface->pixels, surface->pitch) == 0;
-    if (ok) ok = SDL_SaveBMP(surface, path) == 0;
+    ok = tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch);
+    if (ok) ok = SDL_SaveBMP(surface, path);
     if (!ok) fprintf(stderr, "Cannot save image %s: %s\n", path, SDL_GetError());
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     return ok;
 }
 
 static int snapshot(SDL_Renderer *renderer, unsigned char *pixels)
 {
-    if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, pixels, WIDTH * 4) != 0) {
+    if (!tv_render_read_rgba(renderer, NULL, pixels, WIDTH * 4)) {
         fprintf(stderr, "Cannot read terrain pixels: %s\n", SDL_GetError());
         return 0;
     }
@@ -357,18 +357,16 @@ int main(int argc, char **argv)
     }
     printf("Loaded Arctic terrain and %zu textures from %s\n", terrain->texture_count, path);
     print_mission(&mission, &objects);
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         goto done;
     }
-    window = SDL_CreateWindow("Velocitor - Arctic terrain experiment",
-                              SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              WIDTH, HEIGHT, (check || output) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
+    window = SDL_CreateWindow("Velocitor - Arctic terrain experiment", WIDTH, HEIGHT, (check || output) ? SDL_WINDOW_HIDDEN : 0);
     if (window == NULL) {
         fprintf(stderr, "Cannot create window: %s\n", SDL_GetError());
         goto done;
     }
-    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    renderer = SDL_CreateRenderer(window, "software");
     if (renderer == NULL) {
         fprintf(stderr, "Cannot create renderer: %s\n", SDL_GetError());
         goto done;
@@ -412,11 +410,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "SDL event error: %s\n", SDL_GetError());
             goto done;
         }
-        if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN
-            && (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_q)))
+        if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN
+            && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_Q)))
             running = 0;
-        if (event.type == SDL_KEYDOWN) {
-            switch (event.key.keysym.sym) {
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            switch (event.key.key) {
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS:
                 if (view.zoom < 8.0f) { view.zoom *= 2.0f; redraw = 1; }
                 break;
@@ -428,12 +426,12 @@ int main(int argc, char **argv)
             case SDLK_UP: view.pan_y += 80; redraw = 1; break;
             case SDLK_DOWN: view.pan_y -= 80; redraw = 1; break;
             case SDLK_0: view = (View){ 1.0f, 0.0f, 0.0f }; redraw = 1; break;
-            case SDLK_o: show_all_objects = !show_all_objects; redraw = 1; break;
-            case SDLK_m: show_markers = !show_markers; redraw = 1; break;
+            case SDLK_O: show_all_objects = !show_all_objects; redraw = 1; break;
+            case SDLK_M: show_markers = !show_markers; redraw = 1; break;
             default: break;
             }
         }
-        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_EXPOSED)
+        if (event.type == SDL_EVENT_WINDOW_EXPOSED)
             redraw = 1;
         if (redraw && running) {
             if (!draw(renderer, terrain, atlas, &view)

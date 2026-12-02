@@ -2,7 +2,7 @@
 
 **Velocitor** is an independent open-source game engine and data
 compatibility project for the 1995 MS-DOS game Terminal Velocity. It is
-written in C and uses SDL2.
+written in C and uses SDL3 directly.
 
 Velocitor is an independent project name. It is not the name of the original
 game or an official release. The project is not affiliated with or
@@ -27,10 +27,11 @@ flatpak-spawn --host distrobox enter my-distrobox
 
 ## Build and test
 
-Dependencies: a C11 compiler, CMake, pkg-config, SDL2-compat 2.32 or newer,
-SDL3 with its GPU renderer, a working Vulkan driver, Vulkan development headers/
+Dependencies: a C11 compiler, CMake, pkg-config, SDL3 3.4 or newer
+with its GPU renderer, a working Vulkan driver, Vulkan development headers/
 loader, libpng, and libopenmpt (including development headers). On Fedora the added
-build packages are `vulkan-headers`, `vulkan-loader-devel` and `libpng-devel`.
+build packages include `SDL3-devel`, `vulkan-headers`, `vulkan-loader-devel`
+and `libpng-devel`. SDL2 and sdl2-compat are no longer used.
 Original textures require no AI model. Optional AI enhancement uses an external
 Real-ESRGAN Vulkan runtime; CUDA, ROCm and a shader compiler are not required.
 
@@ -46,13 +47,18 @@ real archives and performs a headless terrain-rendering test.
 `RelWithDebInfo` enables compiler optimizations while retaining debug symbols;
 use `Debug` instead when debugging without compiler optimizations.
 
-The flight viewer uses SDL2-compat's SDL3 GPU renderer with Vulkan and reports
+The flight viewer uses SDL3's GPU renderer with Vulkan and reports
 the renderer at startup. It reports an error instead of falling back to OpenGL
 or software if Vulkan is unavailable. Headless rendering tests use SDL's dummy
 video driver and software renderer.
 To also run Vulkan rendering and tunnel tests on a machine with a working
 Vulkan driver, configure with `-DTV_ENABLE_VULKAN_TESTS=ON` before running
 CTest. These tests use SDL's offscreen video driver.
+
+The SDL3 migration preserves the existing 2D geometry rendering, outdoor
+lighting and tunnel rendering. It does not yet introduce a 3D depth buffer or
+screen-space AO. Audio uses SDL3 playback streams while retaining the existing
+44.1 kHz stereo mixer, music, volume controls and pause behavior.
 
 ## Experimental terrain viewer
 
@@ -70,13 +76,13 @@ markers. To center the view on an object from the terminal legend, start with
 `--focus-object ID` (for example `--focus-object 5`). To render without displaying a window:
 
 ```sh
-SDL_VIDEODRIVER=dummy ./build/terrain_viewer --output terrain.bmp
+SDL_VIDEO_DRIVER=dummy ./build/terrain_viewer --output terrain.bmp
 ```
 
 For a model close-up without markers:
 
 ```sh
-SDL_VIDEODRIVER=dummy ./build/terrain_viewer --focus-object 5 --hide-markers --output model.bmp
+SDL_VIDEO_DRIVER=dummy ./build/terrain_viewer --focus-object 5 --hide-markers --output model.bmp
 ```
 
 The experiment reads `LEVELS\ARTIC.LVL` and its referenced 256-by-256
@@ -379,7 +385,7 @@ loads and explicit rejections (a crash is a failure, not an accepted rejection).
 Run a single full-resource probe without entering the menus:
 
 ```sh
-SDL_VIDEODRIVER=dummy ./build/flight_viewer_check --check-level --level artic3.lvl --no-sound
+SDL_VIDEO_DRIVER=dummy ./build/flight_viewer_check --check-level --level artic3.lvl --no-sound
 ```
 
 ## Experimental flight view

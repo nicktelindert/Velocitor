@@ -2,7 +2,7 @@
 #include "tv_data.h"
 #include "text_resource.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <libopenmpt/libopenmpt.h>
 #include <limits.h>
 #include <math.h>
@@ -21,13 +21,14 @@ typedef struct {
     int loop;
 } Voice;
 struct TvAudio {
-    SDL_AudioDeviceID device;
+    SDL_AudioStream *stream;
     Sound sounds[SAMPLE_COUNT];
     Voice voices[AUDIO_CHANNELS];
     unsigned hit_index;
     openmpt_module *music;
     int music_failed;
     int sound_volume, music_volume, effects_paused;
+    int stream_failed;
 };
 
 static void mix_audio(void *userdata, Uint8 *stream, int length)
@@ -67,6 +68,24 @@ static void mix_audio(void *userdata, Uint8 *stream, int length)
             out[2 * (i + j) + 1] = (Sint16)SDL_clamp(right, -32768, 32767);
         }
         i += count;
+    }
+}
+
+static void stream_audio(void *userdata, SDL_AudioStream *stream, int additional, int total)
+{
+    TvAudio *audio = userdata;
+    Sint16 buffer[1024 * 2];
+    (void)total;
+    while (additional > 0 && !audio->stream_failed) {
+        int length = SDL_min(additional, (int)sizeof(buffer));
+        length -= length % (int)(2 * sizeof(*buffer));
+        if (!length) break;
+        mix_audio(audio, (Uint8 *)buffer, length);
+        if (!SDL_PutAudioStreamData(stream, buffer, length)) {
+            fprintf(stderr, "Cannot queue mixed audio: %s\n", SDL_GetError());
+            audio->stream_failed = 1;
+        }
+        additional -= length;
     }
 }
 
@@ -114,11 +133,11 @@ static int start_music(TvAudio *audio, const char *path, const char *level)
     if (!openmpt_module_set_repeat_count(module, -1)) {
         fprintf(stderr, "Cannot loop music: %s\n", music_name); goto done;
     }
-    SDL_LockAudioDevice(audio->device);
+    SDL_LockAudioStream(audio->stream);
     if (audio->music) openmpt_module_destroy(audio->music);
     audio->music = module;
     audio->music_failed = 0;
-    SDL_UnlockAudioDevice(audio->device);
+    SDL_UnlockAudioStream(audio->stream);
     module = NULL;
     ok = 1;
 done:
@@ -146,25 +165,25 @@ int tv_audio_set_volume(TvAudio *audio, int sound, int music)
         fprintf(stderr, "Invalid audio volume: %d/%d\n", sound, music);
         return 0;
     }
-    SDL_LockAudioDevice(audio->device);
+    SDL_LockAudioStream(audio->stream);
     audio->sound_volume = sound;
     audio->music_volume = music;
-    SDL_UnlockAudioDevice(audio->device);
+    SDL_UnlockAudioStream(audio->stream);
     return 1;
 }
 
 void tv_audio_pause_effects(TvAudio *audio, int paused)
 {
-    SDL_LockAudioDevice(audio->device);
+    SDL_LockAudioStream(audio->stream);
     audio->effects_paused = paused;
-    SDL_UnlockAudioDevice(audio->device);
+    SDL_UnlockAudioStream(audio->stream);
 }
 
 void tv_audio_stop_effects(TvAudio *audio)
 {
-    SDL_LockAudioDevice(audio->device);
+    SDL_LockAudioStream(audio->stream);
     SDL_memset(audio->voices, 0, sizeof(audio->voices));
-    SDL_UnlockAudioDevice(audio->device);
+    SDL_UnlockAudioStream(audio->stream);
 }
 
 static int load_sound(const char *path, const TvPod *pod, const char *name, Sound *sound)
@@ -174,8 +193,8 @@ static int load_sound(const char *path, const TvPod *pod, const char *name, Soun
     SDL_AudioSpec spec;
     Uint8 *wav = NULL;
     Uint32 length = 0;
-    SDL_AudioCVT cvt;
-    int ok = 0, result;
+    const SDL_AudioSpec desired = {.freq = SAMPLE_RATE, .format = SDL_AUDIO_S16, .channels = 2};
+    int ok = 0, converted_length;
     if (!entry || !entry->size || entry->size > INT_MAX) {
         fprintf(stderr, "Missing or invalid sound: %s\n", name);
         return 0;
@@ -185,28 +204,17 @@ static int load_sound(const char *path, const TvPod *pod, const char *name, Soun
     if (!tv_pod_read_entry(path, entry, data, entry->size)) {
         fprintf(stderr, "Cannot read sound: %s\n", name); goto done;
     }
-    if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(data, (int)entry->size), 1, &spec, &wav, &length)) {
+    if (!SDL_LoadWAV_IO(SDL_IOFromConstMem(data, (int)entry->size), 1, &spec, &wav, &length)) {
         fprintf(stderr, "Cannot decode sound %s: %s\n", name, SDL_GetError()); goto done;
     }
-    result = SDL_BuildAudioCVT(&cvt, spec.format, spec.channels, spec.freq,
-                               AUDIO_S16SYS, 2, SAMPLE_RATE);
-    if (result < 0 || length > INT_MAX || (size_t)length > (size_t)INT_MAX / (size_t)cvt.len_mult) {
+    if (length > INT_MAX || !SDL_ConvertAudioSamples(&spec, wav, (int)length,
+                                                     &desired, &sound->data, &converted_length)) {
         fprintf(stderr, "Cannot convert sound %s: %s\n", name, SDL_GetError()); goto done;
     }
-    cvt.len = (int)length;
-    cvt.buf = malloc((size_t)length * (size_t)cvt.len_mult);
-    if (!cvt.buf) { fprintf(stderr, "Cannot allocate converted sound: %s\n", name); goto done; }
-    SDL_memcpy(cvt.buf, wav, length);
-    if (SDL_ConvertAudio(&cvt) < 0) {
-        fprintf(stderr, "Cannot convert sound %s: %s\n", name, SDL_GetError());
-        free(cvt.buf);
-        goto done;
-    }
-    sound->data = cvt.buf;
-    sound->length = (Uint32)cvt.len_cvt;
+    sound->length = (Uint32)converted_length;
     ok = 1;
 done:
-    SDL_FreeWAV(wav);
+    SDL_free(wav);
     free(data);
     return ok;
 }
@@ -226,7 +234,7 @@ TvAudio *tv_audio_load(const char *path)
     int i;
     if (!audio) { fprintf(stderr, "Cannot allocate audio\n"); return NULL; }
     audio->sound_volume = audio->music_volume = 100;
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         fprintf(stderr, "Cannot initialize audio: %s\n", SDL_GetError()); goto fail;
     }
     if (!tv_pod_read(path, &pod)) {
@@ -236,14 +244,13 @@ TvAudio *tv_audio_load(const char *path)
         if (!load_sound(path, &pod, names[i], &audio->sounds[i])) goto fail;
     tv_pod_free(&pod);
     desired.freq = SAMPLE_RATE;
-    desired.format = AUDIO_S16SYS;
+    desired.format = SDL_AUDIO_S16;
     desired.channels = 2;
-    desired.samples = 1024;
-    desired.callback = mix_audio;
-    desired.userdata = audio;
-    audio->device = SDL_OpenAudioDevice(NULL, 0, &desired, NULL, 0);
-    if (!audio->device) { fprintf(stderr, "Cannot open audio device: %s\n", SDL_GetError()); goto fail; }
-    SDL_PauseAudioDevice(audio->device, 0);
+    audio->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired, stream_audio, audio);
+    if (!audio->stream) { fprintf(stderr, "Cannot open audio stream: %s\n", SDL_GetError()); goto fail; }
+    if (!SDL_ResumeAudioStreamDevice(audio->stream)) {
+        fprintf(stderr, "Cannot start audio stream: %s\n", SDL_GetError()); goto fail;
+    }
     return audio;
 fail:
     tv_pod_free(&pod);
@@ -253,9 +260,9 @@ fail:
 
 static void play(TvAudio *audio, int voice, int sample, int left, int right)
 {
-    SDL_LockAudioDevice(audio->device);
+    SDL_LockAudioStream(audio->stream);
     audio->voices[voice] = (Voice){&audio->sounds[sample], 0, left, right, 0};
-    SDL_UnlockAudioDevice(audio->device);
+    SDL_UnlockAudioStream(audio->stream);
 }
 
 void tv_audio_play_ion_shot(TvAudio *audio) { play(audio, 0, 8, 63, 63); }
@@ -265,7 +272,7 @@ void tv_audio_play_electric(TvAudio *audio) { play(audio, 2, 14, 63, 63); }
 void tv_audio_play_departure(TvAudio *audio) { play(audio, 3, 15, 63, 63); }
 void tv_audio_afterburner(TvAudio *audio, int active)
 {
-    SDL_LockAudioDevice(audio->device);
+    SDL_LockAudioStream(audio->stream);
     if (active) {
         audio->voices[3] = (Voice){&audio->sounds[11], 0, 63, 63, 1};
         audio->voices[1] = (Voice){&audio->sounds[10], 0, 63, 63, 0};
@@ -273,7 +280,7 @@ void tv_audio_afterburner(TvAudio *audio, int active)
         audio->voices[3] = (Voice){0};
         audio->voices[1] = (Voice){&audio->sounds[12], 0, 63, 63, 0};
     }
-    SDL_UnlockAudioDevice(audio->device);
+    SDL_UnlockAudioStream(audio->stream);
 }
 
 void tv_audio_play_projectile(TvAudio *audio, int type, double x, double z,
@@ -302,8 +309,8 @@ void tv_audio_free(TvAudio *audio)
 {
     int i;
     if (!audio) return;
-    if (audio->device) SDL_CloseAudioDevice(audio->device);
+    if (audio->stream) SDL_DestroyAudioStream(audio->stream);
     if (audio->music) openmpt_module_destroy(audio->music);
-    for (i = 0; i < SAMPLE_COUNT; ++i) free(audio->sounds[i].data);
+    for (i = 0; i < SAMPLE_COUNT; ++i) SDL_free(audio->sounds[i].data);
     free(audio);
 }
