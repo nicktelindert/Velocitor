@@ -361,6 +361,159 @@ static int check_ao_corner(SDL_Renderer *renderer, TvFlightCamera camera)
     return 1;
 }
 
+static int fog_capture(SDL_Renderer *renderer, TvFlightCamera camera, const TvGpuFog *fog,
+                        double depth, int portal, unsigned char rgba[4])
+{
+    const double aperture[] = {0, 0, 1, .9};
+    CHECK(begin(renderer, &camera));
+    if (fog)
+        CHECK(tv_gpu_scene_volumetric_fog(camera.gpu, (float)tv_flight_projection(&camera).focal, fog));
+    if (portal) camera.depth_plane = aperture;
+    if (depth > 0) CHECK(quad(renderer, &camera, NULL, depth, depth, (SDL_Color){200, 80, 30, 255}));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){camera.width / 2, camera.height / 2, 1, 1}, rgba, 4));
+    return 1;
+}
+
+static int check_fog(SDL_Renderer *renderer, TvFlightCamera camera, SDL_Texture *masked)
+{
+    unsigned char rgba[4], near[4], high[4], first[4], translated[4];
+    TvGpuFog fog = {
+        .camera_density = {0, 0, 0, .4},
+        .right_height = {1, 0, 0, -100}, .up_falloff = {0, 1, 0, 0},
+        .forward_haze = {0, 0, 1, .25}, .color_distance = {.2, .4, .6, 8},
+        .sky_variation = {1, 1, 1, 0}, .sun = {-.48, .8, .36, 0}
+    };
+    const unsigned char surface[] = {200, 80, 30};
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    double focal = tv_flight_projection(&camera).focal;
+    double distance = 1.2 * sqrt(1 + .5 / (focal * focal));
+    double transmittance = exp(-.5 * distance);
+    for (int c = 0; c < 3; ++c) {
+        int expected = (int)lround(surface[c] * transmittance + fog.color_distance[c] * 255 * (1 - transmittance));
+        CHECK(abs((int)rgba[c] - expected) <= 1);
+    }
+    CHECK(rgba[3] == 255);
+    CHECK(fog_capture(renderer, camera, &fog, .3, 0, near));
+    CHECK(near[0] > rgba[0] && near[2] < rgba[2]);
+    CHECK(fog_capture(renderer, camera, &fog, 0, 0, rgba));
+    const unsigned char sky[] = {3, 5, 80};
+    for (int c = 0; c < 3; ++c) {
+        int expected = (int)lround(sky[c] * exp(-4) + fog.color_distance[c] * 255 * (1 - exp(-4)));
+        CHECK(abs((int)rgba[c] - expected) <= 1);
+    }
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 1, rgba));
+    CHECK(!memcmp(rgba, surface, 3));
+    fog.camera_density[3] = 0;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    CHECK(!memcmp(rgba, surface, 3));
+    CHECK(fog_capture(renderer, camera, NULL, 1.2, 0, rgba));
+    CHECK(!memcmp(rgba, surface, 3));
+    fog.camera_density[3] = .4;
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, masked, 1.2, 1.2, (SDL_Color){255, 255, 255, 255}));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){148, 96, 1, 1}, near, 4));
+    CHECK(begin(renderer, &camera));
+    CHECK(tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, &fog));
+    CHECK(quad(renderer, &camera, masked, 1.2, 1.2, (SDL_Color){255, 255, 255, 255}));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){148, 96, 1, 1}, rgba, 4));
+    double mask_distance = 1.2 * sqrt(1 + (20.5 * 20.5 + .25) / (focal * focal));
+    for (int c = 0; c < 3; ++c) {
+        int expected = (int)lround(near[c] * exp(-.5 * mask_distance)
+            + fog.color_distance[c] * 255 * (1 - exp(-.5 * mask_distance)));
+        CHECK(abs((int)rgba[c] - expected) <= 1);
+    }
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){108, 96, 1, 1}, rgba, 4));
+    for (int c = 0; c < 3; ++c) {
+        int expected = (int)lround(sky[c] * exp(-4) + fog.color_distance[c] * 255 * (1 - exp(-4)));
+        CHECK(abs((int)rgba[c] - expected) <= 1);
+    }
+    fog.up_falloff[3] = .65;
+    fog.right_height[3] = 0;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, near));
+    fog.camera_density[1] = 4;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, high));
+    CHECK(high[0] > near[0] + 20);
+    fog.camera_density[1] = -1;
+    fog.forward_haze[1] = .8;
+    fog.forward_haze[2] = .6;
+    fog.up_falloff[1] = .6;
+    fog.up_falloff[2] = -.8;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    double optical_depth = 0, scattered[3] = {0}, transmission = 1;
+    double view_x = .5 / focal, view_y = -.5 / focal;
+    double view_length = sqrt(1 + view_x * view_x + view_y * view_y);
+    double ray_y = (.6 * view_y + .8) / view_length;
+    double step = distance / 4096;
+    for (int i = 0; i < 4096; ++i) {
+        double height = -1 + ray_y * (i + .5) * step;
+        double extinction = .4 * (.25 + exp(fmax(-12, fmin(0, -height * .65))));
+        double segment = exp(-extinction * step);
+        double blend = fmax(0, fmin(1, (height + 1) / 4));
+        double sky = .85 + .15 * blend * blend * (3 - 2 * blend);
+        for (int c = 0; c < 3; ++c)
+            scattered[c] += transmission * (1 - segment) * fog.color_distance[c] * sky;
+        transmission *= segment;
+        optical_depth += extinction * step;
+    }
+    for (int c = 0; c < 3; ++c) {
+        int expected = (int)lround(surface[c] * exp(-optical_depth) + 255 * scattered[c]);
+        CHECK(abs((int)rgba[c] - expected) <= 1);
+    }
+    fog.forward_haze[1] = 0; fog.forward_haze[2] = 1;
+    fog.up_falloff[1] = 1; fog.up_falloff[2] = 0;
+    fog.camera_density[1] = 0;
+    fog.sky_variation[3] = .4;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, first));
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    CHECK(!memcmp(rgba, first, 4));
+    fog.camera_density[0] = 1.25;
+    fog.camera_density[2] = .7;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, translated));
+    CHECK(memcmp(first, translated, 3));
+    fog.camera_density[0] += 256;
+    fog.camera_density[2] -= 256;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    for (int c = 0; c < 3; ++c) CHECK(abs((int)rgba[c] - translated[c]) <= 1);
+    fog.sun[3] = .2;
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    CHECK(rgba[0] >= translated[0] && rgba[2] > translated[2]);
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)
+        && SDL_RenderFillRect(renderer, &(SDL_FRect){120, 88, 16, 16}));
+    CHECK(pixel(renderer, 128, 96, (SDL_Color){255, 255, 255, 255}));
+    CHECK(!tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, &fog));
+    CHECK(begin(renderer, &camera));
+    CHECK(!tv_gpu_scene_volumetric_fog(camera.gpu, 0, &fog));
+    CHECK(!tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, NULL));
+    fog.camera_density[3] = NAN;
+    CHECK(!tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, &fog));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    fog.camera_density[3] = .4;
+    camera.width = 127; camera.height = 191;
+    CHECK(SDL_SetRenderViewport(renderer, &(SDL_Rect){0, 0, 127, 191}));
+    CHECK(fog_capture(renderer, camera, &fog, 1.2, 0, rgba));
+    CHECK(rgba[0] < surface[0] && rgba[2] > surface[2]);
+    CHECK(SDL_SetRenderViewport(renderer, NULL));
+    camera.width = 128; camera.height = 192;
+    for (int view = 0; view < 2; ++view) {
+        CHECK(SDL_SetRenderViewport(renderer, &(SDL_Rect){view * 128, 0, 128, 192}));
+        CHECK(tv_gpu_scene_begin(camera.gpu, 128, 192));
+        CHECK(tv_gpu_scene_volumetric_fog(camera.gpu, (float)tv_flight_projection(&camera).focal, &fog));
+        CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
+        CHECK(quad(renderer, &camera, NULL, 1.2, 1.2, (SDL_Color){200, 80, 30, 255}));
+        CHECK(tv_gpu_scene_end(camera.gpu));
+    }
+    CHECK(SDL_SetRenderViewport(renderer, NULL));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){64, 96, 1, 1}, rgba, 4));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){192, 96, 1, 1}, first, 4));
+    CHECK(!memcmp(rgba, first, 4));
+    puts("GPU fog: analytic Beer-Lambert extinction/scattering, ray termination, sky, height, spatial variation, "
+         "world wrap, sun, zero density, reset, portal and HUD exclusion");
+    return 1;
+}
+
 int main(void)
 {
     SDL_Window *window = NULL;
@@ -385,7 +538,7 @@ int main(void)
         && check_mask(renderer, camera, masked) && check_portal(renderer, camera)
         && check_clipping(renderer, camera) && check_composition(renderer, camera)
         && check_depth(renderer, rotated) && check_ao(renderer, camera)
-        && check_ao_corner(renderer, camera);
+        && check_ao_corner(renderer, camera) && check_fog(renderer, camera, masked);
 done:
     if (!ok) fprintf(stderr, "GPU scene test failed: %s\n", SDL_GetError());
     SDL_DestroyTexture(strip); SDL_DestroyTexture(masked);

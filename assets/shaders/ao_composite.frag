@@ -23,7 +23,7 @@ void main()
     color = texelFetch(color_image, full_pixel, 0);
     float depth = texelFetch(depth_image, full_pixel, 0).r;
     vec4 normal = texelFetch(normal_image, full_pixel, 0);
-    if (depth <= 0.0 || normal.w < 0.5) return;
+    if (depth <= 0.0 || normal.w < 0.5 || normal.w > 1.5) return;
     vec3 center = position(uv, depth);
     if (center.z >= 64.0 / 17.0) return;
     vec2 size = vec2(textureSize(ao_image, 0));
@@ -36,7 +36,7 @@ void main()
         vec2 coord = (vec2(source_pixel) + 0.5) / vec2(full_size);
         float sample_depth = texelFetch(depth_image, source_pixel, 0).r;
         vec4 sample_normal = texelFetch(normal_image, source_pixel, 0);
-        if (sample_depth <= 0.0 || sample_normal.w < 0.5) continue;
+        if (sample_depth <= 0.0 || sample_normal.w < 0.5 || sample_normal.w > 1.5) continue;
         vec3 delta = position(coord, sample_depth) - center;
         float weight = exp(-float(x * x + y * y) * 0.6)
             * pow(max(0.0, dot(normal.xyz, sample_normal.xyz)), 16.0)

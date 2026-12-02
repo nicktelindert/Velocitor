@@ -30,7 +30,7 @@ foreach(stage vert frag)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/flight.${stage}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
-foreach(shader ao.vert ao.frag ao_composite.frag)
+foreach(shader ao.vert ao.frag ao_composite.frag fog.frag)
     string(REPLACE "." "_" symbol "${shader}")
     set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.h")
     add_custom_command(OUTPUT "${shader_header}"

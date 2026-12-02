@@ -22,6 +22,7 @@ typedef struct {
 } TvFlightProjection;
 
 TvFlightProjection tv_flight_projection(const TvFlightCamera *camera);
+TvGpuFog tv_flight_atmosphere(const TvFlightCamera *camera, const TvTerrain *terrain);
 
 typedef int (*TvFlightCollision)(void *context, const TvFlightCamera *previous,
                                   TvFlightCamera *position, int32_t damage);

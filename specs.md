@@ -87,7 +87,13 @@ terrein, gebouwen en modellen en aanvullend procedureel detail voor het terrein.
   effecten/pickups/projectielen blijven uitgesloten. Geen geometrisch voorgebakken AO.
   Eerst in gameplay testen voordat de volgende stap begint.
 - [ ] Lokale dynamische belichting toevoegen.
-- [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
+- [x] Echte volumetrische buitenmist ter vervanging van de GPU-paletmist:
+  kijkstraalintegratie van dichtheid, uitdoving en enkelvoudige lichtverstrooiing,
+  met hoogtemist, vaste ruimtelijke variatie en levelkleuren. Hemellicht en de
+  bestaande zon belichten het volume; terrein, modellen en lucht delen dezelfde
+  atmosfeer. AO wordt ervoor toegepast. Tunnels, tunnelmonden, HUD en achteraf
+  samengestelde 2D-effecten blijven ongewijzigd. Nog geen afgeschermde zonnestralen
+  zonder slagschaduwen. Eerst in gameplay testen voordat de volgende stap begint.
 - [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.
 
 ### TODO: performance (laagste prioriteit)

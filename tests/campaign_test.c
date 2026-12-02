@@ -3,6 +3,7 @@
 #include "tunnel.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,15 @@ int main(int argc, char **argv)
             const TvVoxEntry *entry = tv_campaign_current(&campaign);
             TvTunnelPortals tunnels = {0};
             CHECK(entry && tv_terrain_load_level("TV/CDROM.POD", entry->level_name, terrain));
+            CHECK(!terrain->atmosphere.enabled);
+            CHECK(tv_terrain_load_fog("TV/CDROM.POD", entry->level_name, terrain));
+            const unsigned char sky[4096] = {0};
+            tv_terrain_skylight(terrain, sky, terrain->palette);
+            CHECK(terrain->atmosphere.enabled);
+            CHECK(terrain->atmosphere.height >= 0 && terrain->atmosphere.height <= 255.0 / 32);
+            for (int c = 0; c < 3; ++c)
+                CHECK(isfinite(terrain->atmosphere.color[c]) && terrain->atmosphere.color[c] >= 0
+                    && terrain->atmosphere.color[c] <= 1);
             CHECK(tv_tunnel_portals_load("TV/CDROM.POD", entry->level_name, &tunnels));
             printf("%s: %zu portals\n", entry->level_name, tunnels.count);
             portals += tunnels.count;

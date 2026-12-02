@@ -66,7 +66,23 @@ static int check_skylight(void)
     CHECK(terrain->textures);
     palette[0] = 100; palette[1] = 150; palette[2] = 200;
     terrain->palette[0] = 40; terrain->palette[1] = 100; terrain->palette[2] = 20;
+    memset(terrain->heights, 64, sizeof(terrain->heights));
     tv_terrain_skylight(terrain, sky_pixels, palette);
+    CHECK(!terrain->atmosphere.enabled && terrain->atmosphere.height == 2);
+    for (int c = 0; c < 3; ++c)
+        CHECK(fabs(terrain->atmosphere.color[c] - (.8 * terrain->palette[c] + .2 * palette[c]) / 255.0) < 1e-12);
+    TvFlightCamera atmosphere_camera = {.x = -.1, .y = 3, .z = 256.1,
+        .yaw = .7, .pitch = -.23, .roll = .4};
+    TvGpuFog atmosphere = tv_flight_atmosphere(&atmosphere_camera, terrain);
+    CHECK(fabs(atmosphere.camera_density[0] - 255.9) < 1e-5);
+    CHECK(fabs(atmosphere.camera_density[2] - .1) < 1e-5);
+    CHECK(atmosphere.right_height[3] == 2);
+    const float *axes[] = {atmosphere.right_height, atmosphere.up_falloff, atmosphere.forward_haze};
+    for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) {
+        double dot = 0;
+        for (int c = 0; c < 3; ++c) dot += axes[a][c] * axes[b][c];
+        CHECK(fabs(dot - (a == b ? 1 : 0)) < 1e-6);
+    }
     CHECK(terrain->light.enabled && terrain->light.sky[2] == 1);
     CHECK(terrain->light.sunlight == .35);
     CHECK(terrain->light.sky[0] < terrain->light.sky[1] && terrain->light.sky[1] < terrain->light.sky[2]);

@@ -33,6 +33,17 @@ void tv_terrain_skylight(TvTerrain *terrain, const unsigned char sky_pixels[4096
     }
     terrain->light.sunlight = .35;
     terrain->light.enabled = 1;
+    double fog[3] = {0}, height = 0;
+    for (size_t i = 0; i < TV_MAP_SIZE * TV_MAP_SIZE; ++i) {
+        const unsigned char *tile = terrain->textures + terrain->tiles[i] * 4096;
+        unsigned index = terrain->fog[(TV_FOG_LEVELS - 1) * 256 + tile[(i * 73) % 4096]];
+        for (int c = 0; c < 3; ++c) fog[c] += terrain->palette[index * 3 + c];
+        height += terrain->heights[i] / 32.0;
+    }
+    for (int c = 0; c < 3; ++c)
+        terrain->atmosphere.color[c] = (.8 * fog[c] / (TV_MAP_SIZE * TV_MAP_SIZE)
+                                       + .2 * sky[c] / 4096) / 255.0;
+    terrain->atmosphere.height = height / (TV_MAP_SIZE * TV_MAP_SIZE);
 }
 
 double tv_terrain_height(const TvTerrain *terrain, double x, double z)
@@ -123,6 +134,7 @@ int tv_terrain_load_fog(const char *path, const char *level_name, TvTerrain *ter
     }
     if (!tv_resource_name(name, "FOG\\", line)
         || !read_resource(path, &pod, name, terrain->fog, sizeof(terrain->fog))) goto done;
+    terrain->atmosphere.enabled = 1;
     ok = 1;
 done:
     free(level.data);

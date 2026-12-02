@@ -165,6 +165,7 @@ int main(void)
     fog[256 + 42] = 123;
     CHECK(write_pod(path, fog_resources, sizeof(fog_resources) / sizeof(fog_resources[0])));
     CHECK(tv_terrain_load_fog(path, "other.lvl", terrain));
+    CHECK(terrain->atmosphere.enabled);
     CHECK(terrain->fog[256 + 42] == 123);
     fog_resources[1].size--;
     CHECK(write_pod(path, fog_resources, sizeof(fog_resources) / sizeof(fog_resources[0])));

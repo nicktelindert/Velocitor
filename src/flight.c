@@ -13,6 +13,30 @@ TvFlightProjection tv_flight_projection(const TvFlightCamera *camera)
     return (TvFlightProjection){camera->width > 0 ? camera->width : 1024, height, height * 330.0 / 768.0};
 }
 
+TvGpuFog tv_flight_atmosphere(const TvFlightCamera *camera, const TvTerrain *terrain)
+{
+    double cy = cos(camera->yaw), sy = sin(camera->yaw);
+    double cp = cos(camera->pitch), sp = sin(camera->pitch);
+    double cr = cos(camera->roll), sr = sin(camera->roll);
+    TvGpuFog fog = {
+        .camera_density = {(float)(camera->x - floor(camera->x / 256) * 256),
+                           (float)camera->y,
+                           (float)(camera->z - floor(camera->z / 256) * 256), .32f},
+        .right_height = {(float)(cy * cr - sy * sp * sr), (float)(cp * sr),
+                         (float)(-sy * cr - cy * sp * sr), (float)terrain->atmosphere.height},
+        .up_falloff = {(float)(-sy * sp * cr - cy * sr), (float)(cp * cr),
+                       (float)(-cy * sp * cr + sy * sr), .65f},
+        .forward_haze = {(float)(sy * cp), (float)sp, (float)(cy * cp), .12f},
+        .color_distance = {(float)terrain->atmosphere.color[0], (float)terrain->atmosphere.color[1],
+                           (float)terrain->atmosphere.color[2], 8.f},
+        .sky_variation = {(float)terrain->light.sky[0], (float)terrain->light.sky[1],
+                          (float)terrain->light.sky[2], .22f},
+        .sun = {-.48f, .8f, .36f,
+                terrain->light.enabled ? (float)terrain->light.sunlight * .35f : 0}
+    };
+    return fog;
+}
+
 SDL_Color tv_flight_light_color(const TvOutdoorLight *light, const TvFlightVertex points[3],
                                 SDL_Color color, double fog)
 {
@@ -157,6 +181,7 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
     if (max_depth < near_clip(camera)) return 1;
     first = tv_flight_fog_level(min_depth);
     last = tv_flight_fog_level(max_depth);
+    if (camera->gpu) first = last = 0;
     for (level = first; level <= last; ++level) {
         TvFlightVertex a[8], b[8];
         size_t n = 3;
@@ -165,7 +190,7 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
             n = clip_depth(camera, a, n, b, 64.0 / (32 - level), 1);
             for (i = 0; (size_t)i < n; ++i) a[i] = b[i];
         }
-        if (level < TV_FOG_LEVELS - 1 && n)
+        if (level < TV_FOG_LEVELS - 1 && n && !camera->gpu)
             n = clip_depth(camera, a, n, b, 64.0 / (31 - level), 0);
         else
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
@@ -527,7 +552,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                     ? (float)(.001 * (nz - nx * view.width / (2 * focal)
                                           + ny * view.height / (2 * focal)) / distance) : 0.f},
                 {(float)p.x, (float)p.y, (float)p.z,
-                 camera->light && !camera->depth_plane ? 1.f : 0.f}
+                 camera->depth_plane ? 0.f : camera->light ? 1.f : 2.f}
             };
         }
         return tv_gpu_scene_polygon(camera->gpu, tv_texture_resolve(texture), vertices, n);

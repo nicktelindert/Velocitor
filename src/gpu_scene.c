@@ -13,6 +13,7 @@
 #include "ao_vert.h"
 #include "ao_frag.h"
 #include "ao_composite_frag.h"
+#include "fog_frag.h"
 
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
@@ -25,10 +26,10 @@ typedef struct {
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
-    SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline;
+    SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
     SDL_GPUSampler *sampler;
     SDL_GPUTexture *depth, *normal, *ao;
-    SDL_Texture *color, *composite, *white;
+    SDL_Texture *color, *composite, *fogged, *white;
     SDL_GPUBuffer *buffer;
     SDL_GPUTransferBuffer *transfer;
     TvGpuVertex *vertices;
@@ -37,6 +38,8 @@ struct TvGpuScene {
     Uint32 buffer_size;
     int width, height, active;
     float ao_focal;
+    float fog_focal;
+    TvGpuFog fog;
 };
 
 static int gpu_error(const char *operation)
@@ -235,7 +238,9 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         sizeof(tv_ao_frag_shader), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
     scene->composite_pipeline = postprocess_pipeline(scene->device, tv_ao_composite_frag_shader,
         sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    if (!scene->pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline
+    scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
+        sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    if (!scene->pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -261,6 +266,7 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
         SDL_ClearProperty(SDL_GetRendererProperties(scene->renderer), SCENE_PROPERTY);
     SDL_DestroyTexture(scene->color);
     SDL_DestroyTexture(scene->composite);
+    SDL_DestroyTexture(scene->fogged);
     SDL_DestroyTexture(scene->white);
     if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
     if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
@@ -271,6 +277,7 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
+    if (scene->fog_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->fog_pipeline);
     free(scene->vertices);
     free(scene->draws);
     free(scene);
@@ -296,31 +303,38 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
         SDL_Texture *color = gpu ? wrap_texture(scene->renderer, scene->device, gpu, width, height) : NULL;
         gpu = SDL_CreateGPUTexture(scene->device, &info);
         SDL_Texture *composite = gpu ? wrap_texture(scene->renderer, scene->device, gpu, width, height) : NULL;
+        gpu = SDL_CreateGPUTexture(scene->device, &info);
+        SDL_Texture *fogged = gpu ? wrap_texture(scene->renderer, scene->device, gpu, width, height) : NULL;
         info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
         SDL_GPUTexture *normal = SDL_CreateGPUTexture(scene->device, &info);
         info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
         info.width = (width + 1) / 2; info.height = (height + 1) / 2;
         SDL_GPUTexture *ao = SDL_CreateGPUTexture(scene->device, &info);
-        if (!depth || !color || !composite || !normal || !ao
+        if (!depth || !color || !composite || !fogged || !normal || !ao
             || !SDL_SetTextureBlendMode(color, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
             || !SDL_SetTextureScaleMode(color, SDL_SCALEMODE_NEAREST)
             || !SDL_SetTextureBlendMode(composite, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
-            || !SDL_SetTextureScaleMode(composite, SDL_SCALEMODE_NEAREST)) {
+            || !SDL_SetTextureScaleMode(composite, SDL_SCALEMODE_NEAREST)
+            || !SDL_SetTextureBlendMode(fogged, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
+            || !SDL_SetTextureScaleMode(fogged, SDL_SCALEMODE_NEAREST)) {
             gpu_error("Cannot resize 3D targets");
             if (depth) SDL_ReleaseGPUTexture(scene->device, depth);
             if (normal) SDL_ReleaseGPUTexture(scene->device, normal);
             if (ao) SDL_ReleaseGPUTexture(scene->device, ao);
             SDL_DestroyTexture(color);
             SDL_DestroyTexture(composite);
+            SDL_DestroyTexture(fogged);
             return 0;
         }
         SDL_DestroyTexture(scene->color);
         SDL_DestroyTexture(scene->composite);
+        SDL_DestroyTexture(scene->fogged);
         if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
         if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
         if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
         scene->color = color;
         scene->composite = composite;
+        scene->fogged = fogged;
         scene->depth = depth;
         scene->normal = normal;
         scene->ao = ao;
@@ -328,6 +342,7 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
     }
     scene->vertex_count = scene->draw_count = 0;
     scene->ao_focal = 0;
+    scene->fog_focal = 0;
     scene->active = 1;
     return 1;
 }
@@ -339,6 +354,31 @@ int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal)
         return gpu_error("Cannot configure screen-space AO");
     }
     scene->ao_focal = focal;
+    return 1;
+}
+
+int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *fog)
+{
+    if (!scene->active || !isfinite(focal) || focal <= 0 || !fog) {
+        SDL_SetError("Volumetric fog requires an active scene, projection and atmosphere");
+        return gpu_error("Cannot configure volumetric fog");
+    }
+    const float *vectors[] = {fog->camera_density, fog->right_height, fog->up_falloff,
+        fog->forward_haze, fog->color_distance, fog->sky_variation, fog->sun};
+    for (size_t i = 0; i < SDL_arraysize(vectors); ++i) for (int c = 0; c < 4; ++c) {
+        if (!isfinite(vectors[i][c])) {
+            SDL_SetError("Non-finite volumetric fog parameters");
+            return gpu_error("Cannot configure volumetric fog");
+        }
+    }
+    if (fog->camera_density[3] < 0 || fog->up_falloff[3] < 0 || fog->forward_haze[3] < 0
+        || fog->color_distance[3] <= 0 || fog->sky_variation[3] < 0 || fog->sky_variation[3] > 1
+        || fog->sun[3] < 0) {
+        SDL_SetError("Invalid volumetric fog density, falloff, range or lighting");
+        return gpu_error("Cannot configure volumetric fog");
+    }
+    scene->fog_focal = focal;
+    scene->fog = *fog;
     return 1;
 }
 
@@ -475,12 +515,37 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
     }
+    SDL_Texture *result = scene->ao_focal > 0 ? scene->composite : scene->color;
+    if (scene->fog_focal > 0) {
+        struct {
+            float projection[4];
+            TvGpuFog fog;
+        } uniforms = {
+            {scene->width / (2 * scene->fog_focal), scene->height / (2 * scene->fog_focal), 0, 0},
+            scene->fog
+        };
+        SDL_GPUColorTargetInfo target = {
+            .texture = native_texture(scene->fogged), .load_op = SDL_GPU_LOADOP_DONT_CARE,
+            .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
+        };
+        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+        if (!pass) goto done;
+        SDL_BindGPUGraphicsPipeline(pass, scene->fog_pipeline);
+        SDL_GPUTextureSamplerBinding samples[] = {
+            {native_texture(result), scene->sampler}, {scene->depth, scene->sampler},
+            {scene->normal, scene->sampler}
+        };
+        SDL_BindGPUFragmentSamplers(pass, 0, samples, SDL_arraysize(samples));
+        SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof(uniforms));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        result = scene->fogged;
+    }
     ok = SDL_SubmitGPUCommandBuffer(commands);
     commands = NULL;
     if (ok) {
         SDL_FRect destination = {0, 0, scene->width, scene->height};
-        ok = SDL_RenderTexture(scene->renderer, scene->ao_focal > 0 ? scene->composite : scene->color,
-                               NULL, &destination);
+        ok = SDL_RenderTexture(scene->renderer, result, NULL, &destination);
     }
 done:
     if (commands) SDL_CancelGPUCommandBuffer(commands);

@@ -175,6 +175,7 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
     SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
     int max_texture_size = (int)SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
     int columns = 16, passes = tv_texture_available() ? 2 : 1, original_ready = 0;
+    if (tv_gpu_scene_get(renderer)) fog_enabled = 0;
     if (!properties) return NULL;
     if (passes == 2) {
         columns = max_texture_size ? max_texture_size / (TV_TILE_SIZE * 4) : 64;
@@ -359,6 +360,10 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     if (view.gpu && !tv_gpu_scene_begin(view.gpu, width, height)) return 0;
     if (view.gpu && ambient_occlusion
         && !tv_gpu_scene_ambient_occlusion(view.gpu, (float)projection.focal)) return 0;
+    if (view.gpu && terrain->atmosphere.enabled) {
+        TvGpuFog fog = tv_flight_atmosphere(&view, terrain);
+        if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
+    }
     if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
     for (sy = sky_top; sy <= sky_bottom; ++sy) {
         for (sx = sky_left; sx <= sky_right; ++sx) {
@@ -915,6 +920,8 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     object.definition = (int32_t)definition;
     if (!largest || !terrain || !SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
     *terrain = *source;
+    /* This exact-pixel visibility test isolates occlusion from atmospheric extinction. */
+    terrain->atmosphere.enabled = 0;
     memset(terrain->tiles, 0, sizeof(terrain->tiles));
     surface = SDL_CreateSurface(TV_TILE_SIZE, TV_TILE_SIZE * TV_FOG_LEVELS, SDL_PIXELFORMAT_RGBA32);
     if (!surface || !SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, marker[0], marker[1], marker[2], 255)))

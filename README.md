@@ -61,7 +61,8 @@ Outdoor terrain, models and projectiles use a native SDL3 GPU 3D pass with
 perspective-correct texture interpolation and a 32-bit floating-point reverse-Z
 depth buffer. It shares the Vulkan device and textures with SDL's 2D renderer;
 sky, effects and HUD retain their existing composition. Original/Enhanced
-textures, palette fog and outdoor lighting are preserved. Transparent texture
+textures and outdoor lighting are preserved; volumetric fog replaces the outdoor
+palette-fog bands. Transparent texture
 holes do not write depth. Tunnel mouths retain their painter-composited imagery
 at the aperture depth; tunnel interiors and model-only previews keep their
 existing render path. Software rendering remains available only to tests.
@@ -71,7 +72,7 @@ face normals; it is not baked into geometry or textures. A half-resolution pass
 uses 16 deterministic depth samples, then a depth/normal-aware full-resolution
 filter composites the result before effects and HUD. Vulkan tests include exact
 depth-order, perspective-interpolation, transparency, clipping, viewport/resize,
-UI-composition and AO contact/exclusion checks.
+UI-composition, AO contact/exclusion and volumetric extinction/scattering checks.
 Audio uses SDL3 playback streams while retaining the existing 44.1 kHz stereo
 mixer, music, volume controls and pause behavior.
 
@@ -234,9 +235,11 @@ AI reconstructs RGB detail rather than palette indices. Transparent index zero i
 preserved with the original nearest-neighbor alpha mask; transparent input RGB is
 padded from opaque neighbors before inference to reduce dark fringes. A single
 terrain boundary texel retains the bilinearly interpolated source edge, feathered
-inward over eight enhanced texels to avoid thick pixelated border strips. Terrain
-fog transfers the palette's color mapping to enhanced RGB and attenuates detail as the
-fog palette loses contrast.
+inward over eight enhanced texels to avoid thick pixelated border strips.
+Outdoor Vulkan rendering applies volumetric fog after texturing and lighting,
+without baking palette fog into the texture atlas. The software test path still
+transfers the original fog palette's color mapping to enhanced RGB and attenuates
+detail as that palette loses contrast.
 
 Terrain combines ClearReality with the existing deterministic procedural material
 profiles. Only multiplicative luminance detail is extracted from those profiles
@@ -503,8 +506,8 @@ camera does not rotate the sun; pitching or banking a model changes its lighting
 
 This is flat face-based lighting, without local dynamic lights or cast shadows.
 Existing texture shading is
-retained. Terrain lighting fades out into the existing palette fog, preserving
-its distant colors. Tunnel interiors, tunnel mouths and their contents retain
+retained. Volumetric fog attenuates the lit outdoor scene while retaining the
+level's original fog colors as its basis. Tunnel interiors, tunnel mouths and their contents retain
 their previous rendering; sky, HUD, effects, pickups, departure markers and
 menu previews are not tinted.
 
@@ -512,8 +515,9 @@ Screen-space ambient occlusion adds restrained contact darkening to the lit
 outdoor terrain and model surfaces in both texture modes. It reconstructs
 view-space positions from the reverse-Z buffer, with a 0.28-map-tile sampling
 radius, a 0.012-tile self-occlusion bias and at most 38% darkening.
-AO fades between depths 1 and `64/17` map tiles, leaving fully fogged colors
-unchanged. The final RGB pass modulates the existing combined lighting; it does
+AO retains its depth fade between 1 and `64/17` map tiles. It modulates the
+existing combined lighting before the volumetric pass, so atmospheric
+transmission attenuates its contribution naturally. It does
 not add sun shadows or change texture data.
 Unlit pickups, projectiles, departure markers and tunnel-mouth imagery neither
 receive nor contribute AO. Tunnel interiors and model-only previews retain
@@ -536,6 +540,40 @@ using software rendering and Vulkan model checks.
 floor and wall, unchanged coplanar/sloped surfaces, radius rejection, fog fade,
 unlit/portal exclusions, transparency, exact frame-to-frame repeatability, HUD
 composition and odd-sized targets.
+
+### Volumetric outdoor fog
+
+The Vulkan flight view integrates extinction and single-scattered light along
+each viewing ray in 32 deterministic midpoint steps. Rays stop at the actual
+reverse-Z scene depth, or at eight map tiles for the sky. Terrain and outdoor
+models, including unlit pickups, projectiles and departure markers, therefore
+share the same atmosphere in Original and Enhanced modes. The old terrain
+palette-fog bands are disabled on this path rather than applied a second time.
+
+Density decreases exponentially above the level's mean terrain height and is
+capped below that height to avoid opaque valleys. A small haze component remains
+at altitude. Two stationary, world-periodic density variations add restrained
+structure without moving noise, temporal history or wrap seams. The starting
+extinction coefficient is 0.32 per map tile, height falloff 0.65, haze 0.12 and
+spatial variation 22%. Fog color combines the original far-fog palette colors of
+the terrain actually used in the map (80%) with its sky artwork (20%).
+Sky tint and the existing fixed sun illuminate the volume, with mild forward
+scattering towards the sun.
+
+This is an unshadowed, display-referred SDR atmosphere, not an HDR or
+multiple-scattering simulation. Obstacles do not yet shadow the volume, so there
+are no occluded sun shafts. Tunnel-mouth imagery and interiors remain unchanged;
+SDL-composited billboard effects and HUD still draw afterwards and are not fogged.
+The software test renderer retains its original palette fog.
+The check-only `flight_viewer_check --no-fog --output FILE.bmp` bypasses fog
+independently of AO and lighting.
+
+GPU tests compare homogeneous extinction/scattering against Beer-Lambert's law
+and a height-varying ray against a finer CPU integration, within one color value.
+They also cover depth termination, sky and masked holes, zero density,
+world wrapping, fixed variation, sunlight, portal/HUD exclusions, odd target
+sizes and multi-viewport cycling with AO enabled. Campaign metadata checks load
+fog resources and validate atmospheric color/height for all 26 levels.
 
 ### HUD
 
@@ -677,12 +715,14 @@ Other drop types are not implemented. Outside-world combat is paused inside the 
 remains available, and N is disabled inside so navigation stays on the exit.
 
 The original level's sky texture and palette are used for an approximate
-rotating background, not the original sky-plane renderer. Terrain fog is enabled
-by default, using the level's original 16-by-256 `.FOG` palette-index table
-and sky palette band.
-The experimental depth thresholds follow the independent
+rotating background, not the original sky-plane renderer. Volumetric fog is enabled
+by default on the Vulkan outdoor path, using the level's original `.FOG` table
+and sky colors as its tint basis. The software test path retains the original
+16-by-256 palette-index fog table and sky palette band.
+Its experimental depth thresholds follow the independent
 [engine notes](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#32-terrain-draw-view-distance-fog-o)
-and need DOSBox comparison; models and sky are not fogged. The surface draw window
+and need DOSBox comparison; only that software path leaves models and sky unfogged.
+The surface draw window
 is 11 by 11 tiles around the camera, matching the original terrain radius;
 object, pickup and projectile bounds use the same window as an approximation.
 Flight controls, terrain collision, object heights and rendering order remain

@@ -22,6 +22,10 @@ typedef struct {
     char texture_names[TV_MAX_TEXTURES][33];
     size_t texture_count;
     TvOutdoorLight light;
+    struct {
+        double color[3], height;
+        int enabled;
+    } atmosphere;
 } TvTerrain;
 
 int tv_terrain_load(const char *pod_path, TvTerrain *terrain);
