@@ -64,7 +64,11 @@ gebouwen en modellen en procedureel detail voor het terrein.
   HUD, lucht, effecten, pickups, vertrekmarkering en menuvoorbeelden niet belichten.
   Bestaande terreinmist behoudt zijn verre kleuren; dit is nog geen AO, zonlicht
   of lokale dynamische belichting.
-- [ ] Ambient occlusion en dynamische belichting toevoegen op deze basis.
+- [x] Gericht zonlicht als afzonderlijke eerste vervolgstap: een vaste schuine
+  wereldrichting voor alle levels, gecombineerd met het bestaande hemellicht.
+  Vlaknormalen bepalen de lichtinval; geen slagschaduwen. Tunnels, effecten en UI
+  blijven ongewijzigd. Eerst in gameplay testen voordat de volgende stap begint.
+- [ ] Ambient occlusion en lokale dynamische belichting toevoegen op deze basis.
 - [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
 - [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.
 

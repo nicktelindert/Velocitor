@@ -8,6 +8,7 @@ enum { TV_MAP_SIZE = 256, TV_TILE_SIZE = 64, TV_MAX_TEXTURES = 256,
 
 typedef struct {
     double sky[3], ground[3];
+    double sunlight;
     int enabled;
 } TvOutdoorLight;
 

@@ -1043,7 +1043,7 @@ int main(int argc, char **argv)
     unsigned fps = 0, fps_frames = 0;
     int fighter_ai = 1, tank_ai = 1, show_hud = 1;
     int third_person = 0, no_sound = 0, no_music = 0;
-    int fog_enabled = 1, skylight_enabled = 1, i, running = 1, ok = 0;
+    int fog_enabled = 1, skylight_enabled = 1, sunlight_enabled = 1, i, running = 1, ok = 0;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
     TvObjects objects = {0};
@@ -1136,6 +1136,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--hud")) show_hud = 1;
         else if (!strcmp(argv[i], "--no-fog")) fog_enabled = 0;
         else if (!strcmp(argv[i], "--no-skylight")) skylight_enabled = 0;
+        else if (!strcmp(argv[i], "--no-sunlight")) sunlight_enabled = 0;
         else if (!strcmp(argv[i], "--no-sound")) no_sound = 1;
         else if (!strcmp(argv[i], "--no-music")) no_music = 1;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
@@ -1286,6 +1287,7 @@ load_level:
     }
     if (!sky_load(path, level_name, renderer, terrain, &sky)) goto done;
     terrain->light.enabled = skylight_enabled;
+    if (!sunlight_enabled) terrain->light.sunlight = 0;
     if (!tv_pickups_load(path, level_name, &surface_pickups)) goto done;
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;

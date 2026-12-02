@@ -40,6 +40,22 @@ static int check_skylight(void)
     }
     unlit = tv_flight_light_color(&light, up, base, 0);
     CHECK(!memcmp(&unlit, &top, sizeof(top)));
+    TvOutdoorLight sunlight = light;
+    sunlight.sunlight = .35;
+    TvFlightVertex away[] = {side[0], side[2], side[1]};
+    SDL_Color facing = tv_flight_light_color(&sunlight, side, base, 0);
+    SDL_Color shaded = tv_flight_light_color(&sunlight, away, base, 0);
+    const Uint8 f[] = {facing.r, facing.g, facing.b}, s[] = {shaded.r, shaded.g, shaded.b};
+    for (int c = 0; c < 3; ++c) {
+        CHECK(f[c] == (Uint8)lround(200 * ((.8 - c * .1) * .65 + .35 * .36)));
+        CHECK(s[c] == (Uint8)lround(200 * (.8 - c * .1) * .65));
+        CHECK(f[c] > s[c]);
+    }
+    CHECK(facing.a == base.a && shaded.a == base.a);
+    fogged = tv_flight_light_color(&sunlight, side, base, 1);
+    CHECK(!memcmp(&fogged, &base, sizeof(base)));
+    SDL_Color half_fog = tv_flight_light_color(&sunlight, side, base, .5);
+    CHECK(half_fog.r > facing.r && half_fog.r < base.r);
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     unsigned char sky_pixels[4096] = {0}, palette[768] = {0};
     CHECK(terrain);
@@ -50,6 +66,7 @@ static int check_skylight(void)
     terrain->palette[0] = 40; terrain->palette[1] = 100; terrain->palette[2] = 20;
     tv_terrain_skylight(terrain, sky_pixels, palette);
     CHECK(terrain->light.enabled && terrain->light.sky[2] == 1);
+    CHECK(terrain->light.sunlight == .35);
     CHECK(terrain->light.sky[0] < terrain->light.sky[1] && terrain->light.sky[1] < terrain->light.sky[2]);
     CHECK(terrain->light.ground[1] > terrain->light.ground[0]);
     CHECK(terrain->light.ground[0] > terrain->light.ground[2]);
@@ -77,7 +94,9 @@ static int check_terrain_skylight(SDL_Renderer *renderer)
     CHECK(texture);
     for (int i = 0; i < TV_FOG_LEVELS; ++i) levels[i] = texture;
     TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
+    for (int sunlight = 0; sunlight < 2; ++sunlight)
     for (int fog = 0; fog < TV_FOG_LEVELS; ++fog) for (int mode = 0; mode < 3; ++mode) {
+        light.sunlight = sunlight * .35;
         double depth = fog == 0 ? 1 : fog == 15 ? 5 : 64.0 / (31.5 - fog);
         TvFlightVertex points[] = {{-depth,-depth,depth,0,0}, {depth,-depth,depth,1,0}, {0,depth,depth,.5,1}};
         TvFlightCamera eye = {.light = mode < 2 ? &light : NULL};
@@ -91,19 +110,22 @@ static int check_terrain_skylight(SDL_Renderer *renderer)
         }
         CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
         for (int c = 0; c < 3; ++c) {
-            double gain = mode == 2 ? 1 : (.8 - c * .1) * (1 - fog / 15.0) + fog / 15.0;
+            double ambient = (.8 - c * .1) * (1 - light.sunlight);
+            double gain = mode == 2 ? 1 : ambient * (1 - fog / 15.0) + fog / 15.0;
             CHECK(abs(pixel[c] - (int)lround(255 * gain)) <= 1);
         }
         CHECK(pixel[3] == 255);
     }
     {
+        light.sunlight = .35;
         TvFlightVertex points[] = {{-1,0,1,0,0}, {1,0,1,1,0}, {0,0,2,.5,1}};
         TvFlightCamera eye = {.y = 1, .pitch = -atan(1 / 1.5), .light = &light};
         unsigned char pixel[4];
         CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
         CHECK(tv_flight_fog_polygon(renderer, levels, &eye, points));
         CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
-        CHECK(pixel[0] == 255 && abs(pixel[1] - 230) <= 1 && abs(pixel[2] - 204) <= 1);
+        for (int c = 0; c < 3; ++c)
+            CHECK(abs(pixel[c] - (int)lround(255 * ((1 - c * .1) * .65 + .35 * .8))) <= 1);
     }
     SDL_DestroyTexture(texture);
     return 0;

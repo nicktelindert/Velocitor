@@ -31,6 +31,7 @@ void tv_terrain_skylight(TvTerrain *terrain, const unsigned char sky_pixels[4096
         terrain->light.sky[c] = .86 + .14 * (sky_max > 0 ? sky[c] / sky_max : 1);
         terrain->light.ground[c] = .52 + .10 * (ground_max > 0 ? ground[c] / ground_max : 1);
     }
+    terrain->light.sunlight = .35;
     terrain->light.enabled = 1;
 }
 

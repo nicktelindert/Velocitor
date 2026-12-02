@@ -23,10 +23,13 @@ SDL_Color tv_flight_light_color(const TvOutdoorLight *light, const TvFlightVerte
     double length = hypot(hypot(nx, ny), nz);
     if (length < 1e-14) return color;
     double sky = .5 + .5 * ny / length;
+    /* Fixed world-space direction towards the sun; (-.48, .8, .36) is unit length. */
+    double sun = fmax(0, (-.48 * nx + .8 * ny + .36 * nz) / length);
     double fade = fmax(0, fmin(1, fog));
     Uint8 *components[] = {&color.r, &color.g, &color.b};
     for (int c = 0; c < 3; ++c) {
         double gain = light->ground[c] * (1 - sky) + light->sky[c] * sky;
+        gain = gain * (1 - light->sunlight) + light->sunlight * sun;
         gain = gain * (1 - fade) + fade;
         *components[c] = (Uint8)lround(*components[c] * fmax(0, fmin(1, gain)));
     }

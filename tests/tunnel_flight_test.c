@@ -1091,7 +1091,8 @@ static int real_data(SDL_Renderer *renderer)
     {
         unsigned char *lit = malloc(1024 * 768 * 4);
         CHECK(lit && !camera.light);
-        terrain->light = (TvOutdoorLight){.sky = {1, .8, .9}, .ground = {.6, .5, .4}, .enabled = 1};
+        terrain->light = (TvOutdoorLight){.sky = {1, .8, .9}, .ground = {.6, .5, .4},
+                                          .sunlight = .35, .enabled = 1};
         CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
         CHECK(!SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_RGBA32, lit, 1024 * 4));
         CHECK(!memcmp(pixels, lit, 1024 * 768 * 4));

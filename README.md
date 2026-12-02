@@ -439,7 +439,7 @@ pixel dimensions (including HiDPI), keeping the original vertical field of view:
 The same projection is used for terrain, models, shots, sights, effects and tunnels.
 The original terrain draw distance is unchanged.
 
-### Outdoor ambient lighting
+### Outdoor lighting
 
 The flight view uses hemispheric sky/ground lighting on outdoor terrain,
 buildings, enemies and the player ship, in both Original and Enhanced texture
@@ -449,7 +449,14 @@ surfaces receive more sky light, while sides and undersides are darker.
 Model lighting follows the transformed face normals, including pitch and bank.
 Dark sky artwork changes the tint, not the overall exposure.
 
-This is flat face-based ambient lighting, not a directional sun, ambient
+Directional sunlight adds a fixed world-space direction towards
+`(-0.48, 0.8, 0.36)` (about 53 degrees above the horizon), shared by all levels.
+The final light is 65% sky/ground ambient and 35% diffuse sunlight, based on the
+surface normal's alignment with the sun. This reserves brightness for sun-facing
+surfaces without clipping texture colors or adding an HDR pass. Rotating the
+camera does not rotate the sun; pitching or banking a model changes its lighting.
+
+This is flat face-based lighting, without ambient
 occlusion, local dynamic lights or cast shadows. Existing texture shading is
 retained. Terrain lighting fades out into the existing palette fog, preserving
 its distant colors. Tunnel interiors, tunnel mouths and their contents retain
@@ -457,9 +464,11 @@ their previous rendering; sky, HUD, effects, pickups, departure markers and
 menu previews are not tinted.
 
 For an exact same-frame A/B capture, the check-only `flight_viewer_check`
-accepts `--no-skylight` alongside `--output FILE.bmp`.
+accepts `--no-sunlight` to retain only hemispheric lighting, or `--no-skylight`
+to disable both, alongside `--output FILE.bmp`.
 The lighting tests cover sky/ground tint sampling, face orientation,
-transformed models, all terrain fog bands and unchanged tunnel-interior pixels,
+sun-facing versus opposite faces, transformed models, all terrain fog bands
+and unchanged tunnel-interior pixels,
 using software rendering and Vulkan model checks.
 
 ### HUD

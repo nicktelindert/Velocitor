@@ -63,6 +63,7 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
     CHECK(!fclose(file));
     scene = tv_model_scene_create(path, renderer, terrain, &objects);
     CHECK(!unlink(path) && scene);
+    for (int sunlight = 0; sunlight < 2; ++sunlight)
     for (i = 0; i < (crossing ? 4 : 6); ++i) {
         TvFlightCamera eye = eyes[crossing ? i % 2 : i];
         TvFighter pose = {.enabled = 1};
@@ -83,6 +84,7 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
             CHECK(!memcmp(pixel, colors[i], 3));
         }
         TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
+        light.sunlight = sunlight * .35;
         eye.light = &light;
         CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
         CHECK(tv_model_scene_draw_flight_object(scene, renderer, terrain, &objects, 0, &eye, &pose));
@@ -91,12 +93,15 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
             CHECK(!SDL_RenderReadPixels(renderer, &point, SDL_PIXELFORMAT_RGBA32, pixel, 4));
             for (int c = 0; c < 3; ++c) {
                 double gain = (crossing || i < 4 ? .8 : .6) - c * .1;
+                double sun = crossing ? (i >= 2 ? 0 : side ? .36 : .576) : (i < 2 ? .36 : 0);
+                gain = gain * (1 - light.sunlight) + light.sunlight * sun;
                 CHECK(abs(pixel[c] - (int)lround(colors[crossing ? (size_t)side : i][c] * gain)) <= 1);
             }
         }
         if (!crossing) for (int direction = -1; direction <= 1; direction += 2) {
             double pitch = direction * 1.5707963267948966;
             TvOutdoorLight light = {.sky = {1, .9, .8}, .ground = {.6, .5, .4}, .enabled = 1};
+            light.sunlight = sunlight * .35;
             TvFlightCamera eye = {.y = -4 * sin(pitch), .z = -4 * cos(pitch), .pitch = pitch, .light = &light};
             TvFighter pose = {.enabled = 1, .pitch = pitch};
             CHECK(!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && !SDL_RenderClear(renderer));
@@ -104,6 +109,7 @@ static int check_model_face_order(SDL_Renderer *renderer, int crossing)
             CHECK(!SDL_RenderReadPixels(renderer, &(SDL_Rect){512,384,1,1}, SDL_PIXELFORMAT_RGBA32, pixel, 4));
             for (int c = 0; c < 3; ++c) {
                 double gain = (direction > 0 ? 1 : .6) - c * .1;
+                gain = gain * (1 - light.sunlight) + light.sunlight * (direction > 0 ? .8 : 0);
                 CHECK(abs(pixel[c] - (int)lround(colors[0][c] * gain)) <= 1);
             }
         }
