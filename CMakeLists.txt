@@ -30,6 +30,15 @@ foreach(stage vert frag)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/flight.${stage}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
+foreach(shader ao.vert ao.frag ao_composite.frag)
+    string(REPLACE "." "_" symbol "${shader}")
+    set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.h")
+    add_custom_command(OUTPUT "${shader_header}"
+        COMMAND "${GLSLANG_VALIDATOR}" -V --vn "tv_${symbol}_shader"
+                -o "${shader_header}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
+    list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
+endforeach()
 add_library(tvgpu src/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
 target_include_directories(tvgpu PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)

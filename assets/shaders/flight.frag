@@ -6,10 +6,18 @@ layout(location = 1) noperspective in vec2 affine_uv;
 layout(location = 2) in vec4 tint;
 layout(location = 3) flat in float affine;
 layout(location = 4) flat in vec3 plane;
+layout(location = 5) in vec3 view;
+layout(location = 6) flat in float ao_receiver;
 layout(location = 0) out vec4 color;
+layout(location = 1) out vec4 normal;
 
 void main()
 {
+    vec3 n = cross(dFdx(view), dFdy(view));
+    float magnitude = length(n);
+    n = magnitude > 1e-20 ? n / magnitude : vec3(0.0, 0.0, -1.0);
+    if (dot(n, view) > 0.0) n = -n;
+    normal = vec4(n, ao_receiver);
     color = texture(image, affine > 0.5 ? affine_uv : uv) * tint;
     if (color.a == 0.0) discard;
     gl_FragDepth = any(notEqual(plane, vec3(0.0)))

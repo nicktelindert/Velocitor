@@ -10,12 +10,15 @@ typedef struct {
     float uv[3];
     float color[4];
     float depth_plane[3];
+    float view_position[4];
 } TvGpuVertex;
 
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
 void tv_gpu_scene_destroy(TvGpuScene *scene);
 int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height);
+/* Enable AO for this view; begin resets it so other render paths stay unchanged. */
+int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal);
 int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
 int tv_gpu_scene_end(TvGpuScene *scene);

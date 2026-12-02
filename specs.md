@@ -80,8 +80,12 @@ terrein, gebouwen en modellen en aanvullend procedureel detail voor het terrein.
   Original/Enhanced, mist en belichting behouden. Transparante texels schrijven
   geen diepte; tunnelmonden behouden hun bestaande compositie op de openingsdiepte.
   Tunnelinterieurs en UI blijven op hun bestaande pad. Eerst in gameplay testen.
-- [ ] Pas na die tussentijdse test screen-space ambient occlusion toevoegen.
-  Geen geometrisch voorgebakken AO als vervanging.
+- [x] Screen-space ambient occlusion op het buitenrenderpad: echte reverse-Z-diepte
+  en view-space vlaknormalen, 16 samples op halve resolutie met diepte-/normaalgericht
+  filter op volledige resolutie. Subtiele contactdonkering, vervagend met de mist.
+  Werkt met Original/Enhanced. Tunnels, tunnelmonden, lucht, HUD en onbelichte
+  effecten/pickups/projectielen blijven uitgesloten. Geen geometrisch voorgebakken AO.
+  Eerst in gameplay testen voordat de volgende stap begint.
 - [ ] Lokale dynamische belichting toevoegen.
 - [ ] Volumetrische mist implementeren ter vervanging van de huidige fog.
 - [ ] Echte slagschaduwen als laatste aanpakken, na de overige renderingverbeteringen.

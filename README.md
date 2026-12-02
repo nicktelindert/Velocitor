@@ -66,9 +66,12 @@ holes do not write depth. Tunnel mouths retain their painter-composited imagery
 at the aperture depth; tunnel interiors and model-only previews keep their
 existing render path. Software rendering remains available only to tests.
 
-Screen-space AO is deliberately not included yet: test the 3D path in gameplay
-first. Vulkan tests include exact depth-order, perspective-interpolation,
-transparency, clipping, viewport/resize and UI-composition checks.
+Outdoor screen-space ambient occlusion uses the actual depth buffer and view-space
+face normals; it is not baked into geometry or textures. A half-resolution pass
+uses 16 deterministic depth samples, then a depth/normal-aware full-resolution
+filter composites the result before effects and HUD. Vulkan tests include exact
+depth-order, perspective-interpolation, transparency, clipping, viewport/resize,
+UI-composition and AO contact/exclusion checks.
 Audio uses SDL3 playback streams while retaining the existing 44.1 kHz stereo
 mixer, music, volume controls and pause behavior.
 
@@ -498,20 +501,41 @@ surface normal's alignment with the sun. This reserves brightness for sun-facing
 surfaces without clipping texture colors or adding an HDR pass. Rotating the
 camera does not rotate the sun; pitching or banking a model changes its lighting.
 
-This is flat face-based lighting, without ambient
-occlusion, local dynamic lights or cast shadows. Existing texture shading is
+This is flat face-based lighting, without local dynamic lights or cast shadows.
+Existing texture shading is
 retained. Terrain lighting fades out into the existing palette fog, preserving
 its distant colors. Tunnel interiors, tunnel mouths and their contents retain
 their previous rendering; sky, HUD, effects, pickups, departure markers and
 menu previews are not tinted.
 
+Screen-space ambient occlusion adds restrained contact darkening to the lit
+outdoor terrain and model surfaces in both texture modes. It reconstructs
+view-space positions from the reverse-Z buffer, with a 0.28-map-tile sampling
+radius, a 0.012-tile self-occlusion bias and at most 38% darkening.
+AO fades between depths 1 and `64/17` map tiles, leaving fully fogged colors
+unchanged. The final RGB pass modulates the existing combined lighting; it does
+not add sun shadows or change texture data.
+Unlit pickups, projectiles, departure markers and tunnel-mouth imagery neither
+receive nor contribute AO. Tunnel interiors and model-only previews retain
+their previous render path; sky, transparent holes, effects and HUD are excluded.
+Depth and normal weighting prevent the half-resolution filter from bleeding
+across foreground silhouettes. There is no random per-frame kernel or temporal
+history, avoiding added noise flicker and history ghosting.
+As with other screen-space techniques, offscreen and hidden geometry cannot
+contribute; very thin details can be missed at half resolution.
+
 For an exact same-frame A/B capture, the check-only `flight_viewer_check`
 accepts `--no-sunlight` to retain only hemispheric lighting, or `--no-skylight`
-to disable both, alongside `--output FILE.bmp`.
+to disable both, alongside `--output FILE.bmp`. Add `--no-ao` to bypass the AO
+postprocess independently. The normal executable uses AO for outdoor flight.
 The lighting tests cover sky/ground tint sampling, face orientation,
 sun-facing versus opposite faces, transformed models, all terrain fog bands
 and unchanged tunnel-interior pixels,
 using software rendering and Vulkan model checks.
+`flight_gpu_depth` additionally checks measurable AO contact darkening on both
+floor and wall, unchanged coplanar/sloped surfaces, radius rejection, fog fade,
+unlit/portal exclusions, transparency, exact frame-to-frame repeatability, HUD
+composition and odd-sized targets.
 
 ### HUD
 

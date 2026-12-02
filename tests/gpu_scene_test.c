@@ -111,8 +111,13 @@ static int check_perspective(SDL_Renderer *renderer, TvFlightCamera camera, SDL_
 
 static int check_mask(SDL_Renderer *renderer, TvFlightCamera camera, SDL_Texture *masked)
 {
-    for (int order = 0; order < 2; ++order) {
+    const TvOutdoorLight light = {0};
+    camera.light = &light;
+    for (int mode = 0; mode < 4; ++mode) {
+        int order = mode % 2;
         CHECK(begin(renderer, &camera));
+        if (mode >= 2)
+            CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
         if (order) CHECK(quad(renderer, &camera, NULL, 3, 3, green));
         CHECK(quad(renderer, &camera, masked, 1, 1, (SDL_Color){255, 255, 255, 255}));
         if (!order) CHECK(quad(renderer, &camera, NULL, 3, 3, green));
@@ -211,6 +216,151 @@ static int check_composition(SDL_Renderer *renderer, TvFlightCamera camera)
     return 1;
 }
 
+static int ao_capture(SDL_Renderer *renderer, TvFlightCamera camera, int enabled,
+                       double depth, double separation, int protected, unsigned char *pixels)
+{
+    const TvOutdoorLight light = {0};
+    const double aperture[] = {0, 0, 1, 1.0};
+    camera.light = &light;
+    CHECK(begin(renderer, &camera));
+    if (enabled)
+        CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
+    if (protected == 3) camera.light = NULL;
+    CHECK(quad(renderer, &camera, NULL, depth, depth, (SDL_Color){200, 200, 200, 255}));
+    camera.light = &light;
+    double scale = depth / 1.2;
+    TvFlightVertex raised[] = {
+        {-.12 * scale, -.3 * scale, depth - separation, 0, 0},
+        {.12 * scale, -.3 * scale, depth - separation, 1, 0},
+        {.12 * scale, .3 * scale, depth - separation, 1, 1},
+        {-.12 * scale, .3 * scale, depth - separation, 0, 1}
+    };
+    if (protected == 1) camera.light = NULL;
+    if (protected == 2) camera.depth_plane = aperture;
+    CHECK(tv_flight_perspective_polygon(renderer, NULL, &camera, raised, 4,
+                                       (SDL_Color){160, 160, 160, 255}));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, NULL, pixels, camera.width * 4));
+    return 1;
+}
+
+static int check_ao(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    unsigned char plain[256 * 192 * 4], shaded[sizeof(plain)], repeated[sizeof(plain)];
+    CHECK(ao_capture(renderer, camera, 0, 1.2, .12, 0, plain));
+    CHECK(ao_capture(renderer, camera, 1, 1.2, .12, 0, shaded));
+    size_t darkened = 0;
+    unsigned maximum = 0;
+    for (size_t i = 0; i < sizeof(plain); i += 4) {
+        CHECK(shaded[i] <= plain[i]);
+        CHECK(shaded[i + 3] == plain[i + 3]);
+        if (plain[i] == 3) CHECK(!memcmp(plain + i, shaded + i, 4));
+        if (plain[i] == 160 && memcmp(plain + i, shaded + i, 4)) {
+            fprintf(stderr, "AO foreground pixel %zu,%zu: %u -> %u\n",
+                    i / 4 % 256, i / 4 / 256, plain[i], shaded[i]);
+            CHECK(!memcmp(plain + i, shaded + i, 4));
+        }
+        unsigned difference = plain[i] - shaded[i];
+        if (difference > maximum) maximum = difference;
+        darkened += difference >= 2;
+    }
+    printf("GPU AO: %zu contact pixels darkened; maximum change %u/255\n", darkened, maximum);
+    CHECK(darkened >= 20 && maximum >= 5 && maximum <= 77);
+    CHECK(ao_capture(renderer, camera, 1, 1.2, .12, 0, repeated));
+    CHECK(!memcmp(shaded, repeated, sizeof(shaded)));
+    CHECK(pixel(renderer, 100, 96, (SDL_Color){200, 200, 200, 255}));
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)
+        && SDL_RenderFillRect(renderer, &(SDL_FRect){120, 88, 16, 16}));
+    CHECK(pixel(renderer, 128, 96, (SDL_Color){255, 255, 255, 255}));
+    for (int protected = 1; protected <= 3; ++protected) {
+        CHECK(ao_capture(renderer, camera, 0, 1.2, .12, protected, plain));
+        CHECK(ao_capture(renderer, camera, 1, 1.2, .12, protected, shaded));
+        CHECK(!memcmp(plain, shaded, sizeof(plain)));
+    }
+    CHECK(ao_capture(renderer, camera, 0, 1.2, .4, 0, plain));
+    CHECK(ao_capture(renderer, camera, 1, 1.2, .4, 0, shaded));
+    CHECK(!memcmp(plain, shaded, sizeof(plain)));
+    CHECK(ao_capture(renderer, camera, 0, 1.2, 0, 0, plain));
+    CHECK(ao_capture(renderer, camera, 1, 1.2, 0, 0, shaded));
+    CHECK(!memcmp(plain, shaded, sizeof(plain)));
+    CHECK(ao_capture(renderer, camera, 0, 4.2, .12, 0, plain));
+    CHECK(ao_capture(renderer, camera, 1, 4.2, .12, 0, shaded));
+    CHECK(!memcmp(plain, shaded, sizeof(plain)));
+    const TvOutdoorLight light = {0};
+    camera.light = &light;
+    camera.yaw = .7; camera.pitch = -.23; camera.roll = .4;
+    for (int enabled = 0; enabled < 2; ++enabled) {
+        CHECK(begin(renderer, &camera));
+        if (enabled)
+            CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
+        CHECK(quad(renderer, &camera, NULL, .7, 1.3, green));
+        CHECK(tv_gpu_scene_end(camera.gpu));
+        CHECK(tv_render_read_rgba(renderer, NULL, enabled ? shaded : plain, 256 * 4));
+    }
+    CHECK(!memcmp(plain, shaded, sizeof(plain)));
+    camera.width = 127; camera.height = 191;
+    CHECK(SDL_SetRenderViewport(renderer, &(SDL_Rect){0, 0, 127, 191}));
+    CHECK(begin(renderer, &camera));
+    CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
+    CHECK(quad(renderer, &camera, NULL, 1, 1, red));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 63, 95, red));
+    CHECK(SDL_SetRenderViewport(renderer, NULL));
+    camera.width = 128; camera.height = 192;
+    for (int view = 0; view < 2; ++view) {
+        CHECK(SDL_SetRenderViewport(renderer, &(SDL_Rect){view * 128, 0, 128, 192}));
+        CHECK(tv_gpu_scene_begin(camera.gpu, 128, 192));
+        CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
+        CHECK(quad(renderer, &camera, NULL, 1, 1, view ? green : red));
+        CHECK(tv_gpu_scene_end(camera.gpu));
+    }
+    CHECK(SDL_SetRenderViewport(renderer, NULL));
+    CHECK(pixel(renderer, 64, 96, red) && pixel(renderer, 192, 96, green));
+    puts("GPU AO: stable contact shading; planar, distant, sky, HUD, unlit and portal pixels preserved; odd-size resize");
+    return 1;
+}
+
+static int check_ao_corner(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    unsigned char plain[256 * 192 * 4], shaded[sizeof(plain)];
+    const TvOutdoorLight light = {0};
+    camera.light = &light;
+    TvFlightVertex floor[] = {
+        {-1, -.35, .4, 0, 0}, {1, -.35, .4, 0, 0},
+        {1, -.35, 2.4, 0, 0}, {-1, -.35, 2.4, 0, 0}
+    };
+    TvFlightVertex wall[] = {
+        {.25, -.35, .4, 0, 0}, {.25, .6, .4, 0, 0},
+        {.25, .6, 2.4, 0, 0}, {.25, -.35, 2.4, 0, 0}
+    };
+    for (int corner = 0; corner < 2; ++corner) {
+        for (int enabled = 0; enabled < 2; ++enabled) {
+            CHECK(begin(renderer, &camera));
+            if (enabled)
+                CHECK(tv_gpu_scene_ambient_occlusion(camera.gpu, (float)tv_flight_projection(&camera).focal));
+            CHECK(tv_flight_perspective_polygon(renderer, NULL, &camera, floor, 4,
+                                               (SDL_Color){200, 200, 200, 255}));
+            if (corner)
+                CHECK(tv_flight_perspective_polygon(renderer, NULL, &camera, wall, 4,
+                                                   (SDL_Color){160, 160, 160, 255}));
+            CHECK(tv_gpu_scene_end(camera.gpu));
+            CHECK(tv_render_read_rgba(renderer, NULL, enabled ? shaded : plain, 256 * 4));
+        }
+        if (!corner) CHECK(!memcmp(plain, shaded, sizeof(plain)));
+        else {
+            size_t ground_shaded = 0, wall_shaded = 0;
+            for (size_t i = 0; i < sizeof(plain); i += 4) {
+                CHECK(shaded[i] <= plain[i]);
+                ground_shaded += plain[i] == 200 && shaded[i] + 2 <= plain[i];
+                wall_shaded += plain[i] == 160 && shaded[i] + 2 <= plain[i];
+            }
+            printf("GPU AO corner: %zu floor pixels, %zu wall pixels darkened\n", ground_shaded, wall_shaded);
+            CHECK(ground_shaded >= 20 && wall_shaded >= 20);
+        }
+    }
+    return 1;
+}
+
 int main(void)
 {
     SDL_Window *window = NULL;
@@ -234,7 +384,8 @@ int main(void)
     ok = check_depth(renderer, camera) && check_perspective(renderer, camera, strip)
         && check_mask(renderer, camera, masked) && check_portal(renderer, camera)
         && check_clipping(renderer, camera) && check_composition(renderer, camera)
-        && check_depth(renderer, rotated);
+        && check_depth(renderer, rotated) && check_ao(renderer, camera)
+        && check_ao_corner(renderer, camera);
 done:
     if (!ok) fprintf(stderr, "GPU scene test failed: %s\n", SDL_GetError());
     SDL_DestroyTexture(strip); SDL_DestroyTexture(masked);

@@ -525,7 +525,9 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                  (float)(-.001 * ny / (distance * focal)),
                  camera->depth_plane
                     ? (float)(.001 * (nz - nx * view.width / (2 * focal)
-                                          + ny * view.height / (2 * focal)) / distance) : 0.f}
+                                          + ny * view.height / (2 * focal)) / distance) : 0.f},
+                {(float)p.x, (float)p.y, (float)p.z,
+                 camera->light && !camera->depth_plane ? 1.f : 0.f}
             };
         }
         return tv_gpu_scene_polygon(camera->gpu, tv_texture_resolve(texture), vertices, n);

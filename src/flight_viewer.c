@@ -28,6 +28,8 @@
 
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
+static int ambient_occlusion = 1;
+
 typedef struct {
     TvFighterShot *shots;
     size_t count;
@@ -355,6 +357,8 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     int sx, sy;
     view.gpu = tv_gpu_scene_get(renderer);
     if (view.gpu && !tv_gpu_scene_begin(view.gpu, width, height)) return 0;
+    if (view.gpu && ambient_occlusion
+        && !tv_gpu_scene_ambient_occlusion(view.gpu, (float)projection.focal)) return 0;
     if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
     for (sy = sky_top; sy <= sky_bottom; ++sy) {
         for (sx = sky_left; sx <= sky_right; ++sx) {
@@ -1119,6 +1123,7 @@ int main(int argc, char **argv)
         }
 
 #ifdef TV_FLIGHT_CHECK
+        else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
         else if (!strcmp(argv[i], "--check-level")) check_level = 1;
         else if (!strcmp(argv[i], "--check-portals")) check_portals = 1;

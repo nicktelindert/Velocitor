@@ -1,6 +1,7 @@
 #include "gpu_scene.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,6 +10,9 @@
 
 #include "flight_vertex.h"
 #include "flight_fragment.h"
+#include "ao_vert.h"
+#include "ao_frag.h"
+#include "ao_composite_frag.h"
 
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
@@ -21,10 +25,10 @@ typedef struct {
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
-    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline;
     SDL_GPUSampler *sampler;
-    SDL_GPUTexture *depth;
-    SDL_Texture *color, *white;
+    SDL_GPUTexture *depth, *normal, *ao;
+    SDL_Texture *color, *composite, *white;
     SDL_GPUBuffer *buffer;
     SDL_GPUTransferBuffer *transfer;
     TvGpuVertex *vertices;
@@ -32,6 +36,7 @@ struct TvGpuScene {
     size_t vertex_count, vertex_capacity, draw_count, draw_capacity;
     Uint32 buffer_size;
     int width, height, active;
+    float ao_focal;
 };
 
 static int gpu_error(const char *operation)
@@ -133,6 +138,36 @@ TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer)
     return SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, NULL);
 }
 
+static SDL_GPUGraphicsPipeline *postprocess_pipeline(SDL_GPUDevice *device, const void *code,
+                                                      size_t code_size, Uint32 samplers,
+                                                      SDL_GPUTextureFormat format)
+{
+    SDL_GPUShaderCreateInfo info = {
+        .code = (const Uint8 *)tv_ao_vert_shader, .code_size = sizeof(tv_ao_vert_shader),
+        .entrypoint = "main", .format = SDL_GPU_SHADERFORMAT_SPIRV, .stage = SDL_GPU_SHADERSTAGE_VERTEX
+    };
+    SDL_GPUShader *vertex = SDL_CreateGPUShader(device, &info);
+    info.code = code; info.code_size = code_size;
+    info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    info.num_samplers = samplers; info.num_uniform_buffers = 1;
+    SDL_GPUShader *fragment = SDL_CreateGPUShader(device, &info);
+    SDL_GPUGraphicsPipeline *result = NULL;
+    if (vertex && fragment) {
+        SDL_GPUColorTargetDescription color = {.format = format};
+        SDL_GPUGraphicsPipelineCreateInfo pipeline = {
+            .vertex_shader = vertex, .fragment_shader = fragment,
+            .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+            .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE},
+            .multisample_state = {.sample_count = SDL_GPU_SAMPLECOUNT_1},
+            .target_info = {.color_target_descriptions = &color, .num_color_targets = 1}
+        };
+        result = SDL_CreateGPUGraphicsPipeline(device, &pipeline);
+    }
+    if (vertex) SDL_ReleaseGPUShader(device, vertex);
+    if (fragment) SDL_ReleaseGPUShader(device, fragment);
+    return result;
+}
+
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
 {
     TvGpuScene *scene = calloc(1, sizeof(*scene));
@@ -159,9 +194,10 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(TvGpuVertex, position)},
         {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuVertex, uv)},
         {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(TvGpuVertex, color)},
-        {.location = 3, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuVertex, depth_plane)}
+        {.location = 3, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuVertex, depth_plane)},
+        {.location = 4, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(TvGpuVertex, view_position)}
     };
-    SDL_GPUColorTargetDescription color = {
+    SDL_GPUColorTargetDescription colors[] = {{
         .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
         .blend_state = {
             .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
@@ -171,7 +207,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
             .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
             .alpha_blend_op = SDL_GPU_BLENDOP_ADD, .enable_blend = true
         }
-    };
+    }, {.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT}};
     SDL_GPUGraphicsPipelineCreateInfo pipeline = {
         .vertex_shader = vertex, .fragment_shader = fragment,
         .vertex_input_state = {&buffer, 1, attributes, SDL_arraysize(attributes)},
@@ -182,7 +218,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
             .compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL, .enable_depth_test = true,
             .enable_depth_write = true
         },
-        .target_info = {&color, 1, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
+        .target_info = {colors, SDL_arraysize(colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
     };
     scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
@@ -195,7 +231,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
     };
     scene->sampler = SDL_CreateGPUSampler(scene->device, &sampler);
-    if (!scene->pipeline || !scene->sampler
+    scene->ao_pipeline = postprocess_pipeline(scene->device, tv_ao_frag_shader,
+        sizeof(tv_ao_frag_shader), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
+    scene->composite_pipeline = postprocess_pipeline(scene->device, tv_ao_composite_frag_shader,
+        sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    if (!scene->pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -220,12 +260,17 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (tv_gpu_scene_get(scene->renderer) == scene)
         SDL_ClearProperty(SDL_GetRendererProperties(scene->renderer), SCENE_PROPERTY);
     SDL_DestroyTexture(scene->color);
+    SDL_DestroyTexture(scene->composite);
     SDL_DestroyTexture(scene->white);
     if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
+    if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
+    if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
     if (scene->buffer) SDL_ReleaseGPUBuffer(scene->device, scene->buffer);
     if (scene->transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->transfer);
     if (scene->sampler) SDL_ReleaseGPUSampler(scene->device, scene->sampler);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
+    if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
+    if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
     free(scene->vertices);
     free(scene->draws);
     free(scene);
@@ -249,22 +294,51 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
         info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         SDL_GPUTexture *gpu = SDL_CreateGPUTexture(scene->device, &info);
         SDL_Texture *color = gpu ? wrap_texture(scene->renderer, scene->device, gpu, width, height) : NULL;
-        if (!depth || !color
+        gpu = SDL_CreateGPUTexture(scene->device, &info);
+        SDL_Texture *composite = gpu ? wrap_texture(scene->renderer, scene->device, gpu, width, height) : NULL;
+        info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+        SDL_GPUTexture *normal = SDL_CreateGPUTexture(scene->device, &info);
+        info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        info.width = (width + 1) / 2; info.height = (height + 1) / 2;
+        SDL_GPUTexture *ao = SDL_CreateGPUTexture(scene->device, &info);
+        if (!depth || !color || !composite || !normal || !ao
             || !SDL_SetTextureBlendMode(color, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
-            || !SDL_SetTextureScaleMode(color, SDL_SCALEMODE_NEAREST)) {
+            || !SDL_SetTextureScaleMode(color, SDL_SCALEMODE_NEAREST)
+            || !SDL_SetTextureBlendMode(composite, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
+            || !SDL_SetTextureScaleMode(composite, SDL_SCALEMODE_NEAREST)) {
             gpu_error("Cannot resize 3D targets");
             if (depth) SDL_ReleaseGPUTexture(scene->device, depth);
+            if (normal) SDL_ReleaseGPUTexture(scene->device, normal);
+            if (ao) SDL_ReleaseGPUTexture(scene->device, ao);
             SDL_DestroyTexture(color);
+            SDL_DestroyTexture(composite);
             return 0;
         }
         SDL_DestroyTexture(scene->color);
+        SDL_DestroyTexture(scene->composite);
         if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
+        if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
+        if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
         scene->color = color;
+        scene->composite = composite;
         scene->depth = depth;
+        scene->normal = normal;
+        scene->ao = ao;
         scene->width = width; scene->height = height;
     }
     scene->vertex_count = scene->draw_count = 0;
+    scene->ao_focal = 0;
     scene->active = 1;
+    return 1;
+}
+
+int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal)
+{
+    if (!scene->active || !isfinite(focal) || focal <= 0) {
+        SDL_SetError("AO requires an active scene and a positive projection focal length");
+        return gpu_error("Cannot configure screen-space AO");
+    }
+    scene->ao_focal = focal;
     return 1;
 }
 
@@ -345,16 +419,19 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         SDL_UploadToGPUBuffer(copy, &source, &destination, true);
         SDL_EndGPUCopyPass(copy);
     }
-    SDL_GPUColorTargetInfo color = {
+    SDL_GPUColorTargetInfo colors[] = {{
         .texture = native_texture(scene->color), .load_op = SDL_GPU_LOADOP_CLEAR,
         .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
-    };
+    }, {
+        .texture = scene->normal, .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
+    }};
     SDL_GPUDepthStencilTargetInfo depth = {
         .texture = scene->depth, .clear_depth = 0, .load_op = SDL_GPU_LOADOP_CLEAR,
         .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true
     };
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, colors, SDL_arraysize(colors), &depth);
     if (!pass) goto done;
     SDL_BindGPUGraphicsPipeline(pass, scene->pipeline);
     if (bytes) {
@@ -368,11 +445,42 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         }
     }
     SDL_EndGPURenderPass(pass);
+    if (scene->ao_focal > 0) {
+        float projection[4] = {scene->width / (2 * scene->ao_focal),
+                               scene->height / (2 * scene->ao_focal), .28f, .012f};
+        SDL_GPUColorTargetInfo target = {
+            .texture = scene->ao, .load_op = SDL_GPU_LOADOP_DONT_CARE,
+            .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
+        };
+        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+        if (!pass) goto done;
+        SDL_BindGPUGraphicsPipeline(pass, scene->ao_pipeline);
+        SDL_GPUTextureSamplerBinding samples[] = {
+            {scene->depth, scene->sampler}, {scene->normal, scene->sampler}
+        };
+        SDL_BindGPUFragmentSamplers(pass, 0, samples, SDL_arraysize(samples));
+        SDL_PushGPUFragmentUniformData(commands, 0, projection, sizeof(projection));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        target.texture = native_texture(scene->composite);
+        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+        if (!pass) goto done;
+        SDL_BindGPUGraphicsPipeline(pass, scene->composite_pipeline);
+        SDL_GPUTextureSamplerBinding composite_samples[] = {
+            {native_texture(scene->color), scene->sampler}, {scene->depth, scene->sampler},
+            {scene->normal, scene->sampler}, {scene->ao, scene->sampler}
+        };
+        SDL_BindGPUFragmentSamplers(pass, 0, composite_samples, SDL_arraysize(composite_samples));
+        SDL_PushGPUFragmentUniformData(commands, 0, projection, sizeof(projection));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
     ok = SDL_SubmitGPUCommandBuffer(commands);
     commands = NULL;
     if (ok) {
         SDL_FRect destination = {0, 0, scene->width, scene->height};
-        ok = SDL_RenderTexture(scene->renderer, scene->color, NULL, &destination);
+        ok = SDL_RenderTexture(scene->renderer, scene->ao_focal > 0 ? scene->composite : scene->color,
+                               NULL, &destination);
     }
 done:
     if (commands) SDL_CancelGPUCommandBuffer(commands);
