@@ -303,9 +303,18 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
         add_test(NAME flight_menu COMMAND velocitor_check --check-menu --test-mode)
-        add_test(NAME flight_startup COMMAND velocitor_check --check-startup --no-sound --no-music)
-        add_test(NAME flight_test_mode_startup COMMAND velocitor_check --test-mode --check-startup --no-sound --no-music)
-        add_test(NAME flight_testmode_alias_startup COMMAND velocitor_check --testmode --check-startup --no-sound --no-music)
+        foreach(startup_test flight_startup flight_test_mode_startup flight_testmode_alias_startup)
+            set(startup_option "")
+            if(startup_test STREQUAL "flight_test_mode_startup")
+                set(startup_option "--test-mode")
+            elseif(startup_test STREQUAL "flight_testmode_alias_startup")
+                set(startup_option "--testmode")
+            endif()
+            add_test(NAME ${startup_test} COMMAND "${CMAKE_COMMAND}"
+                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DVIEWER=$<TARGET_FILE:velocitor_check>" "-DSTARTUP_OPTION=${startup_option}"
+                -P "${CMAKE_SOURCE_DIR}/tests/startup_texture_preferences.cmake")
+        endforeach()
         set_tests_properties(flight_startup flight_test_mode_startup flight_testmode_alias_startup PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
             ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")

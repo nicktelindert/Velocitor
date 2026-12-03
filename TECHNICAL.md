@@ -48,6 +48,9 @@ and [model-format reader](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae
 `velocitor` is the normal executable; `velocitor_check` adds diagnostic options.
 Both open the normal menus by default. Explicit `--level` and standalone checks
 bypass menus.
+Interactive play in either executable uses the saved texture preferences and
+startup consent, including when a level is selected directly with `--level`.
+Standalone rendering checks prepare AI textures only with `--texture-cache`.
 
 ```sh
 ./build/velocitor_check --test-mode

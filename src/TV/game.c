@@ -1078,7 +1078,7 @@ int tv_game_run(int argc, char **argv)
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
     int pilot_enabled = 0;
 #ifdef TV_FLIGHT_CHECK
-    int explicit_level = 0;
+    int explicit_level = 0, standalone_check = 0;
     const char *pilot_level = NULL;
     TvTestPilot pilot = {0};
     TvPilotInput pilot_input = {0};
@@ -1261,10 +1261,10 @@ int tv_game_run(int argc, char **argv)
 #endif
     afterburner_start_fuel = afterburner.fuel;
 #ifdef TV_FLIGHT_CHECK
-    frontend_enabled = check_frontend || pilot_enabled
-        || !(explicit_level || output || check || check_audio || check_tunnel || check_afterburner
-             || check_performance || check_widescreen || check_fullscreen || check_cinematics
-             || check_boss || check_level || check_portals || check_models);
+    standalone_check = output || check || check_audio || check_tunnel || check_afterburner
+        || check_performance || check_widescreen || check_fullscreen || check_cinematics
+        || check_frontend || check_boss || check_level || check_portals || check_models;
+    frontend_enabled = check_frontend || pilot_enabled || !(explicit_level || standalone_check);
 #endif
     if (test_mode) puts("Test mode enabled: player damage disabled, unlimited afterburner.");
     {
@@ -1375,7 +1375,7 @@ load_level:
         {
             int prepare = 1;
 #ifdef TV_FLIGHT_CHECK
-            prepare = pilot_enabled || texture_cache != NULL;
+            prepare = pilot_enabled || texture_cache != NULL || !standalone_check;
 #endif
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
