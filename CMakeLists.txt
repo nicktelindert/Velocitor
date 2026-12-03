@@ -31,7 +31,7 @@ foreach(stage vert frag)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/flight.${stage}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
-foreach(shader ao.vert ao.frag ao_composite.frag fog.frag)
+foreach(shader ao.vert ao.frag ao_composite.frag fog.frag terrain.vert terrain.frag)
     string(REPLACE "." "_" symbol "${shader}")
     set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.h")
     add_custom_command(OUTPUT "${shader_header}"
@@ -404,6 +404,20 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             add_test(NAME flight_vulkan_menu COMMAND velocitor_check --check-menu --test-mode)
             add_test(NAME flight_vulkan_portal_occlusion COMMAND velocitor_check --check-portals --no-sound)
             add_test(NAME flight_vulkan_model_occlusion COMMAND velocitor_check --check-models --no-sound)
+            foreach(level artic alien lava desert)
+                add_test(NAME flight_vulkan_terrain_buffer_${level}
+                    COMMAND velocitor_check --check-terrain-buffer --level ${level}.lvl --no-sound)
+                set_tests_properties(flight_vulkan_terrain_buffer_${level} PROPERTIES
+                    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120
+                    ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
+            endforeach()
+            add_test(NAME flight_vulkan_terrain_buffer_portals
+                COMMAND velocitor_check --check-portals --check-terrain-buffer --no-sound)
+            add_test(NAME flight_vulkan_terrain_buffer_models
+                COMMAND velocitor_check --check-models --check-terrain-buffer --no-sound)
+            set_tests_properties(flight_vulkan_terrain_buffer_portals flight_vulkan_terrain_buffer_models PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             add_test(NAME flight_vulkan_smooth_portal_occlusion COMMAND velocitor_check --smooth-terrain --check-portals --no-sound)
             add_test(NAME flight_vulkan_smooth_model_occlusion COMMAND velocitor_check --smooth-terrain --check-models --no-sound)
             set_tests_properties(flight_vulkan_smooth_portal_occlusion flight_vulkan_smooth_model_occlusion PROPERTIES
