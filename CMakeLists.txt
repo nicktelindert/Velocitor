@@ -124,11 +124,13 @@ set(VELOCITOR_SOURCES
     src/app/app.c
     src/TV/game.c
     src/TV/audio/audio.c
+    src/TV/gameplay/cave.c
     src/TV/gameplay/enemy_shots.c
     src/TV/gameplay/fighter.c
     src/TV/gameplay/flight.c
     src/TV/gameplay/route.c
     src/TV/gameplay/tank.c
+    src/TV/gameplay/transition.c
     src/TV/gameplay/tunnel_flight.c
     src/TV/render/cinematic.c
     src/TV/render/effects.c
@@ -148,6 +150,10 @@ target_link_libraries(velocitor_check PRIVATE tvgame tvtexture PkgConfig::SDL3 P
 add_executable(flight_test tests/flight_test.c src/TV/gameplay/flight.c)
 target_link_libraries(flight_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME flight_test COMMAND flight_test)
+add_executable(cave_test tests/cave_test.c src/TV/gameplay/cave.c src/TV/gameplay/fighter.c)
+target_include_directories(cave_test PRIVATE ${TV_INCLUDE_DIRS})
+target_link_libraries(cave_test PRIVATE tvgame PkgConfig::SDL3 m)
+add_test(NAME cave_test COMMAND cave_test)
 add_executable(gpu_scene_test tests/gpu_scene_test.c src/TV/gameplay/flight.c)
 target_link_libraries(gpu_scene_test PRIVATE tvdata tvtexture)
 if(TV_ENABLE_VULKAN_TESTS)
@@ -202,7 +208,7 @@ set_tests_properties(effects_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy
 add_executable(route_test tests/route_test.c src/TV/gameplay/route.c)
 target_link_libraries(route_test PRIVATE tvdata PkgConfig::SDL3 m)
 add_test(NAME route_test COMMAND route_test)
-add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/flight.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
+add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/transition.c src/TV/gameplay/cave.c src/TV/gameplay/flight.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
 target_link_libraries(tunnel_flight_test PRIVATE tvgame tvtexture PkgConfig::SDL3 m)
 add_test(NAME tunnel_flight_test COMMAND tunnel_flight_test)
 set_tests_properties(tunnel_flight_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")

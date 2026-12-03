@@ -105,6 +105,8 @@ void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *cont
 void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightControls *controls,
                                           const TvTerrain *terrain, double clearance, double dt,
                                           double turn, double pitch, double speed);
+void tv_flight_controlled_advance_world(TvFlightCamera *camera, TvFlightControls *controls,
+                                        double dt, double turn, double pitch, double speed);
 void tv_flight_controlled_advance_tunnel(TvFlightCamera *camera, TvFlightControls *controls,
                                          double dt, double turn, double pitch, double speed);
 TvFlightCamera tv_flight_chase_camera(const TvFlightCamera *player);

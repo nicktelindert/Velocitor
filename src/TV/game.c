@@ -15,7 +15,9 @@
 #include "weapon.h"
 #include "effects.h"
 #include "enemy_shots.h"
+#include "cave.h"
 #include "tunnel_flight.h"
+#include "transition.h"
 #include "game_pickup.h"
 #include "game_combat.h"
 #include "cinematic.h"
@@ -254,15 +256,41 @@ done:
 typedef int (*SurfaceTileOverlay)(void *context, SDL_Renderer *renderer,
                                    const TvTerrain *terrain, const TvFlightCamera *camera);
 
+static const TvFighter *world_object_pose(const TvTerrain *terrain, const TvObjects *objects,
+                                          const TvFighter *fighters, const TvTank *tanks,
+                                          size_t index, int32_t cave_boss, TvFighter *scratch)
+{
+    const TvObject *obj = &objects->objects[index];
+    const TvObjectDefinition *def = &objects->definitions[obj->definition];
+    if (fighters && fighters[index].enabled) return &fighters[index];
+    if (tanks && tanks[index].pose.enabled) return &tanks[index].pose;
+    if (index == (size_t)cave_boss && def->logic == 0x1f) {
+        double x = tv_world_to_map(obj->x), z = tv_world_to_map(obj->z);
+        *scratch = (TvFighter){.enabled = 1, .x = tv_world_offset_to_map(obj->x, def->offset_x),
+            .y = tv_cave_ceiling(terrain, x, z), .z = tv_world_offset_to_map(obj->z, def->offset_z),
+            .yaw = obj->yaw * (6.283185307179586 / 65536.0)};
+        return scratch;
+    }
+    return NULL;
+}
+
+static int32_t cave_boss_id(const TvMission *mission, const TvRoute *route, TvWorldSpace space)
+{
+    if (space == TV_SPACE_CAVE && route->waypoint < mission->waypoint_count
+        && mission->waypoints[route->waypoint].type == 5)
+        return mission->waypoints[route->waypoint].boss_id;
+    return -1;
+}
+
 static int surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *capacity,
                              const TvFlightCamera *camera, double x, double z, double radius,
-                             size_t index, int kind)
+                             size_t index, int kind, int range)
 {
     int cx = (int)floor(camera->x), cz = (int)floor(camera->z);
-    int left = (int)floor(fmax(cx - RANGE, x - radius));
-    int right = (int)floor(fmin(cx + RANGE, x + radius));
-    int top = (int)floor(fmax(cz - RANGE, z - radius));
-    int bottom = (int)floor(fmin(cz + RANGE, z + radius));
+    int left = (int)floor(fmax(cx - range, x - radius));
+    int right = (int)floor(fmin(cx + range, x + radius));
+    int top = (int)floor(fmax(cz - range, z - radius));
+    int bottom = (int)floor(fmin(cz + range, z + radius));
     for (int tz = top; tz <= bottom; ++tz) for (int tx = left; tx <= right; ++tx) {
         if (*count == *capacity) {
             size_t next = *capacity ? *capacity * 2 : 256;
@@ -288,16 +316,18 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        const TvFighter *fighters, const TvTank *tanks,
                        const TvEnemyShots *shots, int third_person, const TvFlightCamera *eye,
                        const TvMission *mission, int ship_visible,
+                       TvWorldSpace space, int32_t cave_boss,
                        SurfaceTileOverlay overlay, void *overlay_context,
                        const TvPlayerWeapon *weapon)
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
-    view.light = &terrain->light;
+    view.light = space == TV_SPACE_CAVE ? NULL : &terrain->light;
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
     size_t count = 0, capacity = 0, i;
     int x, z, ok = 0;
+    int range = space == TV_SPACE_CAVE ? 7 : RANGE;
     TvFlightProjection projection = tv_flight_projection(camera);
     int width = (int)projection.width, height = (int)projection.height;
     int sky_width = height * 4 / 3;
@@ -314,15 +344,17 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     int sx, sy;
     view.gpu = tv_gpu_scene_get(renderer);
     if (view.gpu && !tv_gpu_scene_begin(view.gpu, width, height)) return 0;
-    if (view.gpu && ambient_occlusion
+    if (view.gpu && space != TV_SPACE_CAVE && ambient_occlusion
         && !tv_gpu_scene_ambient_occlusion(view.gpu, (float)projection.focal)) return 0;
-    if (view.gpu && terrain->atmosphere.enabled) {
+    if (view.gpu && space != TV_SPACE_CAVE && terrain->atmosphere.enabled) {
         TvGpuFog fog = tv_flight_atmosphere(&view, terrain);
         if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
     }
     if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
-    if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
-    for (sy = sky_top; !terrain->star_sky && sy <= sky_bottom; ++sy) {
+    if (space == TV_SPACE_CAVE) {
+        if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) return 0;
+    } else if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
+    for (sy = sky_top; space != TV_SPACE_CAVE && !terrain->star_sky && sy <= sky_bottom; ++sy) {
         for (sx = sky_left; sx <= sky_right; ++sx) {
             SDL_FRect sky_rect = {sx * sky_width - sky_offset,
                                  sy * height + sky_vertical_offset, sky_width, height};
@@ -334,9 +366,9 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             }
         }
     }
-    for (z = (int)floor(camera->z) - RANGE; z <= (int)floor(camera->z) + RANGE; ++z) {
-        for (x = (int)floor(camera->x) - RANGE; x <= (int)floor(camera->x) + RANGE; ++x) {
-            if (!surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0)) goto done;
+    for (z = (int)floor(camera->z) - range; z <= (int)floor(camera->z) + range; ++z) {
+        for (x = (int)floor(camera->x) - range; x <= (int)floor(camera->x) + range; ++x) {
+            if (!surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, range)) goto done;
         }
     }
     for (i = 0; i < objects->object_count; ++i) {
@@ -358,7 +390,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!obj->strength) continue;
         radius = tv_model_scene_object_radius(models, obj);
         if (!surface_item_add(&items, &count, &capacity, camera,
-                              camera->x + dx, camera->z + dz, radius, i, 1)) goto done;
+                              camera->x + dx, camera->z + dz, radius, i, 1, range)) goto done;
     }
     for (i = 0; i < shots->count; ++i) {
         const TvFighterShot *shot = &shots->shots[i];
@@ -368,7 +400,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
         if (!surface_item_add(&items, &count, &capacity, camera,
-                              camera->x + dx, camera->z + dz, .025, i, 2)) goto done;
+                              camera->x + dx, camera->z + dz, .025, i, 2, range)) goto done;
     }
     for (i = 0; i < pickups->count; ++i) {
         const TvPickup *p = &pickups->items[i];
@@ -378,7 +410,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
         if (!surface_item_add(&items, &count, &capacity, camera,
-                              camera->x + dx, camera->z + dz, p->radius, i, 4)) goto done;
+                              camera->x + dx, camera->z + dz, p->radius, i, 4, range)) goto done;
     }
     if (mission) {
         for (i = 0; i < mission->waypoint_count; ++i) {
@@ -390,13 +422,13 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             dx -= floor((dx + 128.0) / 256.0) * 256.0;
             dz -= floor((dz + 128.0) / 256.0) * 256.0;
             if (!surface_item_add(&items, &count, &capacity, camera, camera->x + dx, camera->z + dz,
-                                  tv_model_scene_departure_radius(models), i, 5)) goto done;
+                                  tv_model_scene_departure_radius(models), i, 5, range)) goto done;
         }
     }
     if (ship_visible) {
         double dx = remainder(player->x - camera->x, 256), dz = remainder(player->z - camera->z, 256);
         if (!surface_item_add(&items, &count, &capacity, camera, camera->x + dx, camera->z + dz,
-                              tv_model_scene_player_radius(models), 0, 3)) goto done;
+                              tv_model_scene_player_radius(models), 0, 3, range)) goto done;
     }
     tv_flight_sort_items(items, count);
     for (i = 0; i < count; ++i) {
@@ -405,9 +437,9 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         slice.clip_x_min = x0; slice.clip_x_max = x0 + 1;
         slice.clip_z_min = z0; slice.clip_z_max = z0 + 1;
         if (items[i].is_object == 1) {
-            const TvFighter *pose = fighters && fighters[items[i].object_index].enabled
-                                  ? &fighters[items[i].object_index]
-                                  : tanks ? &tanks[items[i].object_index].pose : NULL;
+            TvFighter scratch;
+            const TvFighter *pose = world_object_pose(terrain, objects, fighters, tanks,
+                                                     items[i].object_index, cave_boss, &scratch);
             if (!tv_model_scene_flight_object_visible(models, terrain, objects,
                                                        items[i].object_index, camera, pose)) continue;
         }
@@ -437,9 +469,9 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             continue;
         }
         if (items[i].is_object == 1) {
-            const TvFighter *pose = fighters && fighters[items[i].object_index].enabled
-                                  ? &fighters[items[i].object_index]
-                                  : tanks ? &tanks[items[i].object_index].pose : NULL;
+            TvFighter scratch;
+            const TvFighter *pose = world_object_pose(terrain, objects, fighters, tanks,
+                                                     items[i].object_index, cave_boss, &scratch);
             if (!tv_model_scene_draw_flight_object(models, renderer, terrain, objects,
                                                    items[i].object_index, &slice, pose)) goto done;
             continue;
@@ -454,8 +486,17 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         unsigned tex = terrain->tiles[tz * 256 + tx];
-        if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, t1)
-            || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
+        if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
+            if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, t1)
+                || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
+            if (space == TV_SPACE_CAVE) {
+                a.y = 510.0 / 32.0 - h00; b.y = 510.0 / 32.0 - h10;
+                c.y = 510.0 / 32.0 - h01; d.y = 510.0 / 32.0 - h11;
+                TvFlightVertex roof1[3] = {a,c,b}, roof2[3] = {b,c,d};
+                if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, roof1)
+                    || !tv_flight_fog_atlas_polygon(&batch, tex, camera, roof2)) goto done;
+            }
+        }
         if (overlay) {
             TvFlightCamera tile = *camera;
             tile.light = NULL;
@@ -488,7 +529,7 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
 {
     return draw_flight_view(renderer, terrain, textures, sky, models, objects, pickup_models,
         pickup_objects, pickups, player, fighters, tanks, shots, third_person, NULL, NULL, third_person == 1,
-        NULL, NULL, NULL);
+        TV_SPACE_SURFACE, -1, NULL, NULL, NULL);
 }
 
 static int draw_shields(SDL_Renderer *renderer, const TvPlayerHealth *health)
@@ -544,14 +585,14 @@ static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvF
 
 static int update_weapon_targets(TvWeaponTarget *targets, const TvObjects *objects,
                                  const TvFighter *fighters, const TvTank *tanks,
-                                 const TvTerrain *terrain, const TvModelScene *models)
+                                 const TvTerrain *terrain, const TvModelScene *models, int32_t cave_boss)
 {
     size_t i;
     for (i = 0; i < objects->object_count; ++i) {
         const TvObject *obj = &objects->objects[i];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        const TvFighter *pose = fighters && fighters[i].enabled ? &fighters[i]
-                              : tanks && tanks[i].pose.enabled ? &tanks[i].pose : NULL;
+        TvFighter scratch;
+        const TvFighter *pose = world_object_pose(terrain, objects, fighters, tanks, i, cave_boss, &scratch);
         targets[i].invulnerable = 0;
         if (obj->destroyed && obj->strength > 0) {
             const TvModel *wreck = tv_model_scene_wreck(models, obj->definition);
@@ -612,7 +653,7 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
         eye.yaw = yaw;
         eye.pitch = -atan(.5);
         ok = draw_flight_view(renderer, p->terrain, p->textures, p->sky, p->models, p->objects,
-            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, NULL, NULL, NULL);
+            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL);
     } else {
         unsigned i;
         if (!SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
@@ -775,7 +816,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         memset(terrain->heights, 0, sizeof(terrain->heights));
         if (test) memset(terrain->heights + (test == 1 ? 2 : 5) * 256, 128, 256);
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
-                               &eye, NULL, NULL, &shots, 0, &eye, NULL, 0,
+                               &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1,
                                draw_surface_tunnel_mouths, &mouths, NULL)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         for (p = 0; p < (size_t)width * height; ++p)
@@ -783,6 +824,41 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         printf("Portal occlusion %d: %zu visible pixels\n", test, colored);
         if ((test == 1 && colored) || (test != 1 && colored < 100)) {
             fprintf(stderr, "Tunnel mouth visibility did not respect foreground terrain\n"); goto done;
+        }
+    }
+    for (test = 0; test < 3; ++test) {
+        TvFlightCamera eye = {.x = .5, .y = 255.0 / 32.0, .z = .5,
+                              .pitch = test == 0 ? -1.2 : 1.2, .width = width, .height = height};
+        size_t colored = 0;
+        memset(terrain->heights, test == 2 ? 255 : 240, sizeof(terrain->heights));
+        if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
+                              &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_CAVE, -1,
+                              NULL, NULL, NULL)
+            || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
+        for (size_t p = 0; p < (size_t)width * height; ++p)
+            colored += pixels[4 * p] || pixels[4 * p + 1] || pixels[4 * p + 2];
+        if ((test < 2 && colored < 100) || (test == 2 && colored != 0)) {
+            fprintf(stderr, "Cave %s rendering failed: %zu colored pixels\n",
+                    test == 0 ? "floor" : test == 1 ? "ceiling" : "solid rock", colored);
+            goto done;
+        }
+    }
+    {
+        TvObjectDefinition def = {.logic = 0x1f};
+        TvObject object = {.strength = 1};
+        TvObjects boss = {.objects = &object, .object_count = 1,
+                          .definitions = &def, .definition_count = 1};
+        TvFighter scratch;
+        TvWeaponTarget target = {0};
+        const TvFighter *pose;
+        memset(terrain->heights, 220, sizeof(terrain->heights));
+        pose = world_object_pose(terrain, &boss, NULL, NULL, 0, 0, &scratch);
+        if (!pose || !update_weapon_targets(&target, &boss, NULL, NULL, terrain, NULL, 0)
+            || fabs(pose->y - tv_cave_ceiling(terrain, 0, 0)) > 1e-9
+            || fabs(target.y - pose->y) > 1e-9
+            || !update_weapon_targets(&target, &boss, NULL, NULL, terrain, NULL, -1)
+            || fabs(target.y - tv_terrain_height(terrain, 0, 0)) > 1e-9) {
+            fprintf(stderr, "Cave boss render and target heights disagree\n"); goto done;
         }
     }
     ok = 1;
@@ -870,11 +946,11 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         } else if (!tv_model_scene_draw_player(models, renderer, terrain, &ship, &eye)) goto done;
         if (!tv_render_read_rgba(renderer, NULL, reference, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, &empty,
-                NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, NULL, NULL, NULL)
+                NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL)
             || !tv_render_read_rgba(renderer, NULL, background_pixels, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, kind ? &single : &empty,
                 NULL, NULL, &pickups, &ship, kind ? &pose : NULL, NULL, &shots, 0, &eye,
-                NULL, !kind, NULL, NULL, NULL)
+                NULL, !kind, TV_SPACE_SURFACE, -1, NULL, NULL, NULL)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         for (size_t p = 0; p < (size_t)width * height; ++p) {
             int differs = memcmp(pixels + p * 4, background_pixels + p * 4, 3) != 0;
@@ -905,11 +981,6 @@ static int tunnel_scene_load(TunnelScene *scene, const char *path, const char *l
     size_t n;
     if (!tv_tunnel_flight_load_level(&scene->flight, path, level, index, renderer, terrain)) return 0;
     if (!scene->flight.portals.count) return 1;
-    if (scene->flight.portals.portals[index].cave_flag
-        || scene->flight.portals.portals[index].entrance_mode == 2) {
-        fprintf(stderr, "Cave transitions are not yet supported in %s (tunnel %zu)\n", level, index);
-        goto fail;
-    }
     name = scene->flight.portals.portals[index].level;
     if (!tv_pickups_load(path, name, &scene->pickups)
         || !tv_objects_load(path, name, &scene->objects)) goto fail;
@@ -1013,6 +1084,7 @@ int tv_game_run(int argc, char **argv)
     TvAfterburner afterburner = {0};
     TvRoute route = {0};
     TvTunnelFlight tunnel = {0};
+    TvWorldSpace world_space = TV_SPACE_SURFACE;
     TunnelScene *other_tunnels = NULL;
     unsigned char *found_tunnels = NULL;
     size_t tunnel_count = 0, current_tunnel = 0;
@@ -1739,7 +1811,7 @@ load_level:
             size_t step;
             TvFighter before_fighter = fighters[check_fighter];
             for (step = 0; step < 60; ++step)
-                if (!tv_game_step_fighters(fighters, tanks, &objects, terrain, &camera, speed, &shots, &health, audio, 1.0 / 60.0)) goto done;
+                if (!tv_game_step_fighters(fighters, tanks, &objects, terrain, &camera, speed, &shots, &health, audio, 1.0 / 60.0, NULL, NULL)) goto done;
             if (fighters[check_fighter].x == before_fighter.x
                 && fighters[check_fighter].z == before_fighter.z) {
                 fprintf(stderr, "Fighter simulation did not move the test aircraft\n"); goto done;
@@ -1748,7 +1820,7 @@ load_level:
             size_t step, active = 0;
             double previous_yaw = tanks[check_tank].pose.yaw;
             for (step = 0; step < 90; ++step)
-                if (!tv_game_step_fighters(NULL, tanks, &objects, terrain, &camera, 0, &shots, &health, audio, 1.0 / 60.0)) goto done;
+                if (!tv_game_step_fighters(NULL, tanks, &objects, terrain, &camera, 0, &shots, &health, audio, 1.0 / 60.0, NULL, NULL)) goto done;
             for (step = 0; step < shots.count; ++step) active += shots.shots[step].active != 0;
             if (!active || tanks[check_tank].pose.yaw == previous_yaw) {
                 fprintf(stderr, "Tank did not aim and fire in rendering test\n"); goto done;
@@ -2013,26 +2085,35 @@ run_loop:
                 ++frontend_stage;
             } else if (frontend_stage == 20 && front.screen == TV_FRONT_DEBRIEF) {
                 key = SDLK_SPACE; ++frontend_stage;
-            } else if (frontend_stage == 21 && front.screen == TV_FRONT_LEVEL_ERROR && front.time > .1) {
-                if (SDL_strcasecmp(front.load_error, "ARTIC6.LVL") || campaign.level != 2 || front.has_game) {
-                    fprintf(stderr, "Unsupported mission did not stop progression explicitly\n"); goto done;
+            } else if (frontend_stage == 21 && front.screen == TV_FRONT_FLIGHT
+                       && cinema.phase == TV_CINEMATIC_FLIGHT) {
+                if (SDL_strcasecmp(level_name, "ARTIC6.LVL") || campaign.level != 2
+                    || world_space != TV_SPACE_SURFACE) {
+                    fprintf(stderr, "Cave mission did not start in surface mode\n"); goto done;
                 }
-                if (output && !frontend_check_capture(renderer, output, ".level-error.bmp")) goto done;
+                world_space = TV_SPACE_CAVE;
+                key = SDLK_ESCAPE; ++frontend_stage;
+            } else if (frontend_stage == 22 && front.screen == TV_FRONT_RETURN) {
+                key = SDLK_Y; ++frontend_stage;
+            } else if (frontend_stage == 23 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; ++frontend_stage;
-            } else if (frontend_stage == 22 && front.screen == TV_FRONT_MAIN) {
+            } else if (frontend_stage == 24 && front.screen == TV_FRONT_PLAY) {
+                key = SDLK_UP; ++frontend_stage;
+            } else if (frontend_stage == 25 && front.screen == TV_FRONT_PLAY) {
                 key = SDLK_RETURN; ++frontend_stage;
-            } else if (frontend_stage == 23 && front.screen == TV_FRONT_PLAY) {
-                key = SDLK_RETURN; ++frontend_stage;
-            } else if (frontend_stage == 24 && front.screen == TV_FRONT_STORY && front.time > .1) {
+            } else if (frontend_stage == 26 && front.screen == TV_FRONT_RESTART) {
+                key = SDLK_Y; ++frontend_stage;
+            } else if (frontend_stage == 27 && front.screen == TV_FRONT_STORY && front.time > .1) {
                 if (route.finished || route.waypoint != 1 || afterburner.fuel != 100
                     || health.shields != 65535 || tunnel.active || weapon.ion_ammo
+                    || world_space != TV_SPACE_SURFACE
                     || cinema.phase != TV_CINEMATIC_ARRIVAL || tunnel.phase[0] < 0 || tunnel.phase[0] >= 1
                     || campaign.level || campaign.episode || SDL_strcasecmp(level_name, "ARTIC.LVL")
                     || objects.objects[0].destroyed
                     || objects.objects[0].strength != objects.objects[0].initial_strength) {
                     fprintf(stderr, "New Game did not reset the Arctic session\n"); goto done;
                 }
-                puts("Intro, menus, pause/resume, departure, debrief, next-level resource/inventory transfer, unsupported-level error and restart completed.");
+                puts("Intro, menus, pause/resume, departure, debrief, next-level resource/inventory transfer, cave mission load and restart completed.");
                 running = 0;
                 break;
             }
@@ -2289,7 +2370,8 @@ run_loop:
             double turn = (int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT];
             double pitch = (int)keys[SDL_SCANCODE_DOWN] - (int)keys[SDL_SCANCODE_UP];
             if (tunnel.active) {
-                if (tv_tunnel_advance(&tunnel, terrain, &camera, &flight_controls, dt, turn, pitch, actual_speed)) {
+                if (tv_tunnel_advance(&tunnel, &camera, &flight_controls, dt, turn, pitch, actual_speed)) {
+                    world_space = tv_transition_exit(&tunnel, terrain, &camera);
                     tv_route_exit_tunnel(&route, &mission);
                     tv_weapon_clear_projectiles(&weapon);
                     shots.count = 0;
@@ -2315,12 +2397,16 @@ run_loop:
                     tunnel_scene_swap(&other_tunnels[current_tunnel], &tunnel, &tunnel_pickups, &tunnel_objects,
                                       &tunnel_models, &tunnel_fighters, &tunnel_targets);
                 }
-                double clearance = tv_tunnel_surface_clearance(&tunnel, terrain, &camera);
-                tv_flight_controlled_advance_surface(&camera, &flight_controls, terrain, clearance,
-                                                     dt, turn, pitch, actual_speed);
+                if (world_space == TV_SPACE_CAVE)
+                    tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
+                else {
+                    double clearance = tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE);
+                    tv_flight_controlled_advance_surface(&camera, &flight_controls, terrain, clearance,
+                                                         dt, turn, pitch, actual_speed);
+                }
                 if (!(route.waypoint < mission.waypoint_count
                       && mission.waypoints[route.waypoint].type == 5)
-                    && tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera)) {
+                    && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
                     if (!found_tunnels[current_tunnel]) {
                         found_tunnels[current_tunnel] = 1;
                         ++tunnels_found;
@@ -2330,6 +2416,15 @@ run_loop:
                     shots.count = 0;
                     tv_effects_clear(effects);
                     flight_controls = (TvFlightControls){0};
+                } else if (world_space == TV_SPACE_CAVE) {
+                    TvCaveContact contact = tv_cave_constrain(terrain, &previous, &camera);
+                    if (contact != TV_CAVE_NO_CONTACT
+                        && (contact != TV_CAVE_FLOOR || health.grace <= 0)) {
+                        if (health.shields > 0 && !health.invulnerable && health.invincibility_time <= 0)
+                            health.shields = health.shields > 0x800 ? health.shields - 0x800 : 0;
+                        if (contact == TV_CAVE_FLOOR) health.grace = 1.0;
+                        if (audio) tv_audio_play_scrape(audio);
+                    }
                 }
             }
             if (was_tunnel != tunnel.active) chase.initialized = 0;
@@ -2409,7 +2504,8 @@ run_loop:
                 objects.objects[boss_check_part].strength = 0;
                 objects.objects[point->boss_id].strength = 4096;
             }
-            if (!update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models)) goto done;
+            if (!update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
+                                       cave_boss_id(&mission, &route, world_space))) goto done;
             if (route.waypoint < mission.waypoint_count) {
                 const TvWaypoint *point = &mission.waypoints[route.waypoint];
                 if (point->type == 5 && tv_route_boss_protected(point, &objects)) {
@@ -2443,7 +2539,9 @@ run_loop:
                 weapon.shots[0] = (TvPlayerShot){.x = target->x, .y = target->y,
                     .z = target->z, .active = 1};
             }
-            if (tv_weapon_step(&weapon, &objects, fighters, tanks, weapon_targets, terrain, 1.0 / 60.0) && audio)
+            if (tv_weapon_step_collide(&weapon, &objects, fighters, tanks, weapon_targets, terrain, 1.0 / 60.0,
+                                       world_space == TV_SPACE_CAVE ? tv_cave_projectile_hit : NULL,
+                                       terrain) && audio)
                 tv_audio_play_hit(audio);
             if (check_boss && boss_check_stage == 0) {
                 const TvObject *boss = &objects.objects[mission.waypoints[route.waypoint].boss_id];
@@ -2464,7 +2562,8 @@ run_loop:
             tv_player_health_step(&health, 1.0 / 60.0);
             if ((fighters || tanks)
                 && !tv_game_step_fighters(fighters, tanks, &objects, terrain, &camera, actual_speed,
-                                  &shots, &health, audio, 1.0 / 60.0)) goto done;
+                                  &shots, &health, audio, 1.0 / 60.0,
+                                  world_space == TV_SPACE_CAVE ? tv_cave_projectile_hit : NULL, terrain)) goto done;
             {
                 size_t old = route.waypoint;
                 tv_route_step(&route, &mission, &objects, &camera, 1.0 / 60.0);
@@ -2525,7 +2624,7 @@ run_loop:
                 TvPlayerHealth protected_health = health;
                 protected_health.invulnerable = 1;
                 if ((fighters || tanks) && !tv_game_step_fighters(fighters, tanks, &objects, terrain,
-                        &camera, 0, &shots, &protected_health, audio, dt)) goto done;
+                        &camera, 0, &shots, &protected_health, audio, dt, NULL, NULL)) goto done;
                 tv_effects_step(effects, dt);
             }
         }
@@ -2594,7 +2693,8 @@ run_loop:
                           : !draw_flight_view(renderer, terrain, textures, sky, models, &objects,
                                 pickup_models, &pickup_object_list, &surface_pickups, &camera,
                                 fighters, tanks, &shots, third_person, &effect_camera, &mission,
-                                cinematic ? cinema.ship_visible : third_person == 1,
+                                cinematic ? cinema.ship_visible : third_person == 1, world_space,
+                                cave_boss_id(&mission, &route, world_space),
                                 draw_surface_tunnel_mouths, &mouths,
                                 cinematic || !gpu_scene ? NULL : &weapon)) goto done;
         if (check_performance && performance_frames >= 10)
@@ -2743,6 +2843,7 @@ release_level:
     free(found_tunnels);
     other_tunnels = NULL; found_tunnels = NULL;
     tunnel_count = current_tunnel = 0;
+    world_space = TV_SPACE_SURFACE;
     if (reload_level) {
         before = after = NULL;
         fighters = NULL; tanks = NULL;

@@ -1,6 +1,8 @@
 #include <SDL3/SDL_main.h>
 #include "render_readback.h"
 #include "tunnel_flight.h"
+#include "cave.h"
+#include "transition.h"
 #include "route.h"
 #include "weapon.h"
 #include "model_render.h"
@@ -661,8 +663,31 @@ static int check_obstacle_rules(void)
     return 0;
 }
 
+static int follow_tunnel(TvTunnelFlight *tunnel, TvFlightCamera *camera)
+{
+    TvFlightControls controls = {0};
+    for (int step = 0; step < 10000; ++step) {
+        double ahead = fmin(camera->z + .6, tunnel->tunnel.count - .001);
+        size_t segment = (size_t)ahead;
+        const TvTunnelSegment *s = &tunnel->tunnel.segments[segment];
+        double t = ahead - segment;
+        double x = (s->x0 * (1 - t) + s->x1 * t) / 4096.0;
+        double y = (s->y0 * (1 - t) + s->y1 * t) / 4096.0;
+        double yaw = atan2(x - camera->x, .6);
+        double pitch = atan2(y - camera->y, hypot(x - camera->x, .6));
+        double turn = fmax(-1, fmin(1, (yaw - camera->yaw) * 2));
+        double pitch_input = fmax(-1, fmin(1, (pitch - camera->pitch) * 2));
+        if (tv_tunnel_advance(tunnel, camera, &controls, .02, turn, pitch_input, .5)) return 1;
+    }
+    return 0;
+}
+
 static int check_level_portals(SDL_Renderer *renderer)
 {
+    static const char *cave_levels[] = {
+        "CANYON3.LVL", "MCORE.LVL", "DESERT.LVL", "LAVA3.LVL", "ALIEN3.LVL", "MINE.LVL",
+        "MINE3.LVL", "ASTROID.LVL", "ARTIC6.LVL", "ALIEN6.LVL", "MINE6.LVL", "ASTROID6.LVL"
+    };
     TvTunnelFlight tunnel = {0};
     TvFlightCamera camera = {0}, previous = {0};
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
@@ -670,8 +695,8 @@ static int check_level_portals(SDL_Renderer *renderer)
     CHECK(terrain && tv_terrain_load_level("TV/CDROM.POD", "ALIEN.LVL", terrain));
     CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "ALIEN.LVL", 0, renderer, terrain));
     CHECK(!tunnel.portals.count && !tunnel.tunnel.count);
-    CHECK(tv_tunnel_surface_clearance(&tunnel, terrain, &camera) == TV_FLIGHT_SURFACE_CLEARANCE);
-    CHECK(!tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera));
+    CHECK(tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE) == TV_FLIGHT_SURFACE_CLEARANCE);
+    CHECK(!tv_transition_enter(&tunnel, terrain, &previous, &camera));
     CHECK(tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &camera));
     tv_tunnel_flight_free(&tunnel);
     tv_terrain_free(terrain);
@@ -684,11 +709,67 @@ static int check_level_portals(SDL_Renderer *renderer)
         camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 2;
         camera.pitch = -1.5707963267948966;
         CHECK(tv_tunnel_draw_mouth(&tunnel, renderer, terrain, &camera));
+        if (tunnel.portals.portals[i].cave_flag) {
+            TvTransitionVector origin, right, up, forward;
+            tv_transition_frame(terrain, tunnel.portals.portals[i].entrance, 1,
+                                &origin, &right, &up, &forward);
+            previous = (TvFlightCamera){.x = origin.x - forward.x * .1,
+                .y = origin.y - forward.y * .1, .z = origin.z - forward.z * .1};
+            camera = (TvFlightCamera){.x = origin.x + forward.x * .1,
+                .y = origin.y + forward.y * .1, .z = origin.z + forward.z * .1,
+                .yaw = atan2(forward.x, forward.z),
+                .pitch = atan2(forward.y, hypot(forward.x, forward.z))};
+            CHECK(tv_transition_enter(&tunnel, terrain, &previous, &camera));
+            CHECK(follow_tunnel(&tunnel, &camera));
+            CHECK(tv_transition_exit(&tunnel, terrain, &camera) == TV_SPACE_CAVE);
+            CHECK(camera.y > tv_terrain_height(terrain, camera.x, camera.z));
+            CHECK(camera.y < tv_cave_ceiling(terrain, camera.x, camera.z));
+            previous = camera;
+            CHECK(tv_cave_constrain(terrain, &previous, &camera) == TV_CAVE_NO_CONTACT);
+        } else {
+            TvTransitionVector origin, right, up, forward;
+            tv_transition_frame(terrain, tunnel.portals.portals[i].entrance, 1,
+                                &origin, &right, &up, &forward);
+            previous = (TvFlightCamera){.x = origin.x - forward.x * .1,
+                .y = origin.y - forward.y * .1, .z = origin.z - forward.z * .1};
+            camera = (TvFlightCamera){.x = origin.x + forward.x * .1,
+                .y = origin.y + forward.y * .1, .z = origin.z + forward.z * .1,
+                .yaw = atan2(forward.x, forward.z),
+                .pitch = atan2(forward.y, hypot(forward.x, forward.z))};
+            CHECK(tv_transition_enter(&tunnel, terrain, &previous, &camera));
+            CHECK(follow_tunnel(&tunnel, &camera));
+            CHECK(tv_transition_exit(&tunnel, terrain, &camera) == TV_SPACE_SURFACE);
+            CHECK(camera.y >= tv_terrain_height(terrain, camera.x, camera.z) + TV_FLIGHT_SURFACE_CLEARANCE);
+        }
         tv_tunnel_flight_free(&tunnel);
     }
     CHECK(!tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "ARTIC6.LVL", 4, renderer, terrain));
     CHECK(!tunnel.portals.portals && !tunnel.tunnel.segments);
     tv_terrain_free(terrain);
+    for (size_t level = 0; level < sizeof(cave_levels) / sizeof(cave_levels[0]); ++level) {
+        size_t count;
+        CHECK(tv_terrain_load_level("TV/CDROM.POD", cave_levels[level], terrain));
+        CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", cave_levels[level], 0, renderer, terrain));
+        count = tunnel.portals.count;
+        tv_tunnel_flight_free(&tunnel);
+        for (i = 0; i < count; ++i) {
+            CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", cave_levels[level], i, renderer, terrain));
+            if (tunnel.portals.portals[i].cave_flag) {
+                const TvTunnelSegment *last = &tunnel.tunnel.segments[tunnel.tunnel.count - 1];
+                camera = (TvFlightCamera){.x = last->x1 / 4096.0, .y = last->y1 / 4096.0,
+                                          .z = (double)tunnel.tunnel.count};
+                CHECK(tv_transition_exit(&tunnel, terrain, &camera) == TV_SPACE_CAVE);
+                if (camera.y <= tv_terrain_height(terrain, camera.x, camera.z)
+                    || camera.y >= tv_cave_ceiling(terrain, camera.x, camera.z)) {
+                    fprintf(stderr, "%s portal %zu exits outside cave space: %.3f %.3f %.3f\n",
+                            cave_levels[level], i, camera.x, camera.y, camera.z);
+                    return 1;
+                }
+            }
+            tv_tunnel_flight_free(&tunnel);
+        }
+        tv_terrain_free(terrain);
+    }
     free(terrain);
     return 0;
 }
@@ -744,7 +825,7 @@ static int check_obstacle_combat(void)
     return 0;
 }
 
-static int check_obstacle_paths(const TvTerrain *terrain)
+static int check_obstacle_paths(void)
 {
     TvTunnelSegment segments[3];
     TvTunnelFlight tunnel = {.tunnel = {segments, 3}};
@@ -768,7 +849,7 @@ static int check_obstacle_paths(const TvTerrain *terrain)
     }
     segments[1].obstacle = 2; segments[1].health = 100;
     end = (TvFlightCamera){.z = .9};
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .1, 0, 0, 3));
+    CHECK(!tv_tunnel_advance(&tunnel, &end, &controls, .1, 0, 0, 3));
     CHECK(tunnel.contact && segments[1].obstacle == 3 && segments[1].health == 0);
     {
         TvPlayerHealth health = {.shields = 65535};
@@ -783,17 +864,17 @@ static int check_obstacle_paths(const TvTerrain *terrain)
     }
     segments[1].obstacle = 12;
     end = (TvFlightCamera){.y = .5, .z = 1.2};
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .1, 0, 0, -3));
+    CHECK(!tv_tunnel_advance(&tunnel, &end, &controls, .1, 0, 0, -3));
     CHECK(tunnel.contact && fabs(end.y) < 1e-8);
     end = (TvFlightCamera){.z = 1.01, .pitch = .5};
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .01, 0, 0, 1));
+    CHECK(!tv_tunnel_advance(&tunnel, &end, &controls, .01, 0, 0, 1));
     CHECK(tunnel.contact && end.y == 0);
     segments[1].obstacle = 25;
     tunnel.time = TV_TUNNEL_GAME_SECOND - .01;
     end = (TvFlightCamera){.z = .5};
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .02, 0, 0, 0));
+    CHECK(!tv_tunnel_advance(&tunnel, &end, &controls, .02, 0, 0, 0));
     CHECK(tunnel.electric_sounds == 1);
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &end, &controls, .02, 0, 0, 0));
+    CHECK(!tv_tunnel_advance(&tunnel, &end, &controls, .02, 0, 0, 0));
     CHECK(tunnel.electric_sounds == 1);
     return 0;
 }
@@ -930,8 +1011,8 @@ static int real_data(SDL_Renderer *renderer)
             if (memcmp(before + 4 * i, after + 4 * i, 4)) ++changed;
         CHECK(changed > 200);
         side.x += s->start_rx / 4096.0 * 0.5;
-        CHECK(!tv_tunnel_advance(&tunnel, terrain, &tooth, &controls, 0, 0, 0, 0));
-        CHECK(!tv_tunnel_advance(&tunnel, terrain, &side, &controls, 0, 0, 0, 0));
+        CHECK(!tv_tunnel_advance(&tunnel, &tooth, &controls, 0, 0, 0, 0));
+        CHECK(!tv_tunnel_advance(&tunnel, &side, &controls, 0, 0, 0, 0));
         CHECK(fabs(tooth.y - view.y - s->start_ry / 8192.0) < 1e-8);
         CHECK(fabs(side.y - tooth.y) < 1e-8);
         tunnel.time = 0;
@@ -972,12 +1053,12 @@ static int real_data(SDL_Renderer *renderer)
             TvFlightCamera axis = {.x = view.x + rx * 0.45, .y = view.y, .z = 13.01};
             TvFlightCamera diagonal = axis, closed = axis;
             diagonal.y += ry * 0.45;
-            CHECK(!tv_tunnel_advance(&tunnel, terrain, &axis, &controls, 0, 0, 0, 0));
+            CHECK(!tv_tunnel_advance(&tunnel, &axis, &controls, 0, 0, 0, 0));
             CHECK(fabs(axis.x - view.x - rx * 0.45) < 1e-8);
-            CHECK(!tv_tunnel_advance(&tunnel, terrain, &diagonal, &controls, 0, 0, 0, 0));
+            CHECK(!tv_tunnel_advance(&tunnel, &diagonal, &controls, 0, 0, 0, 0));
             CHECK(diagonal.x < axis.x - 0.01 * rx && diagonal.y < view.y + ry * 0.44);
             tunnel.time = 0;
-            CHECK(!tv_tunnel_advance(&tunnel, terrain, &closed, &controls, 0, 0, 0, 0));
+            CHECK(!tv_tunnel_advance(&tunnel, &closed, &controls, 0, 0, 0, 0));
             CHECK(hypot(closed.x - view.x, closed.y - view.y) < rx * 0.02);
         }
         tunnel.time = 0;
@@ -1060,12 +1141,12 @@ static int real_data(SDL_Renderer *renderer)
     CHECK(colored > 1000);
     free(pixels);
     colored = 0;
-    CHECK(tv_tunnel_surface_clearance(&tunnel, terrain, &camera) < 0);
+    CHECK(tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE) < 0);
     for (i = 0; i < 200 && !tunnel.active; ++i) {
         TvFlightCamera previous = camera;
-        double clearance = tv_tunnel_surface_clearance(&tunnel, terrain, &camera);
+        double clearance = tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE);
         tv_flight_controlled_advance_surface(&camera, &controls, terrain, clearance, 0.02, 0, 0, 0.5);
-        tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera);
+        tv_transition_enter(&tunnel, terrain, &previous, &camera);
     }
     CHECK(tunnel.active && i < 200);
     CHECK(tunnel.active && camera.z > 0 && camera.z < 1);
@@ -1100,8 +1181,10 @@ static int real_data(SDL_Renderer *renderer)
         double pitch = atan2(y - camera.y, hypot(x - camera.x, 0.6));
         double turn = fmax(-1, fmin(1, (yaw - camera.yaw) * 2));
         double pitch_input = fmax(-1, fmin(1, (pitch - camera.pitch) * 2));
-        if (tv_tunnel_advance(&tunnel, terrain, &camera, &controls, 0.02, turn, pitch_input, 0.5))
+        if (tv_tunnel_advance(&tunnel, &camera, &controls, 0.02, turn, pitch_input, 0.5)) {
+            CHECK(tv_transition_exit(&tunnel, terrain, &camera) == TV_SPACE_SURFACE);
             tv_route_exit_tunnel(&route, &mission);
+        }
     }
     CHECK(!tunnel.active && steps < 10000 && route.waypoint == 5);
     CHECK(mission.waypoints[5].target_ids[0] == 7);
@@ -1132,30 +1215,31 @@ int main(int argc, char **argv)
     CHECK(terrain != NULL);
     CHECK(check_obstacle_rules() == 0);
     CHECK(check_obstacle_combat() == 0);
-    CHECK(check_obstacle_paths(terrain) == 0);
-    CHECK(tv_tunnel_surface_clearance(&tunnel, terrain, &camera) < 0);
+    CHECK(check_obstacle_paths() == 0);
+    CHECK(tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE) < 0);
     previous = camera;
     camera.pitch = 1;
     camera.y = -0.05;
-    CHECK(!tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera));
+    CHECK(!tv_transition_enter(&tunnel, terrain, &previous, &camera));
     camera.pitch = -1.5707963267948966;
     camera.x = 2;
-    CHECK(tv_tunnel_surface_clearance(&tunnel, terrain, &camera) == 0.4);
+    CHECK(tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE) == 0.4);
     previous.x = 2;
-    CHECK(!tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera));
+    CHECK(!tv_transition_enter(&tunnel, terrain, &previous, &camera));
     previous.x = camera.x = 0.85;
     camera.y = 0.02;
-    CHECK(!tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera));
+    CHECK(!tv_transition_enter(&tunnel, terrain, &previous, &camera));
     previous.y = 1;
     camera.y = -1;
-    CHECK(tv_tunnel_try_enter(&tunnel, terrain, &previous, &camera));
+    CHECK(tv_transition_enter(&tunnel, terrain, &previous, &camera));
     CHECK(tunnel.active && camera.yaw == 0 && camera.pitch == 0);
     camera.x = 2;
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &camera, &controls, 0.1, 0, 0, 1));
+    CHECK(!tv_tunnel_advance(&tunnel, &camera, &controls, 0.1, 0, 0, 1));
     CHECK(camera.x < 1 && camera.x > 0);
     camera.x = camera.y = 0;
     camera.z = 0.99;
-    CHECK(tv_tunnel_advance(&tunnel, terrain, &camera, &controls, 0.1, 0, 0, 1));
+    CHECK(tv_tunnel_advance(&tunnel, &camera, &controls, 0.1, 0, 0, 1));
+    CHECK(tv_transition_exit(&tunnel, terrain, &camera) == TV_SPACE_SURFACE);
     CHECK(!tunnel.active && fabs(camera.x - 10) < 1e-6 && fabs(camera.z - 10) < 1e-6);
     CHECK(camera.y >= 0.4 && camera.pitch > 1.5);
     segment.obstacle = 19;
@@ -1164,7 +1248,7 @@ int main(int argc, char **argv)
     tunnel.active = 1;
     tunnel.time = 0;
     controls = (TvFlightControls){0};
-    CHECK(!tv_tunnel_advance(&tunnel, terrain, &camera, &controls, 0.1, 0, 0, 1));
+    CHECK(!tv_tunnel_advance(&tunnel, &camera, &controls, 0.1, 0, 0, 1));
     CHECK(fabs(camera.y - 0.1 / (2 * TV_TUNNEL_GAME_SECOND)) < 1e-8);
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     surface = SDL_CreateSurface(1024, 768, SDL_PIXELFORMAT_RGBA32);

@@ -34,12 +34,13 @@ int tv_game_add_enemy_shot(TvEnemyShots *list, const TvFighter *fighter, TvTank 
 int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, const TvObjects *objects,
                           const TvTerrain *terrain, const TvFlightCamera *camera,
                           double player_speed, TvEnemyShots *shots, TvPlayerHealth *health,
-                          TvAudio *audio, double dt)
+                          TvAudio *audio, double dt, TvFlightCollision collision, void *collision_context)
 {
     size_t i;
     for (i = 0; i < shots->count; ++i) {
         TvFighterShot *shot = &shots->shots[i];
-        int hit = tv_fighter_shot_step_player(shot, terrain, camera, health, dt);
+        int hit = tv_fighter_shot_step_collide(shot, terrain, camera, health, dt,
+                                               collision, collision_context);
         if (shot->proximity_pending) {
             if (audio) tv_audio_play_projectile(audio, shot->type, shot->x, shot->z, camera);
             shot->proximity_pending = 0;

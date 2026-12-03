@@ -382,11 +382,10 @@ void tv_flight_controlled_advance(TvFlightCamera *camera, TvFlightControls *cont
     tv_flight_controlled_advance_surface(camera, controls, terrain, TV_FLIGHT_SURFACE_CLEARANCE, dt, turn, pitch, speed);
 }
 
-void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightControls *controls,
-                                          const TvTerrain *terrain, double clearance, double dt,
-                                          double turn, double pitch, double speed)
+void tv_flight_controlled_advance_world(TvFlightCamera *camera, TvFlightControls *controls,
+                                        double dt, double turn, double pitch, double speed)
 {
-    double target_roll, blend, ground;
+    double target_roll, blend;
     if (dt <= 0) return;
     turn = fmax(-1.0, fmin(1.0, turn));
     pitch = fmax(-1.0, fmin(1.0, pitch));
@@ -399,6 +398,15 @@ void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightContro
                       controls->pitch_input * 1.8, speed);
     camera->x -= floor(camera->x / 256.0) * 256.0;
     camera->z -= floor(camera->z / 256.0) * 256.0;
+}
+
+void tv_flight_controlled_advance_surface(TvFlightCamera *camera, TvFlightControls *controls,
+                                          const TvTerrain *terrain, double clearance, double dt,
+                                          double turn, double pitch, double speed)
+{
+    double ground;
+    if (dt <= 0) return;
+    tv_flight_controlled_advance_world(camera, controls, dt, turn, pitch, speed);
     ground = tv_terrain_height(terrain, camera->x, camera->z);
     if (camera->y < ground + clearance) camera->y = ground + clearance;
 }

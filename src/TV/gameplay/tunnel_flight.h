@@ -33,11 +33,7 @@ int tv_tunnel_flight_load(TvTunnelFlight *flight, const char *path, SDL_Renderer
 int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const char *level,
                                 size_t portal, SDL_Renderer *renderer, const TvTerrain *terrain);
 void tv_tunnel_flight_free(TvTunnelFlight *flight);
-double tv_tunnel_surface_clearance(const TvTunnelFlight *flight, const TvTerrain *terrain,
-                                   const TvFlightCamera *camera);
-int tv_tunnel_try_enter(TvTunnelFlight *flight, const TvTerrain *terrain,
-                        const TvFlightCamera *previous, TvFlightCamera *camera);
-int tv_tunnel_advance(TvTunnelFlight *flight, const TvTerrain *terrain, TvFlightCamera *camera,
+int tv_tunnel_advance(TvTunnelFlight *flight, TvFlightCamera *camera,
                       TvFlightControls *controls, double dt, double turn, double pitch, double speed);
 int tv_tunnel_contains(const TvTunnelFlight *flight, double x, double y, double z);
 void tv_tunnel_constrain_position(const TvTunnelFlight *flight, TvFlightCamera *camera);

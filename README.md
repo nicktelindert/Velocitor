@@ -397,8 +397,9 @@ uses the original VGA palette and 4:3 display aspect, and plays 11025 Hz mono PC
 Game music/effects pause during movies; sound volume and `--no-sound` are respected.
 Enter, Space, Esc, F1 or a left click skips a movie. Missing or invalid movie data
 produces an explicit error, not a silently skipped ending.
-Multi-portal scene storage keeps each tunnel's state separately;
-cave transitions are explicitly unsupported, not treated as surface exits.
+Multi-portal scene storage keeps each tunnel's state separately. Tunnel exits can
+lead into caves, which have a mirrored ceiling, rock and projectile collisions,
+and return tunnels to the surface.
 
 If a later level cannot be loaded, an error screen identifies the stopped level
 and directs you to the terminal's precise resource/format error. Enter/Esc returns
@@ -410,10 +411,9 @@ and original artwork/modern controls at 4:3, 16:10 and 1920×1080.
 The check-only `velocitor_check --check-menu --test-mode` exercises the full
 intro/menu/Arctic loop, including F1 controls pause/resume, F6 texture comparison
 when a texture cache is enabled, departure into Arctic's second
-stage, inventory/settings transfer, an explicit stop at the unsupported third
-stage, error recovery and a clean new game.
+stage, inventory/settings transfer, loading the third stage and a clean new game.
 Adding `--output FILE.bmp` captures the main menu and adds `.briefing.bmp`,
-`.tactical.bmp`, `.debrief.bmp`, `.next-level.bmp` and `.level-error.bmp`
+`.tactical.bmp`, `.debrief.bmp` and `.next-level.bmp`
 companion captures. The Vulkan variants use
 the same flow and asset checks.
 
@@ -421,21 +421,13 @@ the same flow and asset checks.
 
 All 26 entries in the three original VOX files have been tested. Their terrain,
 portal and object tables, including the referenced tunnel object tables, load.
-The complete flight-resource/render probe currently succeeds for
-**`artic`, `artic3`, `canyon`, `canyon6`, `alien`, `desert3`, `desert6`,
-`lava`, `lava6`, `bughunt`, `bughunt3`, `bughunt6`, `astroid3` and `core`**.
-A load/render success is not a full gameplay playthrough.
-
-| Levels | First blocking issue in the full flight loader |
-| --- | --- |
-| `canyon3`, `mcore`, `desert`, `lava3`, `alien3`, `mine`, `mine3`, `astroid`, `artic6`, `alien6`, `mine6`, `astroid6` | Cave transitions not yet supported |
-
-These are the **first** failures, not an exhaustive list of remaining work.
+The flight-resource/render probe succeeds for all 26 levels with software and
+Vulkan rendering. A load/render success is not a full gameplay playthrough.
 Type 5 boss objectives validate the boss and part slots, follow the last living
 part, protect the boss while parts survive, and advance after its destruction.
 They show a boss health gauge, warning and destruction notices, play boss music,
 and hide/block tunnel entrances until the objective is cleared. Boss-specific
-enemy AI and cave gameplay are not yet fully implemented;
+enemy AI and complete cave gameplay have not yet been verified;
 loading a boss level is not proof that the original boss fight is complete.
 The check-only `velocitor_check --check-boss` exercises weapon hits,
 temporary part protection, boss music and route progression on Canyon's real

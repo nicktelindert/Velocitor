@@ -70,6 +70,15 @@ int main(int argc, char **argv)
         CHECK(model.faces[0].corners[1].u == 65536);
         tv_model_free(&model);
     }
+    {
+        unsigned char branches[208] = {0};
+        memcpy(branches, data, 140);
+        memcpy(branches + 144, data + 80, 60);
+        CHECK(tv_model_parse(branches, sizeof(branches), &model));
+        CHECK(model.face_count == 2);
+        tv_model_free(&model);
+        CHECK(!tv_model_parse(branches, sizeof(branches) - 4, &model));
+    }
     CHECK(!tv_model_parse(data, sizeof(data) - 1, &model));
     CHECK(model.vertices == NULL && model.faces == NULL);
     u32(data + 128, 7);
@@ -131,6 +140,9 @@ int main(int argc, char **argv)
         size_t masked = 0;
         for (size_t i = 0; i < model.face_count; ++i) masked += model.faces[i].masked;
         CHECK(masked == 4);
+        tv_model_free(&model);
+        CHECK(tv_model_load("TV/CDROM.POD", &pod, "RADAR.BIN", &model));
+        CHECK(model.face_count > 0);
         tv_model_free(&model);
         tv_pod_free(&pod);
     }

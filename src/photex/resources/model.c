@@ -26,7 +26,7 @@ static int take(size_t *pos, size_t size, size_t amount)
 
 int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
 {
-    size_t pos, i, face_capacity = 0;
+    size_t pos = 0, i, face_capacity = 0;
     int32_t *slot_uv = NULL;
     uint32_t *slot_colors = NULL;
     unsigned char *slot_uv_set = NULL;
@@ -62,7 +62,8 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     while (take(&pos, size, 4)) {
         commands[(pos - 4) / 4] = 1;
         uint32_t op = read32(data + pos - 4);
-        if (op == 0) { ended = 1; break; }
+        ended = op == 0;
+        if (ended) continue;
         if (op == 0x04) {
             int32_t start;
             uint32_t count;
@@ -173,7 +174,7 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             goto fail;
         }
     }
-    if (!ended || !model->face_count) goto invalid;
+    if (!ended || pos != size || !model->face_count) goto invalid;
     for (size_t start = 0; start + 4 <= pos; start += 4) {
         if (!commands[start / 4]) continue;
         uint32_t op = read32(data + start);
@@ -190,7 +191,7 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     free(commands);
     return 1;
 invalid:
-    fprintf(stderr, "Invalid or truncated model data\n");
+    fprintf(stderr, "Invalid or truncated model data at byte %zu\n", pos);
 fail:
     free(slot_uv);
     free(slot_uv_set);
