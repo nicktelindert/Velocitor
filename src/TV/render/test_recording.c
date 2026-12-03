@@ -77,12 +77,14 @@ static int check_encoder(int video)
     return 1;
 }
 
-static void discard(TvTestRecording *recording)
+static void discard(TvTestRecording *recording, int remove_files)
 {
     if (recording->signal_saved) sigaction(SIGPIPE, &recording->old_sigpipe, NULL);
-    if (recording->audio_path[0]) unlink(recording->audio_path);
-    if (recording->video_path[0]) unlink(recording->video_path);
-    if (recording->directory[0]) rmdir(recording->directory);
+    if (remove_files) {
+        if (recording->audio_path[0]) unlink(recording->audio_path);
+        if (recording->video_path[0]) unlink(recording->video_path);
+        if (recording->directory[0]) rmdir(recording->directory);
+    }
     free(recording->pixels);
     free(recording->output);
     free(recording);
@@ -158,6 +160,8 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
     close(fds[0]); fds[0] = -1;
     r->pipe_fd = fds[1]; fds[1] = -1;
     if (!tv_audio_pause(audio, 1)) goto fail;
+    printf("Recording temporary video and audio in %s\n", r->directory);
+    fflush(stdout);
     return r;
 fail:
     if (fds[0] >= 0) close(fds[0]);
@@ -165,7 +169,7 @@ fail:
     if (r->pipe_fd >= 0) close(r->pipe_fd);
     if (r->encoder > 0) child_status(r->encoder, "Video encoder");
     if (r->audio_file) fclose(r->audio_file);
-    discard(r);
+    discard(r, 1);
     return NULL;
 }
 
@@ -283,7 +287,10 @@ int tv_test_recording_close(TvTestRecording *r)
     }
     if (temp_fd >= 0) unlink(temp);
     if (ok) printf("Recorded %d frames to %s\n", r->frames, r->output);
+    else fprintf(stderr, "Recording could not be finalized. Recovery files preserved:\n"
+                 "Video: %s\nAudio: %s (signed 16-bit little-endian, 44100 Hz, stereo)\n",
+                 r->video_path, r->audio_path);
     free(temp);
-    discard(r);
+    discard(r, ok);
     return ok;
 }

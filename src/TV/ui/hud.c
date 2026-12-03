@@ -280,9 +280,11 @@ int tv_hud_draw(SDL_Renderer *renderer, const TvHudState *state)
         || !text(renderer, vitals.x + 22, vitals.y + 54, 2, "BOOST",
                  state->afterburner && state->afterburner->active ? orange : green)
         || !meter(renderer, vitals.x + 134, vitals.y + 52, 140,
-                  state->afterburner ? state->afterburner->fuel / 120.0 : 0, (SDL_Color){59, 160, 201, 255}))
+                  state->afterburner ? state->afterburner->unlimited ? 1 :
+                      state->afterburner->fuel / 120.0 : 0, (SDL_Color){59, 160, 201, 255}))
         goto restore;
-    count_label(buf, sizeof(buf), state->afterburner ? state->afterburner->fuel : 0);
+    if (state->afterburner && state->afterburner->unlimited) SDL_strlcpy(buf, "INF", sizeof(buf));
+    else count_label(buf, sizeof(buf), state->afterburner ? state->afterburner->fuel : 0);
     if (!text(renderer, vitals.x + 290, vitals.y + 54, 2, buf, green)) goto restore;
     if (state->health->invisibility_time > 0 || state->health->invincibility_time > 0) {
         double remaining = state->health->invisibility_time > 0

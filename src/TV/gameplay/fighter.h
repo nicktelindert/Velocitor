@@ -6,7 +6,8 @@
 
 typedef enum {
     TV_FIGHTER_ATTACK,
-    TV_FIGHTER_BREAK_OFF
+    TV_FIGHTER_BREAK_OFF,
+    TV_FIGHTER_TAKEOFF
 } TvFighterState;
 
 typedef struct {
@@ -14,6 +15,7 @@ typedef struct {
     double x, y, z, yaw, pitch;
     TvFighterState state;
     double fire_clock;
+    double clearance;
 } TvFighter;
 
 typedef struct {
@@ -23,15 +25,21 @@ typedef struct {
     int proximity_played, proximity_pending;
 } TvFighterShot;
 
+typedef enum {
+    TV_DIFFICULTY_NORMAL, TV_DIFFICULTY_EASY, TV_DIFFICULTY_HARD, TV_DIFFICULTY_TERMINAL
+} TvDifficulty;
+
 typedef struct {
     int32_t shields;
     double grace;
     int invulnerable;
     double invisibility_time, invincibility_time;
+    TvDifficulty difficulty;
 } TvPlayerHealth;
 
 void tv_fighter_init(TvFighter *fighter, const TvObject *object,
                      const TvObjectDefinition *definition, const TvTerrain *terrain);
+void tv_fighter_set_radius(TvFighter *fighter, const TvTerrain *terrain, double radius);
 int tv_fighter_step(TvFighter *fighter, const TvObjectDefinition *definition,
                     size_t object_index, const TvTerrain *terrain,
                     const TvFlightCamera *player, double dt);
@@ -44,6 +52,7 @@ void tv_fighter_shot_init(TvFighterShot *shot, const TvFighter *fighter,
 void tv_fighter_shot_step(TvFighterShot *shot, const TvTerrain *terrain, double dt);
 void tv_player_health_step(TvPlayerHealth *health, double dt);
 int tv_player_health_protected(const TvPlayerHealth *health);
+int32_t tv_player_damage_amount(const TvPlayerHealth *health, int32_t damage);
 int tv_fighter_shot_step_player(TvFighterShot *shot, const TvTerrain *terrain,
                                 const TvFlightCamera *player, TvPlayerHealth *health, double dt);
 int tv_fighter_shot_step_collide(TvFighterShot *shot, const TvTerrain *terrain,

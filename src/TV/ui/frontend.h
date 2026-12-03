@@ -2,26 +2,36 @@
 #define TV_FRONTEND_H
 
 #include "objects.h"
+#include "campaign.h"
+#include "fighter.h"
 #include <SDL3/SDL.h>
 
 typedef enum {
     TV_FRONT_INTRO, TV_FRONT_TITLE,
-    TV_FRONT_MAIN, TV_FRONT_PLAY, TV_FRONT_OPTIONS, TV_FRONT_CONTROLS,
+    TV_FRONT_MAIN, TV_FRONT_PLAY, TV_FRONT_LEVELS, TV_FRONT_OPTIONS, TV_FRONT_CONTROLS,
     TV_FRONT_CREDITS,
     TV_FRONT_QUIT, TV_FRONT_RETURN, TV_FRONT_RESTART,
     TV_FRONT_STORY, TV_FRONT_BRIEFING, TV_FRONT_TACTICAL,
     TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR,
-    TV_FRONT_OUTRO, TV_FRONT_CLOSING, TV_FRONT_MISSION_COMPLETE, TV_FRONT_END_MOVIE
+    TV_FRONT_OUTRO, TV_FRONT_CLOSING, TV_FRONT_MISSION_COMPLETE, TV_FRONT_END_MOVIE, TV_FRONT_GAME_OVER,
+    TV_FRONT_EPISODES, TV_FRONT_DIFFICULTY, TV_FRONT_PILOT
 } TvFrontendScreen;
 
 typedef enum {
     TV_FRONT_NONE, TV_FRONT_NEW_GAME, TV_FRONT_RESUME,
-    TV_FRONT_EXIT, TV_FRONT_SETTINGS, TV_FRONT_NEXT_LEVEL, TV_FRONT_PLAY_MOVIE
+    TV_FRONT_EXIT, TV_FRONT_SETTINGS, TV_FRONT_NEXT_LEVEL, TV_FRONT_PLAY_MOVIE, TV_FRONT_SELECT_LEVEL,
+    TV_FRONT_RETRY_LEVEL
 } TvFrontendAction;
 
 typedef struct {
     unsigned air, ground, organic, tunnels;
 } TvDebrief;
+
+typedef struct {
+    size_t episode;
+    TvDifficulty difficulty;
+    char name[10], callsign[10];
+} TvPilotProfile;
 
 typedef struct {
     TvFrontendScreen screen;
@@ -34,6 +44,10 @@ typedef struct {
     double time, scroll;
     size_t report_definition, report_object;
     const TvObjects *objects;
+    const TvCampaign *test_campaign;
+    size_t selected_episode, selected_level;
+    TvPilotProfile profile, draft;
+    int input_error;
     char *story, *briefing, *closing;
     char leave_movie[64];
     unsigned char movie_palette[768];
@@ -57,6 +71,7 @@ TvFrontendAction tv_frontend_step(TvFrontend *front, double dt);
 void tv_frontend_return(TvFrontend *front);
 void tv_frontend_controls(TvFrontend *front);
 void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
+void tv_frontend_game_over(TvFrontend *front);
 TvFrontendAction tv_frontend_movie_done(TvFrontend *front);
 void tv_frontend_begin_level(TvFrontend *front, int show_briefing);
 int tv_frontend_draw(const TvFrontend *front, SDL_Renderer *renderer,

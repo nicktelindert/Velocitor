@@ -183,10 +183,24 @@ The unbranded original briefing panel (`BRIEF.RAW`), story/credits backdrop
 
 - Up/Down wrap the selection; Enter selects; Esc returns to the parent.
   Mouse hover/click also works. Esc on the main menu opens a quit confirmation.
-- **Play Game → New Game** restarts at the first entry in `SHARE.VOX` (Arctic).
+- **Play Game → New Game** opens **Select Mission → Select Difficulty Level →
+  Pilot Registration**, then the existing story/briefing/tactical-report flow.
+  Choose Episode One: Tactical Strike, Episode Two: Heavy Fire or Episode Three:
+  The Mad God; play starts at the selected episode's first level.
   `SHARE.VOX`, `RETAIL1.VOX` and `RETAIL2.VOX` must be beside the archives.
-  Episode/difficulty/pilot
-  selection is deferred, not presented as nonfunctional choices.
+- Difficulty defaults to **Normal**. **Easy** reduces incoming damage to half
+  plus one; **Hard** gives placed enemies 150% strength and **Terminal** 200%,
+  including tunnel enemies. Fire rates, projectile damage definitions and speed
+  are unchanged. These are the established rules from the
+  [original-engine analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9r-power-ups-afterburner-fuel-difficulty-the-arsenal-between-levels-o).
+  Difficulty-dependent enemy spawning remains unimplemented with the spawner.
+- Name and call sign take up to nine characters: ASCII letters, numbers, spaces
+  and `- . _ '`. Enter/Tab moves between fields, Backspace edits, and mouse clicks
+  focus a field. Empty fields become **John Doe** and **Ice Man**. The registration
+  panel shows the rotating player ship; briefings with a call-sign marker use
+  the entered call sign. Profile and difficulty last for the current process,
+  carry through level changes/retries, and are not written to disk.
+  Esc goes back through setup without replacing a running game.
 - The level descriptor supplies the opening story and briefing. The sequence is
   story → scrolling briefing and textured planet → tactical report → arrival.
   Tactical entries follow definition order, require the original report flag,
@@ -406,6 +420,20 @@ Multi-portal scene storage keeps each tunnel's state separately. Tunnel exits ca
 lead into caves, which have a mirrored ceiling, rock and projectile collisions,
 and return tunnels to the surface.
 
+Aircraft AI looks ahead over terrain and keeps its complete model above the
+ground, including when chasing a low-flying player. The mothership's scripted
+ground launch remains separate from normal airborne pursuit.
+
+The player can collide with terrain, cave ceilings and building bounds.
+Swept collision checks stop fast flight passing through thin buildings.
+Impacts deflect the aircraft and cause shield damage proportional to the square
+of the speed into the surface; glancing or slow impacts do less damage.
+A short damage grace period prevents repeated damage every frame.
+Test-mode and invincibility prevent crash damage, but do not allow noclip.
+At zero shields, **Game Over** offers **Retry Level** or **Main Menu**.
+Retry reloads the same level with fresh shields, inventory, enemies and pickups,
+while preserving options, pilot identity and difficulty. A lost game cannot be resumed.
+
 If a later level cannot be loaded, an error screen identifies the stopped level
 and directs you to the terminal's precise resource/format error. Enter/Esc returns
 to the menu; New Game starts the campaign again. A failed or completed level is
@@ -416,9 +444,14 @@ and original artwork/modern controls at 4:3, 16:10 and 1920×1080.
 The check-only `velocitor_check --check-menu --test-mode` exercises the full
 intro/menu/Arctic loop, including F1 controls pause/resume, F6 texture comparison
 when a texture cache is enabled, departure into Arctic's second
-stage, inventory/settings transfer, loading the third stage and a clean new game.
+stage, inventory/settings transfer, loading the third stage, a clean new game
+and loading a menu-selected level from another episode. It also checks a fatal
+ground crash, Game Over, retrying that same level and returning to the main menu.
+The new-game checks also enter a name/call sign, start the second episode on
+Hard and verify that the loaded enemy strengths match that choice.
 Adding `--output FILE.bmp` captures the main menu and adds `.briefing.bmp`,
-`.tactical.bmp`, `.debrief.bmp` and `.next-level.bmp`
+`.tactical.bmp`, `.debrief.bmp`, `.next-level.bmp`, `.level-selection.bmp`, `.game-over.bmp`,
+`.episodes.bmp`, `.difficulty.bmp` and `.pilot.bmp`
 companion captures. The Vulkan variants use
 the same flow and asset checks.
 
@@ -432,17 +465,24 @@ Vulkan rendering. A load/render success is not a full gameplay playthrough.
 ### Experimental test pilot and recording
 
 The separately invoked pilot uses the normal menus, flight and weapon
-simulation, and engages nearby enemy aircraft. It does not run as part of the
-regular test suite. It uses the same saved Original/Enhanced texture choice
+simulation, and engages nearby enemy aircraft. A complete campaign run is not
+part of the regular test suite; focused steering and obstacle regressions are.
+It predicts flight paths using the current speed and steering
+response, avoids terrain, cave boundaries, object bounds and tunnel obstacles,
+and slows down for evasive maneuvers. Tunnel probes share the collision geometry,
+predict moving obstacle phases and never damage barriers or emit impact events.
+Destructible barriers must be shot open. Avoidance takes priority over chasing
+aircraft; if no safe flight path can be found, the pilot stops with an explicit
+error instead of forcing its way through. It uses the same saved Original/Enhanced texture choice
 and startup consent as the normal game:
 
 ```sh
 ./build/velocitor_check --pilot --test-mode --record gameplay.webm
 ```
 
-Omit `--test-mode` to keep normal damage; the pilot stops if shields reach zero.
-The game does not yet have a complete game-over sequence. `--pilot-level
-artic6.lvl` starts at a specific campaign level for diagnosis and does not test
+Omit `--test-mode` to keep normal damage; if shields reach zero, the pilot briefly
+records Game Over and stops with a partial video. `--pilot-level artic6.lvl`
+starts at a specific campaign level for diagnosis and does not test
 earlier levels. `--pilot-frame-limit 120` stops early with a failure status and,
 when recording, saves a partial video. The frame limit includes menu frames and,
 when recording, movie frames.
@@ -455,6 +495,18 @@ played live. Existing output files are not overwritten. The recording includes
 the startup screens, menus, briefings, gameplay, debriefings and original movie
 clips encountered during the run.
 
+The recorder prints its temporary directory at startup (`TMPDIR`, or `/tmp`
+by default). If finalization fails, the separate `video.webm` and `audio.pcm`
+files are preserved there for recovery; temporary directories may be cleared
+at reboot. Set `TMPDIR` to a persistent directory with enough free space for
+long diagnostic recordings. To recover a finalized video stream manually:
+
+```sh
+ffmpeg -n -i /path/to/video.webm -f s16le -ar 44100 -ac 2 \
+  -i /path/to/audio.pcm -c:v copy -c:a libopus -b:a 128k \
+  -shortest recovered.webm
+```
+
 The pilot is experimental: it reports a stall or failed resource explicitly, and
 neither skips objectives nor claims success when it stops early. A complete
 campaign run has not yet been verified. In a normal-damage trial the pilot lost
@@ -465,6 +517,16 @@ They show a boss health gauge, warning and destruction notices, play boss music,
 and hide/block tunnel entrances until the objective is cleared. Boss-specific
 enemy AI and complete cave gameplay have not yet been verified;
 loading a boss level is not proof that the original boss fight is complete.
+Stationary weapon simulation now covers turret logics 1/3/6/10/11/22 and
+independently aimed gun mounts 12/13/14/30/31/35, including tunnel turrets.
+The Arctic boss hangs from the cave roof and spins while its gun aims
+independently. Canyon's mothership (28) takes off before using fighter behavior;
+fighter variants 8/29/38/39 also use the existing fighter simulation. Actors
+marked boss-only in their definitions remain dormant until a type-5 objective.
+`mounted_weapons_real_data` verifies projectile emission from the shipped
+Arctic, Canyon, Mine and Lava bosses; combat tests also check turret damage and
+boss-only activation. This does not yet implement all boss phases, model
+switching or secondary fighter guns (including Alien's staged boss behavior).
 The check-only `velocitor_check --check-boss` exercises weapon hits,
 temporary part protection, boss music and route progression on Canyon's real
 boss, using a synthetic part and shortened boss health. It is not a full playthrough.
@@ -528,10 +590,13 @@ There is no full stop or reverse in normal flight.
 
 For damage-free testing, run `./build/velocitor_check --test-mode`.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
-enemy damage and combat remain enabled. Test mode starts with 100 afterburner
-fuel units, shows an FPS counter and lets you collect Shield Restore even with
-full shields.
-Omit the option for normal damage and no FPS counter.
+enemy damage and combat remain enabled. Test mode has unlimited afterburner
+(the HUD shows `INF`), shows an FPS counter and lets you collect Shield Restore
+even with full shields. In **Play Game > Level Selection**, choose an episode
+and level with Left/Right or Enter, then **Start Level**. All three campaign
+episodes are available; starting a selected level replaces the current game,
+resets player inventory and shields, and uses the normal briefing/loading flow.
+Omit the option for normal damage, finite fuel, no FPS counter and no level selector.
 
 - Left/right arrows: turn.
 - Up/down arrows: pitch down/up (pull back to climb).
@@ -729,7 +794,13 @@ On the surface, mouth geometry is clipped into terrain-tile footprints and
 drawn with those tiles, rather than over the completed scene. Foreground terrain
 can therefore hide an entrance; a hill behind it does not hide it.
 Tunnel fighters use their original placements, models and weapon parameters, with
-approximate movement. Tunnel contents (pickups, enemies, shots, explosions and the
+approximate movement. Electric-field textures mask palette index 0 rather than
+drawing it as an opaque black background; ordinary wall textures remain opaque.
+Light faces sample the lit quarter of their texture atlas, including at the
+entrance and exit, instead of stretching unused black atlas regions over the wall.
+This applies to both Original and Enhanced texture resolutions; tunnel lighting
+and light animation remain approximate.
+Tunnel contents (pickups, enemies, shots, explosions and the
 chase-view ship) are drawn within the back-to-front segment pass, before each
 segment's foreground obstacle. Geometry crossing a segment boundary is clipped
 into slices, preserving visibility through openings without drawing through solid
@@ -856,8 +927,9 @@ heading, expire after two game seconds, and disappear below the terrain.
 Their red billboard appearance is an approximation, not the original model.
 The player starts with full shields; projectile hits use the original
 1/16-tile per-axis hit box, the weapon's damage, and a one-second grace period.
-Shots pass through during grace. This currently uses normal-difficulty damage,
-and zero shields does not yet trigger death or disable controls. Moving-player
+Shots pass through during grace. Easy applies the original half-damage-plus-one
+rule; Normal, Hard and Terminal retain the definition's damage. Zero shields
+ends flight and opens Game Over. Moving-player
 collision and timing are approximations, and there is no firing spread,
 secondary weapon, random manoeuvres, roll, spawning, or other object behavior.
 This is not yet a verified reproduction: compare it with observations from the

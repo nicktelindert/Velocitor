@@ -2,9 +2,11 @@
 #include "test_recording.h"
 #include "tv_data.h"
 
+#include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { \
@@ -72,7 +74,46 @@ int main(int argc, char **argv)
         tv_movie_free(movie);
     }
     CHECK(tv_test_recording_close(recording));
-    if (output == temporary_output) CHECK(unlink(output) == 0 && rmdir(temporary) == 0);
+    if (output == temporary_output) {
+        CHECK(unlink(output) == 0);
+        const char *environment = getenv("TMPDIR");
+        char *saved_tmpdir = environment ? strdup(environment) : NULL;
+        CHECK(!environment || saved_tmpdir);
+        CHECK(setenv("TMPDIR", temporary, 1) == 0);
+        recording = tv_test_recording_open(output, renderer, audio);
+        CHECK(recording != NULL);
+        CHECK(tv_test_recording_frame(recording));
+        environment = getenv("PATH");
+        char *saved_path = environment ? strdup(environment) : NULL;
+        CHECK(!environment || saved_path);
+        CHECK(setenv("PATH", "/nonexistent-velocitor-ffmpeg", 1) == 0);
+        CHECK(!tv_test_recording_close(recording));
+        CHECK((saved_path ? setenv("PATH", saved_path, 1) : unsetenv("PATH")) == 0);
+        CHECK((saved_tmpdir ? setenv("TMPDIR", saved_tmpdir, 1) : unsetenv("TMPDIR")) == 0);
+        free(saved_path);
+        free(saved_tmpdir);
+        CHECK(access(output, F_OK) != 0);
+        glob_t files = {0};
+        char pattern[4200];
+        struct stat info;
+        CHECK(snprintf(pattern, sizeof(pattern), "%s/velocitor-record-*/video.webm", temporary)
+              < (int)sizeof(pattern));
+        CHECK(glob(pattern, 0, NULL, &files) == 0 && files.gl_pathc == 1);
+        CHECK(stat(files.gl_pathv[0], &info) == 0 && info.st_size > 0);
+        CHECK(unlink(files.gl_pathv[0]) == 0);
+        globfree(&files);
+        CHECK(snprintf(pattern, sizeof(pattern), "%s/velocitor-record-*/audio.pcm", temporary)
+              < (int)sizeof(pattern));
+        CHECK(glob(pattern, 0, NULL, &files) == 0 && files.gl_pathc == 1);
+        CHECK(stat(files.gl_pathv[0], &info) == 0 && info.st_size == 735 * 2 * sizeof(Sint16));
+        CHECK(unlink(files.gl_pathv[0]) == 0);
+        char *separator = strrchr(files.gl_pathv[0], '/');
+        CHECK(separator != NULL);
+        *separator = '\0';
+        CHECK(rmdir(files.gl_pathv[0]) == 0);
+        globfree(&files);
+        CHECK(rmdir(temporary) == 0);
+    }
     tv_audio_free(audio);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

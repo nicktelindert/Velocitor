@@ -34,7 +34,8 @@ int tv_game_add_enemy_shot(TvEnemyShots *list, const TvFighter *fighter, TvTank 
 int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, const TvObjects *objects,
                           const TvTerrain *terrain, const TvFlightCamera *camera,
                           double player_speed, TvEnemyShots *shots, TvPlayerHealth *health,
-                          TvAudio *audio, double dt, TvFlightCollision collision, void *collision_context)
+                          TvAudio *audio, double dt, TvFlightCollision collision, void *collision_context,
+                          int boss_active)
 {
     size_t i;
     for (i = 0; i < shots->count; ++i) {
@@ -52,6 +53,7 @@ int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, const TvObjects *o
     }
     for (i = 0; i < objects->object_count; ++i) {
         const TvObjectDefinition *def = &objects->definitions[objects->objects[i].definition];
+        if (objects->objects[i].strength <= 0 || (def->attack_retreat[2] && !boss_active)) continue;
         if (fighters && tv_fighter_step(&fighters[i], def, i, terrain, camera, dt)
             && !tv_game_add_enemy_shot(shots, &fighters[i], NULL, def)) return 0;
         if (tanks && tv_tank_step(&tanks[i], def, camera, player_speed, dt)

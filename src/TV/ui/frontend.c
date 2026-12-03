@@ -12,6 +12,9 @@
 
 enum { TITLE, MENU, BRIEF, STORY };
 static const SDL_Color green = {172, 216, 164, 255}, orange = {226, 137, 65, 255};
+static const TvDifficulty difficulties[] = {
+    TV_DIFFICULTY_EASY, TV_DIFFICULTY_NORMAL, TV_DIFFICULTY_HARD, TV_DIFFICULTY_TERMINAL
+};
 
 static void screen(TvFrontend *f, TvFrontendScreen next)
 {
@@ -163,11 +166,21 @@ void tv_frontend_complete(TvFrontend *f, TvDebrief stats)
     screen(f, !SDL_strcasecmp(f->briefing_file, "null.txt") ? TV_FRONT_OUTRO : TV_FRONT_DEBRIEF);
 }
 
+void tv_frontend_game_over(TvFrontend *f)
+{
+    f->has_game = 0;
+    screen(f, TV_FRONT_GAME_OVER);
+}
+
 static int item_count(const TvFrontend *f)
 {
     switch (f->screen) {
     case TV_FRONT_MAIN: return 5;
-    case TV_FRONT_PLAY: return f->has_game ? 3 : 2;
+    case TV_FRONT_PLAY: return (f->has_game ? 3 : 2) + (f->test_campaign != NULL);
+    case TV_FRONT_GAME_OVER: return 2;
+    case TV_FRONT_EPISODES: case TV_FRONT_PILOT: return 3;
+    case TV_FRONT_DIFFICULTY: return 4;
+    case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
     case TV_FRONT_OPTIONS: return 6;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
@@ -184,14 +197,66 @@ SDL_FRect tv_frontend_button(int width, int height, int index, int count)
 
 static TvFrontendAction new_game(TvFrontend *f)
 {
-    f->has_game = 1;
-    screen(f, TV_FRONT_STORY);
-    return TV_FRONT_NEW_GAME;
+    f->draft = f->profile;
+    f->draft.episode = 0;
+    f->draft.difficulty = TV_DIFFICULTY_NORMAL;
+    f->input_error = 0;
+    screen(f, TV_FRONT_EPISODES);
+    return TV_FRONT_NONE;
+}
+
+static const TvVoxEntry *selected_level(const TvFrontend *f)
+{
+    if (!f->test_campaign || f->selected_episode >= 3
+        || f->selected_level >= f->test_campaign->episodes[f->selected_episode].entry_count) {
+        fprintf(stderr, "Invalid test level selection\n");
+        return NULL;
+    }
+    return &f->test_campaign->episodes[f->selected_episode].entries[f->selected_level];
+}
+
+static void change_level(TvFrontend *f, int direction)
+{
+    if (!selected_level(f)) return;
+    if (f->selection == 0) {
+        f->selected_episode = (f->selected_episode + (direction < 0 ? 2 : 1)) % 3;
+        f->selected_level = 0;
+    } else if (f->selection == 1) {
+        size_t count = f->test_campaign->episodes[f->selected_episode].entry_count;
+        f->selected_level = (f->selected_level + (direction < 0 ? count - 1 : 1)) % count;
+    }
 }
 
 static TvFrontendAction choose(TvFrontend *f)
 {
     switch (f->screen) {
+    case TV_FRONT_EPISODES:
+        f->draft.episode = (size_t)f->selection;
+        screen(f, TV_FRONT_DIFFICULTY);
+        f->selection = 1;
+        break;
+    case TV_FRONT_DIFFICULTY:
+        f->draft.difficulty = difficulties[f->selection];
+        screen(f, TV_FRONT_PILOT);
+        break;
+    case TV_FRONT_PILOT:
+        f->input_error = 0;
+        if (f->selection < 2) { ++f->selection; break; }
+        if (!f->draft.name[0] || strspn(f->draft.name, " ") == strlen(f->draft.name))
+            SDL_strlcpy(f->draft.name, "John Doe", sizeof(f->draft.name));
+        if (!f->draft.callsign[0] || strspn(f->draft.callsign, " ") == strlen(f->draft.callsign))
+            SDL_strlcpy(f->draft.callsign, "Ice Man", sizeof(f->draft.callsign));
+        f->profile = f->draft;
+        f->has_game = 1;
+        screen(f, TV_FRONT_STORY);
+        return TV_FRONT_NEW_GAME;
+    case TV_FRONT_GAME_OVER:
+        if (!f->selection) {
+            screen(f, TV_FRONT_STORY);
+            return TV_FRONT_RETRY_LEVEL;
+        }
+        screen(f, TV_FRONT_MAIN);
+        break;
     case TV_FRONT_MAIN: {
         static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
             TV_FRONT_CONTROLS, TV_FRONT_CREDITS, TV_FRONT_QUIT};
@@ -210,7 +275,20 @@ static TvFrontendAction choose(TvFrontend *f)
         } else if (f->has_game && f->selection == 1) {
             screen(f, TV_FRONT_FLIGHT);
             return TV_FRONT_RESUME;
+        } else if (f->test_campaign && f->selection == (f->has_game ? 2 : 1)) {
+            f->selected_episode = f->test_campaign->episode;
+            f->selected_level = f->test_campaign->level;
+            screen(f, TV_FRONT_LEVELS);
         } else screen(f, TV_FRONT_MAIN);
+        break;
+    case TV_FRONT_LEVELS:
+        if (f->selection < 2) change_level(f, 1);
+        else if (f->selection == 2) {
+            if (!selected_level(f)) break;
+            f->has_game = 1;
+            screen(f, TV_FRONT_STORY);
+            return TV_FRONT_SELECT_LEVEL;
+        } else screen(f, TV_FRONT_PLAY);
         break;
     case TV_FRONT_OPTIONS:
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
@@ -250,6 +328,17 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
     SDL_Keycode key;
     int count = item_count(f);
     if (e->type == SDL_EVENT_QUIT) return TV_FRONT_EXIT;
+    if (f->screen == TV_FRONT_PILOT && f->selection < 2 && e->type == SDL_EVENT_TEXT_INPUT) {
+        char *field = f->selection ? f->draft.callsign : f->draft.name;
+        for (const unsigned char *p = (const unsigned char *)e->text.text; *p; ++p)
+            if (*p > 126 || (!isalnum(*p) && !strchr(" -._'", *p))) {
+                f->input_error = 1; return TV_FRONT_NONE;
+            }
+        f->input_error = 0;
+        size_t used = strlen(field);
+        SDL_strlcpy(field + used, e->text.text, sizeof(f->draft.name) - used);
+        return TV_FRONT_NONE;
+    }
     if (e->type == SDL_EVENT_KEY_UP && e->key.key == f->held_key) {
         f->held_key = SDLK_UNKNOWN;
         return TV_FRONT_NONE;
@@ -273,7 +362,11 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
             SDL_FPoint p = {(float)e->button.x, (float)e->button.y};
             for (i = 0; i < count; ++i) {
                 SDL_FRect r = tv_frontend_button(w, h, i, count);
-                if (SDL_PointInRectFloat(&p, &r)) { f->selection = i; return choose(f); }
+                if (SDL_PointInRectFloat(&p, &r)) {
+                    f->selection = i;
+                    if (f->screen == TV_FRONT_PILOT && i < 2) return TV_FRONT_NONE;
+                    return choose(f);
+                }
             }
             return TV_FRONT_NONE;
         }
@@ -291,6 +384,13 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
     }
     if (key == SDLK_ESCAPE) {
         switch (f->screen) {
+        case TV_FRONT_EPISODES: screen(f, TV_FRONT_PLAY); break;
+        case TV_FRONT_DIFFICULTY:
+            screen(f, TV_FRONT_EPISODES); f->selection = (int)f->draft.episode; break;
+        case TV_FRONT_PILOT:
+            screen(f, TV_FRONT_DIFFICULTY);
+            for (int i = 0; i < 4; ++i) if (difficulties[i] == f->draft.difficulty) f->selection = i;
+            break;
         case TV_FRONT_MAIN: screen(f, TV_FRONT_QUIT); f->selection = 1; break;
         case TV_FRONT_FLIGHT: tv_frontend_return(f); break;
         case TV_FRONT_RETURN: screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
@@ -302,6 +402,7 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         case TV_FRONT_DEBRIEF: return advance(f);
         case TV_FRONT_CONTROLS: return close_controls(f);
         case TV_FRONT_RESTART: screen(f, TV_FRONT_PLAY); break;
+        case TV_FRONT_LEVELS: screen(f, TV_FRONT_PLAY); break;
         default: screen(f, TV_FRONT_MAIN); break;
         }
     } else if ((key == SDLK_Y || key == SDLK_N)
@@ -309,12 +410,19 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
                    || f->screen == TV_FRONT_RESTART)) {
         f->selection = key == SDLK_Y ? 0 : 1;
         return choose(f);
-    } else if (count && (key == SDLK_UP || key == SDLK_DOWN)) {
+    } else if (f->screen == TV_FRONT_PILOT && key == SDLK_BACKSPACE && f->selection < 2) {
+        char *field = f->selection ? f->draft.callsign : f->draft.name;
+        size_t length = strlen(field);
+        if (length) field[length - 1] = 0;
+        f->input_error = 0;
+    } else if (count && (key == SDLK_UP || key == SDLK_DOWN || (key == SDLK_TAB && f->screen == TV_FRONT_PILOT))) {
         f->selection = (f->selection + (key == SDLK_UP ? count - 1 : 1)) % count;
+    } else if (f->screen == TV_FRONT_LEVELS && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        change_level(f, key == SDLK_LEFT ? -1 : 1);
     } else if (f->screen == TV_FRONT_BRIEFING && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
         f->scroll = fmax(0, fmin(briefing_height(f) - 120,
                         f->scroll + (key == SDLK_PAGEUP ? -180 : 180)));
-    } else if (key == SDLK_RETURN || key == SDLK_SPACE
+    } else if (key == SDLK_RETURN || (key == SDLK_SPACE && (f->screen != TV_FRONT_PILOT || f->selection == 2))
                || (key == SDLK_F1 && (f->screen == TV_FRONT_BRIEFING || f->screen == TV_FRONT_TACTICAL))) {
         return choose(f);
     }
@@ -403,16 +511,16 @@ done:
     return texture;
 }
 
-static char *read_body(TextFile *text)
+static char *read_body(TextFile *text, const char *callsign)
 {
-    char line[512];
-    size_t length = 0;
-    char *body = calloc(text->size + 1, 1);
+    char line[522];
+    size_t length = 0, capacity = text->size + 1;
+    char *body = calloc(capacity, 1);
     if (!body) { fprintf(stderr, "Cannot allocate briefing text\n"); return NULL; }
     for (;;) {
         size_t start = text->position;
         size_t i;
-        if (!tv_next_line(text, line, sizeof(line))) {
+        if (!tv_next_line(text, line, sizeof(line) - 10)) {
             if (text->position == start
                 || (text->position > start && text->data[text->position - 1] == 0x1a)) break;
             fprintf(stderr, "Malformed or overlong briefing text line\n");
@@ -420,6 +528,14 @@ static char *read_body(TextFile *text)
             return NULL;
         }
         if (!strcmp(line, ".")) break;
+        char *marker = callsign ? strchr(line, '$') : NULL;
+        if (marker) SDL_strlcpy(marker, callsign, sizeof(line) - (size_t)(marker - line));
+        size_t needed = length + strlen(line) + 2;
+        if (needed > capacity) {
+            char *grown = realloc(body, needed);
+            if (!grown) { fprintf(stderr, "Cannot expand briefing text\n"); free(body); return NULL; }
+            body = grown; capacity = needed;
+        }
         for (i = 0; line[i]; ++i) {
             unsigned char c = (unsigned char)line[i];
             if (c < 32 || c > 126) {
@@ -431,6 +547,7 @@ static char *read_body(TextFile *text)
         }
         body[length++] = '\n';
     }
+    body[length] = 0;
     return body;
 }
 
@@ -479,7 +596,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
             || !tv_read_text(path, &data, name, &text)
             || !tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
             || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) goto done;
-        f->briefing = read_body(&text);
+        f->briefing = read_body(&text, f->profile.callsign[0] ? f->profile.callsign : "Ice Man");
         free(text.data);
         text = (TextFile){0};
     }
@@ -489,7 +606,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     } else {
         if (!tv_resource_name(name, "DATA\\", story)
             || !tv_read_text(path, &data, name, &text)) goto done;
-        f->story = read_body(&text);
+        f->story = read_body(&text, NULL);
     }
     if (!f->story) goto done;
     free(text.data);
@@ -499,7 +616,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     } else {
         if (!tv_resource_name(name, "DATA\\", closing)
             || !tv_read_text(path, &data, name, &text)) goto done;
-        f->closing = read_body(&text);
+        f->closing = read_body(&text, NULL);
     }
     if (!f->closing) goto done;
     ok = 1;
@@ -575,7 +692,7 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     int width, height, count = item_count(f), i, ok = 0;
     float scale, vw, vh;
     const char *title = "MAIN MENU";
-    char option[4][64], stats[512];
+    char option[4][96], stats[512];
     const char *items[6] = {0};
     SDL_Rect clip = {0};
     if (!SDL_GetCurrentRenderOutputSize(r, &width, &height)) return 0;
@@ -588,7 +705,9 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     if (f->screen == TV_FRONT_TITLE) return background(f, r, TITLE, width, height, 1);
     if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CLOSING
             || f->screen == TV_FRONT_CREDITS ? STORY :
-            f->screen >= TV_FRONT_BRIEFING ? BRIEF : MENU, width, height, 0)) return 0;
+            f->screen >= TV_FRONT_BRIEFING && f->screen != TV_FRONT_GAME_OVER
+                && f->screen != TV_FRONT_EPISODES && f->screen != TV_FRONT_DIFFICULTY ? BRIEF : MENU,
+            width, height, 0)) return 0;
     scale = (float)fmin(width / 1280.0, height / 720.0);
     vw = width / scale; vh = height / scale;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
@@ -597,6 +716,39 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     if (!label(r, 80, 60, 7, "VELOCITOR", green)
         || !label(r, 82, 116, 2, "FLIGHT OPERATIONS", orange)) goto done;
     switch (f->screen) {
+    case TV_FRONT_EPISODES:
+        title = "SELECT MISSION";
+        items[0] = "ONE: TACTICAL STRIKE";
+        items[1] = "TWO: HEAVY FIRE";
+        items[2] = "THREE: THE MAD GOD";
+        break;
+    case TV_FRONT_DIFFICULTY:
+        title = "SELECT DIFFICULTY LEVEL";
+        items[0] = "EASY"; items[1] = "NORMAL"; items[2] = "HARD"; items[3] = "TERMINAL";
+        break;
+    case TV_FRONT_PILOT: {
+        title = "PILOT REGISTRATION";
+        snprintf(option[0], sizeof(option[0]), "NAME: %s%s", f->draft.name, f->selection == 0 ? "_" : "");
+        snprintf(option[1], sizeof(option[1]), "CALL SIGN: %s%s", f->draft.callsign, f->selection == 1 ? "_" : "");
+        for (int field = 0; field < 2; ++field)
+            for (size_t c = 0; option[field][c]; ++c) option[field][c] = (char)toupper((unsigned char)option[field][c]);
+        items[0] = option[0]; items[1] = option[1]; items[2] = "START MISSION";
+        SDL_FRect frame = {vw - 480, 210, 400, 260};
+        SDL_Rect viewport = {(int)((frame.x + 14) * scale), (int)((frame.y + 14) * scale),
+            (int)((frame.w - 28) * scale), (int)((frame.h - 28) * scale)};
+        if (!tv_hud_draw_panel(r, frame) || !SDL_SetRenderScale(r, 1, 1)) goto done;
+        if (preview && !preview(context, r, f, viewport)) goto done;
+        if (!SDL_SetRenderScale(r, scale, scale)
+            || !label(r, 80, vh - 110, 2, f->input_error
+                ? "USE LETTERS, NUMBERS, SPACES OR - . _ '."
+                : "UP TO 9 CHARACTERS PER FIELD. BACKSPACE TO EDIT.", f->input_error ? orange : green)
+            || !label(r, 80, vh - 80, 2, "ENTER / TAB - NEXT FIELD   EMPTY - USE DEFAULT NAME", green)) goto done;
+        break;
+    }
+    case TV_FRONT_GAME_OVER:
+        title = "GAME OVER";
+        items[0] = "RETRY LEVEL"; items[1] = "MAIN MENU";
+        break;
     case TV_FRONT_MAIN:
         items[0] = "PLAY GAME"; items[1] = "OPTIONS"; items[2] = "INSTRUCTIONS";
         items[3] = "CREDITS"; items[4] = "QUIT";
@@ -606,7 +758,22 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
         items[0] = "NEW GAME";
         items[1] = f->has_game ? "RESUME GAME" : "BACK";
         items[2] = "BACK";
+        if (f->test_campaign) {
+            items[f->has_game ? 2 : 1] = "LEVEL SELECTION";
+            items[f->has_game ? 3 : 2] = "BACK";
+        }
         break;
+    case TV_FRONT_LEVELS: {
+        const TvVoxEntry *entry = selected_level(f);
+        if (!entry) goto done;
+        title = "TEST LEVEL SELECTION";
+        snprintf(option[0], sizeof(option[0]), "EPISODE: %zu / 3", f->selected_episode + 1);
+        snprintf(option[1], sizeof(option[1]), "LEVEL: %s", entry->level_name);
+        for (size_t n = 0; option[1][n]; ++n) option[1][n] = (char)toupper((unsigned char)option[1][n]);
+        items[0] = option[0]; items[1] = option[1]; items[2] = "START LEVEL"; items[3] = "BACK";
+        if (!label(r, 80, vh - 100, 2, "LEFT / RIGHT OR ENTER: CHANGE SELECTION", green)) goto done;
+        break;
+    }
     case TV_FRONT_OPTIONS:
         title = "OPTIONS";
         snprintf(option[0], sizeof(option[0]), "SOUND FX: %d%%", f->sound_volume);

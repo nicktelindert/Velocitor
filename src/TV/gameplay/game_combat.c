@@ -6,6 +6,18 @@ const char *const tv_game_projectile_models[TV_PROJECTILE_MODELS] = {
     "LASER3.BIN", "LASER4.BIN", "LASER5.BIN", "BRADMIS.BIN"
 };
 
+void tv_game_apply_difficulty(TvObjects *objects, TvDifficulty difficulty)
+{
+    for (size_t i = 0; i < objects->object_count; ++i) {
+        TvObject *object = &objects->objects[i];
+        int64_t strength = object->strength;
+        if (strength <= 0) continue;
+        if (difficulty == TV_DIFFICULTY_HARD) strength = strength * 3 / 2;
+        else if (difficulty == TV_DIFFICULTY_TERMINAL) strength *= 2;
+        object->strength = object->initial_strength = strength > INT32_MAX ? INT32_MAX : (int32_t)strength;
+    }
+}
+
 void tv_game_fire_weapon(TvPlayerWeapon *weapon, const TvFlightCamera *camera,
                          double speed, int firing, int alive, double dt, TvAudio *audio)
 {

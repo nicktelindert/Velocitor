@@ -24,6 +24,7 @@
 #include "transition.h"
 #include "game_pickup.h"
 #include "game_combat.h"
+#include "player_collision.h"
 #include "cinematic.h"
 #include "frontend.h"
 #include "texture.h"
@@ -570,6 +571,7 @@ typedef struct {
     const TvObjects *pickup_objects, *enemies;
     const TvPickups *pickups;
     const TvFighter *fighters;
+    const TvTank *tanks;
     const TvEnemyShots *shots;
     const TvPlayerWeapon *weapon;
     const TvEffects *effects;
@@ -589,10 +591,12 @@ static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvF
             && !tv_model_scene_draw_flight_object(scene->pickup_models, renderer, scene->terrain,
                 scene->pickup_objects, (size_t)p->type, slice, &pose)) return 0;
     }
-    for (n = 0; n < scene->enemies->object_count; ++n)
-        if (scene->fighters[n].enabled && fabs(scene->fighters[n].z - scene->player->z) < 5
+    for (n = 0; n < scene->enemies->object_count; ++n) {
+        const TvFighter *pose = scene->tanks[n].pose.enabled ? &scene->tanks[n].pose : &scene->fighters[n];
+        if (pose->enabled && fabs(pose->z - scene->player->z) < 5
             && !tv_model_scene_draw_flight_object(scene->enemy_models, renderer, scene->terrain,
-                scene->enemies, n, slice, &scene->fighters[n])) return 0;
+                scene->enemies, n, slice, pose)) return 0;
+    }
     for (n = 0; n < scene->shots->count; ++n)
         if (scene->shots->shots[n].active
             && !draw_shot(renderer, scene->terrain, slice, &scene->shots->shots[n])) return 0;
@@ -679,8 +683,17 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
         for (i = 0; i < 180; ++i)
             if (!SDL_RenderPoint(renderer, (int)((i * 197 + 31) % (unsigned)viewport.w),
                                     (int)((i * 83 + 17) % (unsigned)viewport.h))) goto done;
-        ok = tv_model_scene_draw_briefing(p->models, renderer, p->terrain,
-                                          viewport.w, viewport.h, front->time);
+        if (front->screen == TV_FRONT_PILOT) {
+            if (!p->models) {
+                ok = tv_hud_draw_text(renderer, 12, 24, 1, "SHIP PREVIEW UNAVAILABLE", (SDL_Color){226,137,65,255});
+            } else {
+                double radius = fmax(.02, tv_model_scene_player_radius(p->models));
+                TvFlightCamera ship = {.pitch = -.392699081698724, .yaw = (front->time + 1) * .785398163397448};
+                TvFlightCamera eye = {.z = -1.2 * radius, .width = viewport.w, .height = viewport.h, .near_clip = .002};
+                ok = tv_model_scene_draw_player(p->models, renderer, p->terrain, &ship, &eye);
+            }
+        } else ok = tv_model_scene_draw_briefing(p->models, renderer, p->terrain,
+                                                 viewport.w, viewport.h, front->time);
     }
 done:
     if (!SDL_SetRenderViewport(renderer, NULL)) ok = 0;
@@ -721,6 +734,17 @@ static int frontend_check_key(SDL_Keycode key)
     return 1;
 }
 
+static int frontend_check_text(const char *text)
+{
+    SDL_Event event = {.type = SDL_EVENT_TEXT_INPUT};
+    event.text.text = text;
+    if (SDL_PushEvent(&event) != 1) {
+        fprintf(stderr, "Cannot queue frontend text: %s\n", SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
 static Uint32 frontend_movie_check_skip(void *userdata, SDL_TimerID id, Uint32 interval)
 {
     (void)userdata; (void)id; (void)interval;
@@ -751,6 +775,7 @@ typedef struct {
     TvObjects objects;
     TvModelScene *models;
     TvFighter *fighters;
+    TvTank *tanks;
     TvWeaponTarget *targets;
 } TunnelScene;
 
@@ -761,17 +786,19 @@ static void tunnel_scene_free(TunnelScene *scene)
     tv_objects_free(&scene->objects);
     tv_model_scene_free(scene->models);
     free(scene->fighters);
+    free(scene->tanks);
     free(scene->targets);
     *scene = (TunnelScene){0};
 }
 
 static void tunnel_scene_swap(TunnelScene *scene, TvTunnelFlight *flight, TvPickups *pickups,
                                TvObjects *objects, TvModelScene **models, TvFighter **fighters,
-                               TvWeaponTarget **targets)
+                               TvTank **tanks, TvWeaponTarget **targets)
 {
-    TunnelScene previous = {*flight, *pickups, *objects, *models, *fighters, *targets};
+    TunnelScene previous = {*flight, *pickups, *objects, *models, *fighters, *tanks, *targets};
     *flight = scene->flight; *pickups = scene->pickups; *objects = scene->objects;
     *models = scene->models; *fighters = scene->fighters; *targets = scene->targets;
+    *tanks = scene->tanks;
     *scene = previous;
 }
 
@@ -994,7 +1021,8 @@ done:
 }
 
 static int tunnel_scene_load(TunnelScene *scene, const char *path, const char *level, size_t index,
-                             SDL_Renderer *renderer, const TvTerrain *terrain, const double radii[TV_PICKUP_TYPES])
+                             SDL_Renderer *renderer, const TvTerrain *terrain, const double radii[TV_PICKUP_TYPES],
+                             TvDifficulty difficulty)
 {
     const char *name;
     size_t n;
@@ -1003,6 +1031,7 @@ static int tunnel_scene_load(TunnelScene *scene, const char *path, const char *l
     name = scene->flight.portals.portals[index].level;
     if (!tv_pickups_load(path, name, &scene->pickups)
         || !tv_objects_load(path, name, &scene->objects)) goto fail;
+    tv_game_apply_difficulty(&scene->objects, difficulty);
     for (n = 0; n < scene->pickups.count; ++n) {
         TvPickup *p = &scene->pickups.items[n];
         p->radius = radii[p->type];
@@ -1011,8 +1040,9 @@ static int tunnel_scene_load(TunnelScene *scene, const char *path, const char *l
     if (!scene->models) goto fail;
     if (!scene->objects.object_count) return 1;
     scene->fighters = calloc(scene->objects.object_count, sizeof(*scene->fighters));
+    scene->tanks = calloc(scene->objects.object_count, sizeof(*scene->tanks));
     scene->targets = calloc(scene->objects.object_count, sizeof(*scene->targets));
-    if (!scene->fighters || !scene->targets) {
+    if (!scene->fighters || !scene->tanks || !scene->targets) {
         fprintf(stderr, "Cannot allocate tunnel enemy state for %s\n", name); goto fail;
     }
     for (n = 0; n < scene->objects.object_count; ++n) {
@@ -1023,6 +1053,7 @@ static int tunnel_scene_load(TunnelScene *scene, const char *path, const char *l
             fprintf(stderr, "Missing tunnel object model %zu in %s\n", n, name); goto fail;
         }
         tv_fighter_init_tunnel(&scene->fighters[n], obj, def);
+        if (!tv_tank_init(&scene->tanks[n], obj, def, NULL, model)) goto fail;
         tv_weapon_target_bounds(&scene->targets[n], model, def->logic);
     }
     return 1;
@@ -1036,6 +1067,7 @@ int tv_game_run(int argc, char **argv)
     const char *path = "TV/CDROM.POD", *output = NULL;
     const char *level_name = "ARTIC.LVL";
     TvCampaign campaign = {0};
+    TvPilotProfile profile = {0};
     int reload_level = 0, load_reason = 0, check_level = 0, loading_level = 0;
     int check_portals = 0, check_models = 0;
     int saved_sound = 100, saved_music = 100, saved_fullscreen = 1;
@@ -1102,6 +1134,7 @@ int tv_game_run(int argc, char **argv)
     double pickup_radii[TV_PICKUP_TYPES] = {0};
     TvObjects tunnel_objects = {0};
     TvFighter *tunnel_fighters = NULL;
+    TvTank *tunnel_tanks = NULL;
     TvWeaponTarget *tunnel_targets = NULL;
     TvNotice *notice = NULL;
     TvAudio *audio = NULL;
@@ -1138,6 +1171,7 @@ int tv_game_run(int argc, char **argv)
         if (!strcmp(argv[i], "--test-mode")) {
             test_mode = health.invulnerable = 1;
             afterburner.fuel = 100;
+            afterburner.unlimited = 1;
         }
         else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
@@ -1223,7 +1257,7 @@ int tv_game_run(int argc, char **argv)
 #ifdef TV_FLIGHT_CHECK
     frontend_enabled = check_frontend || pilot_enabled;
 #endif
-    if (health.invulnerable) puts("Test mode enabled: player damage disabled, 100 afterburner fuel.");
+    if (test_mode) puts("Test mode enabled: player damage disabled, unlimited afterburner.");
     {
         const char *slash = strrchr(path, '/');
         size_t directory = slash ? (size_t)(slash - path + 1) : 0;
@@ -1272,9 +1306,12 @@ load_level:
     if (!tv_terrain_load_level(path, level_name, terrain) || !tv_mission_load(path, level_name, &mission)
         || !tv_objects_load(path, level_name, &objects)
         || !tv_objects_validate_targets(&objects, &mission)) goto done;
+    tv_game_apply_difficulty(&objects, profile.difficulty);
     if (fog_enabled && !tv_terrain_load_fog(path, level_name, terrain)) goto done;
     camera = tv_flight_spawn(&mission, terrain);
     tv_frontend_init(&front, &objects);
+    front.profile = profile;
+    front.test_campaign = test_mode ? &campaign : NULL;
     front.sound_volume = saved_sound;
     front.music_volume = saved_music;
     front.fullscreen = saved_fullscreen;
@@ -1404,9 +1441,9 @@ load_level:
     {
         TunnelScene initial = {0};
         size_t n;
-        if (!tunnel_scene_load(&initial, path, level_name, 0, renderer, terrain, pickup_radii)) goto done;
+        if (!tunnel_scene_load(&initial, path, level_name, 0, renderer, terrain, pickup_radii, profile.difficulty)) goto done;
         tunnel_scene_swap(&initial, &tunnel, &tunnel_pickups, &tunnel_objects,
-                          &tunnel_models, &tunnel_fighters, &tunnel_targets);
+                          &tunnel_models, &tunnel_fighters, &tunnel_tanks, &tunnel_targets);
         tunnel_count = tunnel.portals.count;
         if (tunnel_count) {
             other_tunnels = calloc(tunnel_count, sizeof(*other_tunnels));
@@ -1416,7 +1453,7 @@ load_level:
             }
         }
         for (n = 1; n < tunnel_count; ++n)
-            if (!tunnel_scene_load(&other_tunnels[n], path, level_name, n, renderer, terrain, pickup_radii))
+            if (!tunnel_scene_load(&other_tunnels[n], path, level_name, n, renderer, terrain, pickup_radii, profile.difficulty))
                 goto done;
     }
     if (check_pickups && (tunnel_pickups.count != 2 || tunnel_pickups.items[0].type != 6
@@ -1457,6 +1494,9 @@ load_level:
                 fprintf(stderr, "Missing model for weapon target %zu\n", n); goto done;
             }
             tv_weapon_target_bounds(&weapon_targets[n], model, objects.definitions[obj->definition].logic);
+            if (fighters && fighters[n].enabled) {
+                tv_fighter_set_radius(&fighters[n], terrain, tv_model_scene_object_radius(models, obj));
+            }
         }
     }
     if ((fighter_ai || tank_ai) && objects.object_count) {
@@ -1467,9 +1507,11 @@ load_level:
             const TvObject *obj = &objects.objects[n];
             const TvObjectDefinition *def = &objects.definitions[obj->definition];
             const TvModel *model;
-            if (def->logic != 10 || obj->strength <= 0) continue;
+            if (obj->strength <= 0) continue;
             model = tv_model_scene_model(models, obj->definition);
             if (!model || !tv_tank_init(&tanks[n], obj, def, terrain, model)) goto done;
+            if (!tanks[n].pose.enabled) continue;
+            if (check && def->logic != 10) { tanks[n].pose.enabled = 0; continue; }
             if (check && fighter_ai && !tank_ai) tanks[n].pose.enabled = 0;
             if (check && tank_ai) {
                 if (check_tank == SIZE_MAX) check_tank = n;
@@ -1489,7 +1531,7 @@ load_level:
             pose->y = camera.y;
             pose->yaw = camera.yaw + 3.141592653589793 - 0.4;
         }
-        puts("Experimental tank firing enabled.");
+        puts("Experimental stationary enemy weapons enabled.");
     }
     notice = tv_notice_load(startup_path, renderer);
     if (!notice) goto done;
@@ -1533,7 +1575,7 @@ load_level:
             || (front.briefing_model[0] && !tv_model_scene_load_briefing(models, startup_path, path, renderer, terrain,
                                              front.briefing_model, front.briefing_texture)))) goto done;
     if (frontend_enabled && load_reason) {
-        tv_frontend_begin_level(&front, load_reason == 1 || SDL_strcasecmp(previous_briefing, front.briefing_file));
+        tv_frontend_begin_level(&front, load_reason != 2 || SDL_strcasecmp(previous_briefing, front.briefing_file));
         if (audio) {
             tv_audio_stop_effects(audio);
             if (!no_music && !tv_audio_start_music(audio, path, level_name)) goto done;
@@ -1887,7 +1929,7 @@ load_level:
             size_t step;
             TvFighter before_fighter = fighters[check_fighter];
             for (step = 0; step < 60; ++step)
-                if (!tv_game_step_fighters(fighters, tanks, &objects, terrain, &camera, speed, &shots, &health, audio, 1.0 / 60.0, NULL, NULL)) goto done;
+                if (!tv_game_step_fighters(fighters, tanks, &objects, terrain, &camera, speed, &shots, &health, audio, 1.0 / 60.0, NULL, NULL, 0)) goto done;
             if (fighters[check_fighter].x == before_fighter.x
                 && fighters[check_fighter].z == before_fighter.z) {
                 fprintf(stderr, "Fighter simulation did not move the test aircraft\n"); goto done;
@@ -1896,7 +1938,7 @@ load_level:
             size_t step, active = 0;
             double previous_yaw = tanks[check_tank].pose.yaw;
             for (step = 0; step < 90; ++step)
-                if (!tv_game_step_fighters(NULL, tanks, &objects, terrain, &camera, 0, &shots, &health, audio, 1.0 / 60.0, NULL, NULL)) goto done;
+                if (!tv_game_step_fighters(NULL, tanks, &objects, terrain, &camera, 0, &shots, &health, audio, 1.0 / 60.0, NULL, NULL, 0)) goto done;
             for (step = 0; step < shots.count; ++step) active += shots.shots[step].active != 0;
             if (!active || tanks[check_tank].pose.yaw == previous_yaw) {
                 fprintf(stderr, "Tank did not aim and fire in rendering test\n"); goto done;
@@ -1990,6 +2032,21 @@ run_loop:
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
         }
         if (dt > 0.1) dt = 0.1;
+        int entering_text = frontend_enabled && front.screen == TV_FRONT_PILOT && front.selection < 2;
+        if (entering_text != SDL_TextInputActive(window)
+            && !(entering_text ? SDL_StartTextInput(window) : SDL_StopTextInput(window))) {
+            fprintf(stderr, "Cannot change pilot text input: %s\n", SDL_GetError()); goto done;
+        }
+        if (frontend_enabled && front.screen == TV_FRONT_FLIGHT
+            && cinema.phase == TV_CINEMATIC_FLIGHT && health.shields <= 0) {
+            tv_frontend_game_over(&front);
+            flight_controls = (TvFlightControls){0};
+            tv_weapon_clear_projectiles(&weapon);
+            shots.count = 0;
+            accumulator = 0;
+            afterburner.active = 0;
+            if (audio) tv_audio_stop_effects(audio);
+        }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT && cinema.phase == TV_CINEMATIC_COMPLETE) {
             TvDebrief stats = {.tunnels = tunnels_found};
             debrief_objects(&stats, &objects);
@@ -2005,6 +2062,10 @@ run_loop:
         }
 #ifdef TV_FLIGHT_CHECK
         if (pilot_enabled) {
+            if (front.screen == TV_FRONT_GAME_OVER && front.time > 2) {
+                fprintf(stderr, "Test pilot lost all shields in %s at waypoint %zu\n", level_name, route.waypoint);
+                goto done;
+            }
             if (pilot_finishing && front.screen == TV_FRONT_MAIN && front.time > 2) {
                 pilot_complete = 1;
                 puts(pilot_level ? "Test pilot completed the remaining campaign." : "Test pilot completed the campaign.");
@@ -2015,6 +2076,19 @@ run_loop:
                 || (front.screen == TV_FRONT_PLAY && front.time > 2)
                 || (front.screen == TV_FRONT_DEBRIEF && front.time > 5))) {
                 if (!frontend_check_key(SDLK_RETURN)) goto done;
+            }
+            if ((front.screen == TV_FRONT_EPISODES || front.screen == TV_FRONT_DIFFICULTY
+                || front.screen == TV_FRONT_PILOT)
+                && front.time > (front.screen == TV_FRONT_PILOT ? 2 * (front.selection + 1) : 2)) {
+                if (front.screen == TV_FRONT_EPISODES && (size_t)front.selection != campaign.episode) {
+                    if (!frontend_check_key(SDLK_DOWN)) goto done;
+                } else {
+                    if (front.screen == TV_FRONT_PILOT && front.selection < 2) {
+                        const char *field = front.selection ? front.draft.callsign : front.draft.name;
+                        if (!field[0] && !frontend_check_text(front.selection ? "Velocitor" : "TestPilot")) goto done;
+                    }
+                    if (!frontend_check_key(SDLK_RETURN)) goto done;
+                }
             }
             if (pilot_finishing && front.screen == TV_FRONT_DEBRIEF && front.time > 5
                 && !frontend_check_key(SDLK_RETURN)) goto done;
@@ -2041,7 +2115,20 @@ run_loop:
                 fprintf(stderr, "Menu flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);
                 goto done;
             }
-            if (frontend_stage == 0 && front.screen == TV_FRONT_INTRO && front.time > .1) {
+            if (front.screen == TV_FRONT_EPISODES || front.screen == TV_FRONT_DIFFICULTY
+                || front.screen == TV_FRONT_PILOT) {
+                if (frontend_stage == 45 && (front.screen == TV_FRONT_EPISODES || front.screen == TV_FRONT_DIFFICULTY)) {
+                    if (!frontend_check_key(SDLK_DOWN)) goto done;
+                }
+                if (frontend_stage == 45 && front.screen == TV_FRONT_PILOT && front.selection < 2) {
+                    for (int n = 0; n < 9; ++n) if (!frontend_check_key(SDLK_BACKSPACE)) goto done;
+                    if (!frontend_check_text(front.selection ? "Velocity" : "TestPilot")) goto done;
+                }
+                if (output && (front.screen != TV_FRONT_PILOT || front.selection == 2)
+                    && !frontend_check_capture(renderer, output, front.screen == TV_FRONT_EPISODES ? ".episodes.bmp" :
+                        front.screen == TV_FRONT_DIFFICULTY ? ".difficulty.bmp" : ".pilot.bmp")) goto done;
+                key = SDLK_RETURN;
+            } else if (frontend_stage == 0 && front.screen == TV_FRONT_INTRO && front.time > .1) {
                 key = SDLK_SPACE;
                 ++frontend_stage;
             } else if (frontend_stage == 1 && front.screen == TV_FRONT_TITLE && front.time > .1) {
@@ -2177,6 +2264,7 @@ run_loop:
                 const TvWaypoint *goal = &mission.waypoints[mission.waypoint_count - 1];
                 if (SDL_strcasecmp(level_name, "ARTIC3.LVL") || campaign.level != 1
                     || route.finished || weapon.ion_ammo != 5 || afterburner.fuel != 7
+                    || afterburner.unlimited != test_mode
                     || health.shields != 65535 || front.sound_volume || front.music_volume
                     || weapon.shots[0].active || weapon.impact_count || afterburner.active || afterburner.burn_clock
                     || SDL_strcasecmp(tunnel.portals.portals[0].level, "ARTIC-T4.LVL")) {
@@ -2210,6 +2298,7 @@ run_loop:
                 key = SDLK_Y; ++frontend_stage;
             } else if (frontend_stage == 27 && front.screen == TV_FRONT_STORY && front.time > .1) {
                 if (route.finished || route.waypoint != 1 || afterburner.fuel != 100
+                    || afterburner.unlimited != test_mode
                     || health.shields != 65535 || tunnel.active || weapon.ion_ammo
                     || world_space != TV_SPACE_SURFACE
                     || cinema.phase != TV_CINEMATIC_ARRIVAL || tunnel.phase[0] < 0 || tunnel.phase[0] >= 1
@@ -2218,7 +2307,103 @@ run_loop:
                     || objects.objects[0].strength != objects.objects[0].initial_strength) {
                     fprintf(stderr, "New Game did not reset the Arctic session\n"); goto done;
                 }
-                puts("Intro, menus, pause/resume, departure, debrief, next-level resource/inventory transfer, cave mission load and restart completed.");
+                key = SDLK_ESCAPE; ++frontend_stage;
+            } else if (frontend_stage == 28 && front.screen == TV_FRONT_BRIEFING) {
+                key = SDLK_ESCAPE; frontend_stage = 37;
+            } else if (frontend_stage == 37 && front.screen == TV_FRONT_FLIGHT
+                       && cinema.phase == TV_CINEMATIC_FLIGHT) {
+                key = SDLK_ESCAPE; frontend_stage = 38;
+            } else if (frontend_stage == 38 && front.screen == TV_FRONT_RETURN) {
+                key = SDLK_Y; frontend_stage = 39;
+            } else if (frontend_stage == 39 && front.screen == TV_FRONT_MAIN) {
+                key = SDLK_RETURN; frontend_stage = 29;
+            } else if (frontend_stage == 29 && front.screen == TV_FRONT_PLAY) {
+                key = SDLK_DOWN; ++frontend_stage;
+            } else if (frontend_stage == 30 && front.screen == TV_FRONT_PLAY) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 31 && front.screen == TV_FRONT_LEVELS) {
+                key = SDLK_RIGHT; ++frontend_stage;
+            } else if (frontend_stage == 32 && front.screen == TV_FRONT_LEVELS) {
+                key = SDLK_DOWN; ++frontend_stage;
+            } else if (frontend_stage == 33 && front.screen == TV_FRONT_LEVELS) {
+                key = SDLK_RIGHT; ++frontend_stage;
+            } else if (frontend_stage == 34 && front.screen == TV_FRONT_LEVELS) {
+                if (output && !frontend_check_capture(renderer, output, ".level-selection.bmp")) goto done;
+                key = SDLK_DOWN; ++frontend_stage;
+            } else if (frontend_stage == 35 && front.screen == TV_FRONT_LEVELS) {
+                health.shields = 7;
+                weapon.ion_ammo = 5;
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 36
+                       && (front.screen == TV_FRONT_STORY || front.screen == TV_FRONT_BRIEFING) && front.time > .1) {
+                if (campaign.episode != 1 || campaign.level != 1
+                    || SDL_strcasecmp(level_name, campaign.episodes[1].entries[1].level_name)
+                    || health.shields != 65535 || weapon.ion_ammo || !afterburner.unlimited
+                    || world_space != TV_SPACE_SURFACE || tunnel.active) {
+                    fprintf(stderr, "Test level selection did not load/reset the selected level\n"); goto done;
+                }
+                front.screen = TV_FRONT_FLIGHT;
+                front.has_game = 1;
+                cinema.phase = TV_CINEMATIC_FLIGHT;
+                camera = (TvFlightCamera){.x = 128.5, .z = 128.5, .pitch = -1.5707963267948966};
+                camera.width = output_width; camera.height = output_height;
+                camera.y = tv_terrain_height(terrain, camera.x, camera.z) + TV_PLAYER_COLLISION_RADIUS + .001;
+                flight_controls = (TvFlightControls){0};
+                health = (TvPlayerHealth){.shields = 1};
+                weapon.ion_ammo = 5;
+                weapon.bomb_pending = 1;
+                TvPickup restore = {.x = camera.x, .y = camera.y, .z = camera.z,
+                    .radius = .1, .type = 6, .active = 1};
+                if (!photex_pickups_insert(&surface_pickups, &restore)) goto done;
+                frontend_stage = 40;
+            } else if (frontend_stage == 40 && front.screen == TV_FRONT_GAME_OVER && front.time > .1) {
+                if (health.shields != 0 || front.has_game || afterburner.active || shots.count
+                    || weapon.bomb_pending || !surface_pickups.items[surface_pickups.count - 1].active) {
+                    fprintf(stderr, "Fatal ground collision did not stop the game\n"); goto done;
+                }
+                if (output && !frontend_check_capture(renderer, output, ".game-over.bmp")) goto done;
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 41
+                       && (front.screen == TV_FRONT_STORY || front.screen == TV_FRONT_BRIEFING)) {
+                if (campaign.episode != 1 || campaign.level != 1
+                    || SDL_strcasecmp(level_name, campaign.episodes[1].entries[1].level_name)
+                    || health.shields != 65535 || !health.invulnerable || weapon.ion_ammo
+                    || !afterburner.unlimited || world_space != TV_SPACE_SURFACE || tunnel.active
+                    || front.sound_volume != 0 || front.music_volume != 0) {
+                    fprintf(stderr, "Retry did not reset the current level while preserving options\n"); goto done;
+                }
+                front.screen = TV_FRONT_FLIGHT;
+                front.has_game = 1;
+                cinema.phase = TV_CINEMATIC_FLIGHT;
+                health.shields = 0;
+                ++frontend_stage;
+            } else if (frontend_stage == 42 && front.screen == TV_FRONT_GAME_OVER) {
+                if (!frontend_check_key(SDLK_DOWN)) goto done;
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 43 && front.screen == TV_FRONT_MAIN) {
+                if (front.has_game) { fprintf(stderr, "A lost game remained resumable\n"); goto done; }
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 44 && front.screen == TV_FRONT_PLAY) {
+                key = SDLK_RETURN; ++frontend_stage;
+            } else if (frontend_stage == 45
+                       && (front.screen == TV_FRONT_STORY || front.screen == TV_FRONT_BRIEFING) && front.time > .1) {
+                if (campaign.episode != 1 || campaign.level != 0 || profile.difficulty != TV_DIFFICULTY_HARD
+                    || health.difficulty != TV_DIFFICULTY_HARD || strcmp(profile.name, "TestPilot")
+                    || strcmp(profile.callsign, "Velocity")
+                    || SDL_strcasecmp(level_name, campaign.episodes[1].entries[0].level_name)) {
+                    fprintf(stderr, "New-game setup did not start the chosen episode and profile\n"); goto done;
+                }
+                TvObjects original = {0};
+                if (!tv_objects_load(path, level_name, &original)) goto done;
+                int valid = original.object_count == objects.object_count;
+                for (size_t n = 0; valid && n < original.object_count; ++n) {
+                    int64_t strength = original.objects[n].strength;
+                    if (strength > 0) strength = strength * 3 / 2;
+                    valid = objects.objects[n].initial_strength == (strength > INT32_MAX ? INT32_MAX : strength);
+                }
+                tv_objects_free(&original);
+                if (!valid) { fprintf(stderr, "Hard difficulty did not scale fresh enemy strengths\n"); goto done; }
+                puts("Menus, campaign transfer, crash, retry and episode/difficulty/pilot setup completed.");
                 running = 0;
                 break;
             }
@@ -2237,6 +2422,8 @@ run_loop:
                 if (action == TV_FRONT_EXIT) running = 0;
                 if (action == TV_FRONT_NEW_GAME) frontend_new_game = 1;
                 if (action == TV_FRONT_NEXT_LEVEL) frontend_new_game = 2;
+                if (action == TV_FRONT_SELECT_LEVEL && test_mode) frontend_new_game = 3;
+                if (action == TV_FRONT_RETRY_LEVEL) frontend_new_game = 4;
                 if (action == TV_FRONT_RESUME) {
                     cinematic_skip_key = front.held_key;
                     flight_controls = (TvFlightControls){0};
@@ -2319,25 +2506,37 @@ run_loop:
             load_reason = frontend_new_game;
             frontend_new_game = 0;
             if (load_reason == 1) {
+                profile = front.profile;
 #ifdef TV_FLIGHT_CHECK
                 if (!pilot_enabled || !pilot_level)
 #endif
-                    tv_campaign_restart(&campaign);
+                {
+                    campaign.episode = profile.episode;
+                    campaign.level = 0;
+                }
             }
-            else if (!tv_campaign_next(&campaign)) {
+            else if (load_reason == 2 && !tv_campaign_next(&campaign)) {
                 fprintf(stderr, "Cannot advance past the final campaign level\n"); goto done;
+            }
+            if (load_reason == 3) {
+                if (!test_mode || front.selected_episode >= 3
+                    || front.selected_level >= campaign.episodes[front.selected_episode].entry_count) {
+                    fprintf(stderr, "Cannot load invalid test level selection\n"); goto done;
+                }
+                campaign.episode = front.selected_episode;
+                campaign.level = front.selected_level;
             }
             SDL_strlcpy(previous_briefing, front.briefing_file, sizeof(previous_briefing));
             level_name = tv_campaign_current(&campaign)->level_name;
             flight_controls = (TvFlightControls){0};
-            if (load_reason == 1) {
+            if (load_reason != 2) {
                 weapon = (TvPlayerWeapon){0};
-                afterburner = (TvAfterburner){.fuel = test_mode ? 100 : 0};
+                afterburner = (TvAfterburner){.fuel = test_mode ? 100 : 0, .unlimited = test_mode};
             }
             tv_weapon_clear_projectiles(&weapon);
             afterburner.active = 0;
             afterburner.burn_clock = 0;
-            health = (TvPlayerHealth){.shields = 65535, .invulnerable = test_mode};
+            health = (TvPlayerHealth){.shields = 65535, .invulnerable = test_mode, .difficulty = profile.difficulty};
             speed = actual_speed = TV_FLIGHT_START_SPEED;
             sight_time = accumulator = bomb_flash = 0;
             tunnels_found = 0;
@@ -2346,7 +2545,8 @@ run_loop:
             goto release_level;
         }
         if (frontend_enabled) {
-            int menu_music = front.screen <= TV_FRONT_RESTART || front.screen == TV_FRONT_LEVEL_ERROR;
+            int menu_music = front.screen <= TV_FRONT_RESTART || front.screen == TV_FRONT_LEVEL_ERROR
+                || front.screen == TV_FRONT_GAME_OVER || front.screen >= TV_FRONT_EPISODES;
             if (front.screen == TV_FRONT_CONTROLS && front.controls_parent == TV_FRONT_FLIGHT)
                 menu_music = 0;
             if (audio) {
@@ -2489,17 +2689,13 @@ run_loop:
         if (cinema.phase == TV_CINEMATIC_FLIGHT) {
 #ifdef TV_FLIGHT_CHECK
         if (pilot_enabled) {
-            if (health.shields <= 0) {
-                fprintf(stderr, "Test pilot lost all shields in %s at waypoint %zu\n", level_name, route.waypoint);
-                goto done;
-            }
             if (!update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
                                        cave_boss_id(&mission, &route, world_space))
                 || !tv_test_pilot_step(&pilot, &mission, &route,
                                        tunnel.active ? &tunnel_objects : &objects,
                                        tunnel.active ? tunnel_targets : weapon_targets,
                                        tunnel.active ? tunnel_fighters : fighters, terrain,
-                                       &tunnel, world_space, &camera, dt, &pilot_input)) goto done;
+                                       &tunnel, world_space, &camera, &flight_controls, speed, dt, &pilot_input)) goto done;
         }
 #endif
         speed = tv_flight_adjust_speed(speed,
@@ -2517,7 +2713,8 @@ run_loop:
                              && !surface_pickups.items[0].active)
                             || keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT], health.shields > 0, dt);
             if (audio && was_active != afterburner.active) tv_audio_afterburner(audio, afterburner.active);
-            if (was_active && !afterburner.active && !afterburner.fuel) weapon.selected = TV_GUN_PAC;
+            if (was_active && !afterburner.active && !afterburner.unlimited && !afterburner.fuel)
+                weapon.selected = TV_GUN_PAC;
         }
         {
             TvFlightCamera previous = camera;
@@ -2550,21 +2747,17 @@ run_loop:
                 }
                 if (nearest != current_tunnel) {
                     tunnel_scene_swap(&other_tunnels[current_tunnel], &tunnel, &tunnel_pickups, &tunnel_objects,
-                                      &tunnel_models, &tunnel_fighters, &tunnel_targets);
+                                      &tunnel_models, &tunnel_fighters, &tunnel_tanks, &tunnel_targets);
                     current_tunnel = nearest;
                     tunnel_scene_swap(&other_tunnels[current_tunnel], &tunnel, &tunnel_pickups, &tunnel_objects,
-                                      &tunnel_models, &tunnel_fighters, &tunnel_targets);
+                                      &tunnel_models, &tunnel_fighters, &tunnel_tanks, &tunnel_targets);
                 }
-                if (world_space == TV_SPACE_CAVE)
-                    tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
-                else {
-                    double clearance = tv_transition_clearance(&tunnel, terrain, &camera, TV_FLIGHT_SURFACE_CLEARANCE);
-                    tv_flight_controlled_advance_surface(&camera, &flight_controls, terrain, clearance,
-                                                         dt, turn, pitch, actual_speed);
-                }
-                if (!(route.waypoint < mission.waypoint_count
-                      && mission.waypoints[route.waypoint].type == 5)
-                    && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
+                if (!update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
+                                           cave_boss_id(&mission, &route, world_space))) goto done;
+                tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
+                int portal_blocked = route.waypoint < mission.waypoint_count
+                    && mission.waypoints[route.waypoint].type == 5;
+                if (!portal_blocked && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
                     if (!found_tunnels[current_tunnel]) {
                         found_tunnels[current_tunnel] = 1;
                         ++tunnels_found;
@@ -2574,19 +2767,18 @@ run_loop:
                     shots.count = 0;
                     tv_effects_clear(effects);
                     flight_controls = (TvFlightControls){0};
-                } else if (world_space == TV_SPACE_CAVE) {
-                    TvCaveContact contact = tv_cave_constrain(terrain, &previous, &camera);
-                    if (contact != TV_CAVE_NO_CONTACT
-                        && (contact != TV_CAVE_FLOOR || health.grace <= 0)) {
-                        if (health.shields > 0 && !health.invulnerable && health.invincibility_time <= 0)
-                            health.shields = health.shields > 0x800 ? health.shields - 0x800 : 0;
-                        if (contact == TV_CAVE_FLOOR) health.grace = 1.0;
+                } else {
+                    double clearance = world_space == TV_SPACE_CAVE ? TV_CAVE_CLEARANCE : TV_PLAYER_COLLISION_RADIUS;
+                    if (!portal_blocked) clearance = tv_transition_clearance(&tunnel, terrain, &camera, clearance);
+                    if (tv_player_collide_world(terrain, world_space == TV_SPACE_CAVE, clearance,
+                                                 &objects, weapon_targets, &previous, &camera, &health, actual_speed)) {
+                        flight_controls = (TvFlightControls){0};
                         if (audio) tv_audio_play_scrape(audio);
                     }
                 }
             }
             if (was_tunnel != tunnel.active) chase.initialized = 0;
-            if (was_tunnel == tunnel.active) {
+            if (health.shields > 0 && was_tunnel == tunnel.active) {
                 TvPickups *pickups = tunnel.active ? &tunnel_pickups : &surface_pickups;
                 int collected;
                 while ((collected = tv_pickups_collect_path(pickups, &previous, &camera, !tunnel.active,
@@ -2601,7 +2793,7 @@ run_loop:
         sight_time += dt;
         bomb_flash = fmax(0, bomb_flash - dt);
         accumulator += dt;
-        while (accumulator >= 1.0 / 60.0) {
+        while (health.shields > 0 && accumulator >= 1.0 / 60.0) {
             if (tunnel.active) {
                 size_t n;
                 tv_player_health_step(&health, 1.0 / 60.0);
@@ -2616,6 +2808,8 @@ run_loop:
                     TvFighter *fighter = &tunnel_fighters[n];
                     const TvObject *obj = &tunnel_objects.objects[n];
                     const TvObjectDefinition *def = &tunnel_objects.definitions[obj->definition];
+                    TvTank *tank = &tunnel_tanks[n];
+                    if (obj->strength <= 0) continue;
                     if (fighter->enabled && tv_fighter_step_tunnel(fighter, def, &camera, 1.0 / 60.0)
                         && !tv_game_add_enemy_shot(&shots, fighter, NULL, def)) goto done;
                     if (fighter->enabled) {
@@ -2623,11 +2817,14 @@ run_loop:
                         tv_tunnel_constrain_position(&tunnel, &pose);
                         fighter->x = pose.x; fighter->y = pose.y; fighter->z = pose.z;
                     }
-                    tunnel_targets[n].x = fighter->x;
-                    tunnel_targets[n].y = fighter->y;
-                    tunnel_targets[n].z = fighter->z;
-                    tunnel_targets[n].yaw = fighter->yaw;
-                    tunnel_targets[n].pitch = fighter->pitch;
+                    if (tv_tank_step(tank, def, &camera, actual_speed, 1.0 / 60.0)
+                        && !tv_game_add_enemy_shot(&shots, NULL, tank, def)) goto done;
+                    const TvFighter *pose = tank->pose.enabled ? &tank->pose : fighter;
+                    tunnel_targets[n].x = pose->x;
+                    tunnel_targets[n].y = pose->y;
+                    tunnel_targets[n].z = pose->z;
+                    tunnel_targets[n].yaw = pose->yaw;
+                    tunnel_targets[n].pitch = pose->pitch;
                 }
                 for (n = 0; n < shots.count; ++n) {
                     TvFighterShot *shot = &shots.shots[n];
@@ -2641,7 +2838,8 @@ run_loop:
                         shot->proximity_pending = 0;
                     }
                 }
-                if (tv_weapon_step_collide(&weapon, &tunnel_objects, tunnel_fighters, NULL, tunnel_targets,
+                if (health.shields <= 0) break;
+                if (tv_weapon_step_collide(&weapon, &tunnel_objects, tunnel_fighters, tunnel_tanks, tunnel_targets,
                                            NULL, 1.0 / 60.0, tunnel_shot_collision, &tunnel) && audio)
                     tv_audio_play_hit(audio);
                 for (n = 0; n < TV_PLAYER_SHOT_LIMIT; ++n)
@@ -2649,7 +2847,7 @@ run_loop:
                         && !tv_tunnel_contains(&tunnel, weapon.shots[n].x, weapon.shots[n].y, weapon.shots[n].z))
                         weapon.shots[n].active = 0;
                 if (!tv_game_process_impacts(&weapon, &health, &tunnel_pickups, &tunnel_objects,
-                                             tunnel_fighters, NULL, tunnel_targets, pickup_radii,
+                                             tunnel_fighters, tunnel_tanks, tunnel_targets, pickup_radii,
                                              NULL, &camera, effects, 1.0 / 60.0, &bomb_flash)) goto done;
                 tv_route_step(&route, &mission, &objects, &camera, 1.0 / 60.0);
                 accumulator -= 1.0 / 60.0;
@@ -2729,7 +2927,10 @@ run_loop:
             if ((fighters || tanks)
                 && !tv_game_step_fighters(fighters, tanks, &objects, terrain, &camera, actual_speed,
                                   &shots, &health, audio, 1.0 / 60.0,
-                                  world_space == TV_SPACE_CAVE ? tv_cave_projectile_hit : NULL, terrain)) goto done;
+                                  world_space == TV_SPACE_CAVE ? tv_cave_projectile_hit : NULL, terrain,
+                                  route.waypoint < mission.waypoint_count
+                                  && mission.waypoints[route.waypoint].type == 5)) goto done;
+            if (health.shields <= 0) break;
             {
                 size_t old = route.waypoint;
                 tv_route_step(&route, &mission, &objects, &camera, 1.0 / 60.0);
@@ -2790,7 +2991,7 @@ run_loop:
                 TvPlayerHealth protected_health = health;
                 protected_health.invulnerable = 1;
                 if ((fighters || tanks) && !tv_game_step_fighters(fighters, tanks, &objects, terrain,
-                        &camera, 0, &shots, &protected_health, audio, dt, NULL, NULL)) goto done;
+                        &camera, 0, &shots, &protected_health, audio, dt, NULL, NULL, 0)) goto done;
                 tv_effects_step(effects, dt);
             }
         }
@@ -2848,7 +3049,7 @@ run_loop:
         TunnelDrawContext tunnel_scene = {
             .terrain = terrain, .models = models, .pickup_models = pickup_models, .enemy_models = tunnel_models,
             .pickup_objects = &pickup_object_list, .enemies = &tunnel_objects, .pickups = &tunnel_pickups,
-            .fighters = tunnel_fighters, .shots = &shots, .weapon = &weapon, .effects = effects,
+            .fighters = tunnel_fighters, .tanks = tunnel_tanks, .shots = &shots, .weapon = &weapon, .effects = effects,
             .player = &camera, .third_person = third_person
         };
         if (tunnel.active && third_person) tv_tunnel_constrain_position(&tunnel, &effect_camera);
@@ -2938,7 +3139,7 @@ run_loop:
         }
 #endif
         if (check_afterburner && afterburner.active) {
-            if (afterburner.fuel != afterburner_start_fuel + 119 || actual_speed < 3.0
+            if (afterburner.fuel != afterburner_start_fuel + (test_mode ? 120 : 119) || actual_speed < 3.0
                 || surface_pickups.items[0].active || route.notice != TV_ROUTE_AFTERBURNER) {
                 fprintf(stderr, "Afterburner pickup or activation failed\n"); goto done;
             }
@@ -3004,6 +3205,7 @@ release_level:
     free(weapon_targets);
     free(tunnel_targets);
     free(tunnel_fighters);
+    free(tunnel_tanks);
     tv_route_free(&route);
     tv_model_free(&sight);
     tv_notice_free(notice);
@@ -3034,6 +3236,7 @@ release_level:
         fighters = NULL; tanks = NULL;
         weapon_targets = tunnel_targets = NULL;
         tunnel_fighters = NULL;
+        tunnel_tanks = NULL;
         shots = (TvEnemyShots){0};
         models = tunnel_models = pickup_models = NULL;
         sky = textures = NULL;
@@ -3047,6 +3250,8 @@ release_level:
             reload_level = 0;
             loading_level = 0;
             tv_frontend_init(&front, &objects);
+            front.profile = profile;
+            front.test_campaign = test_mode ? &campaign : NULL;
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
             front.fullscreen = saved_fullscreen;

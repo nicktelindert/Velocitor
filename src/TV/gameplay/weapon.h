@@ -52,10 +52,18 @@ typedef struct {
 typedef struct {
     double x, y, z, half_x, half_y, half_z;
     double center_x, center_y, center_z, yaw, pitch;
+    double body_half_x, body_half_y, body_half_z;
     int invulnerable;
 } TvWeaponTarget;
 
+typedef struct {
+    double fraction, depth, normal[3];
+} TvTargetContact;
+
 void tv_weapon_target_bounds(TvWeaponTarget *target, const TvModel *model, int logic);
+int tv_weapon_target_contact(const TvWeaponTarget *target, const TvFlightCamera *from,
+                              const TvFlightCamera *to, int wrapped, double margin,
+                              TvTargetContact *contact);
 int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
                    double speed, int firing, int alive, double dt);
 int tv_weapon_ammo(const TvPlayerWeapon *weapon, TvGun gun);

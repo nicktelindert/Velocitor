@@ -301,6 +301,11 @@ int main(void)
         burner.fuel = 1;
         CHECK(tv_afterburner_step(&burner, speed, 1, 1, 0.01) > 3 && burner.active && !burner.fuel);
         CHECK(tv_afterburner_step(&burner, speed, 1, 1, 0.01) == speed && !burner.active);
+        burner.unlimited = 1;
+        for (int i = 0; i < 36000; ++i)
+            CHECK(tv_afterburner_step(&burner, speed, 1, 1, 1.0 / 60) > 3 && burner.active && !burner.fuel);
+        CHECK(tv_afterburner_step(&burner, speed, 0, 1, .1) == speed && !burner.active);
+        CHECK(tv_afterburner_step(&burner, speed, 1, 0, .1) == speed && !burner.active);
         {
             TvFlightCamera start = {.y = 10};
             tv_flight_advance(&start, terrain, 10, 0, 0, speed);

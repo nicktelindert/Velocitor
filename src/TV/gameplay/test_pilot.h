@@ -19,6 +19,8 @@ typedef struct {
     int portal_approach;
     double best_distance, no_progress;
     double fighter_time, fighter_cooldown;
+    double avoidance_time, avoidance_yaw, avoidance_pitch;
+    int avoiding;
     int initialized;
 } TvTestPilot;
 
@@ -26,6 +28,6 @@ int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRou
                        const TvObjects *objects, const TvWeaponTarget *targets, const TvFighter *fighters,
                        const TvTerrain *terrain, const TvTunnelFlight *tunnel,
                        TvWorldSpace space, const TvFlightCamera *camera,
-                       double dt, TvPilotInput *input);
+                       const TvFlightControls *controls, double speed, double dt, TvPilotInput *input);
 
 #endif

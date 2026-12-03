@@ -48,6 +48,9 @@ void tv_weapon_target_bounds(TvWeaponTarget *target, const TvModel *model, int l
     target->center_x = (min_x + max_x) * 0.5;
     target->center_y = (min_y + max_y) * 0.5;
     target->center_z = (min_z + max_z) * 0.5;
+    target->body_half_x = (max_x - min_x) * .5;
+    target->body_half_y = (max_y - min_y) * .5;
+    target->body_half_z = (max_z - min_z) * .5;
     if (logic == 0 || logic == 9 || (logic >= 12 && logic <= 14)
         || (logic >= 22 && logic <= 26) || (logic >= 33 && logic <= 37)
         || logic == 41 || logic == 42) {
@@ -55,6 +58,53 @@ void tv_weapon_target_bounds(TvWeaponTarget *target, const TvModel *model, int l
     } else {
         target->half_x = target->half_y = target->half_z = radius;
     }
+}
+
+int tv_weapon_target_contact(const TvWeaponTarget *target, const TvFlightCamera *from,
+                              const TvFlightCamera *to, int wrapped, double margin,
+                              TvTargetContact *contact)
+{
+    double dx = from->x - target->x, dy = from->y - target->y, dz = from->z - target->z;
+    double vx = to->x - from->x, vy = to->y - from->y, vz = to->z - from->z;
+    if (target->body_half_x == 0 && target->body_half_y == 0 && target->body_half_z == 0) return 0;
+    if (wrapped) { dx = delta(dx); dz = delta(dz); vx = delta(vx); vz = delta(vz); }
+    double radius = hypot(hypot(target->body_half_x + margin, target->body_half_y + margin),
+                           target->body_half_z + margin)
+        + hypot(hypot(target->center_x, target->center_y), target->center_z);
+    if (fmin(dx, dx + vx) > radius || fmax(dx, dx + vx) < -radius
+        || fmin(dy, dy + vy) > radius || fmax(dy, dy + vy) < -radius
+        || fmin(dz, dz + vz) > radius || fmax(dz, dz + vz) < -radius) return 0;
+    double cy = cos(target->yaw), sy = sin(target->yaw), cp = cos(target->pitch), sp = sin(target->pitch);
+    double forward = dx * sy + dz * cy, movement = vx * sy + vz * cy;
+    double start[3] = {dx * cy - dz * sy - target->center_x,
+        dy * cp - forward * sp - target->center_y, dy * sp + forward * cp - target->center_z};
+    double move[3] = {vx * cy - vz * sy, vy * cp - movement * sp, vy * sp + movement * cp};
+    double half[3] = {target->body_half_x + margin, target->body_half_y + margin, target->body_half_z + margin};
+    double lo = 0, hi = 1, normal[3] = {0}, depth = INFINITY;
+    int nearest = 0, entering = -1;
+    for (int axis = 0; axis < 3; ++axis) {
+        double gap = half[axis] - fabs(start[axis]);
+        if (gap < depth) { depth = gap; nearest = axis; }
+        if (fabs(move[axis]) < 1e-12) {
+            if (gap < 0) return 0;
+        } else {
+            double a = (-half[axis] - start[axis]) / move[axis];
+            double b = (half[axis] - start[axis]) / move[axis];
+            if (a > b) { double t = a; a = b; b = t; }
+            if (a >= lo) { lo = a; entering = axis; }
+            hi = fmin(hi, b);
+            if (lo > hi) return 0;
+        }
+    }
+    if (lo == 0) {
+        normal[nearest] = start[nearest] < 0 ? -1 : 1;
+        if (depth <= 1e-9 && move[nearest] * normal[nearest] >= 0) return 0;
+    } else normal[entering] = move[entering] > 0 ? -1 : 1;
+    forward = normal[2] * cp - normal[1] * sp;
+    *contact = (TvTargetContact){.fraction = lo, .depth = lo == 0 ? fmax(0, depth) : 0,
+        .normal = {normal[0] * cy + forward * sy, normal[1] * cp + normal[2] * sp,
+                   -normal[0] * sy + forward * cy}};
+    return 1;
 }
 
 int tv_weapon_ammo(const TvPlayerWeapon *weapon, TvGun gun)

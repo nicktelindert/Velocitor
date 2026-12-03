@@ -95,7 +95,7 @@ static int load_obstacle_models(TvTunnelFlight *flight, const char *path, SDL_Re
         static const char *frames[] = {"ART\\ELECTRI3.RAW", "ART\\ELECTRI2.RAW",
                                        "ART\\ELECTRI1.RAW", "ART\\ELECTRI0.RAW"};
         for (i = 0; i < 4; ++i)
-            if (!(flight->electric[i] = load_texture(startup, &pod, renderer, frames[i], flight->palette, 0)))
+            if (!(flight->electric[i] = load_texture(startup, &pod, renderer, frames[i], flight->palette, 1)))
                 goto done;
     }
     ok = 1;
@@ -275,16 +275,26 @@ void tv_tunnel_constrain_position(const TvTunnelFlight *flight, TvFlightCamera *
         constrain(&flight->tunnel, camera);
 }
 
+static double obstacle_phase_at(const TvTunnelFlight *flight, size_t segment, double period, double seconds)
+{
+    return flight->phase[segment] + (flight->time + seconds) / (TV_TUNNEL_GAME_SECOND * period);
+}
+
 static double obstacle_phase(const TvTunnelFlight *flight, size_t segment, double period)
 {
-    return flight->phase[segment] + flight->time / (TV_TUNNEL_GAME_SECOND * period);
+    return obstacle_phase_at(flight, segment, period, 0);
+}
+
+static double obstacle_wave_at(const TvTunnelFlight *flight, size_t segment, double seconds)
+{
+    double p = obstacle_phase_at(flight, segment, 4, seconds);
+    p -= floor(p);
+    return p < 0.5 ? p * 2 : 2 - p * 2;
 }
 
 static double obstacle_wave(const TvTunnelFlight *flight, size_t segment)
 {
-    double p = obstacle_phase(flight, segment, 4);
-    p -= floor(p);
-    return p < 0.5 ? p * 2 : 2 - p * 2;
+    return obstacle_wave_at(flight, segment, 0);
 }
 
 static double obstacle_model_scale(const TvModel *model, const TvTunnelSegment *s)
@@ -333,26 +343,17 @@ static void tunnel_impact(TvTunnelFlight *flight, const TvFlightCamera *p, doubl
         .object_index = SIZE_MAX};
 }
 
-int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamera *camera,
-                           int32_t damage)
+static int obstacle_constrain(const TvTunnelFlight *flight, size_t segment, TvFlightCamera *camera,
+                               double seconds)
 {
-    TvTunnelSegment *s = &flight->tunnel.segments[segment];
+    const TvTunnelSegment *s = &flight->tunnel.segments[segment];
     double cx = s->x0 / 4096.0, cy = s->y0 / 4096.0;
     double rx = s->start_rx / 4096.0, ry = s->start_ry / 4096.0;
-    double x = camera->x - cx, y = camera->y - cy, wave = obstacle_wave(flight, segment);
+    double x = camera->x - cx, y = camera->y - cy, wave = obstacle_wave_at(flight, segment, seconds);
     double depth = camera->z - segment;
     if (depth <= 0 || depth >= 0.125) return 0;
     switch (s->obstacle) {
-    case 2:
-        if (damage > 0) {
-            int64_t hp = (int64_t)s->health - 4LL * damage;
-            s->health = hp < 0 ? 0 : (int32_t)hp;
-            if (!s->health) {
-                s->obstacle = 3;
-                tunnel_impact(flight, camera, rx, 1);
-            }
-        }
-        return 1;
+    case 2: return 1;
     case 4: case 21: case 26: if (y > ry / 8) y = 0; break;
     case 5: case 22: case 27: if (y < -ry / 8) y = 0; break;
     case 6: case 23: case 28: if (x < -rx / 8) x = 0; break;
@@ -366,7 +367,7 @@ int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamer
     case 10: y = fmax(y, ry * (1 - 2 * wave)); break;
     case 11: y = fmin(y, ry * (2 * wave - 1)); break;
     case 18: {
-        double angle = obstacle_phase(flight, segment, 4) * TAU, c = cos(angle), sn = sin(angle);
+        double angle = obstacle_phase_at(flight, segment, 4, seconds) * TAU, c = cos(angle), sn = sin(angle);
         double u = fmax(-rx / 8, fmin(rx / 8, x * c + y * sn));
         double v = -x * sn + y * c;
         x = u * c - v * sn;
@@ -376,7 +377,7 @@ int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamer
     case 19: y = fmax(-ry * wave, fmin(ry * wave, y)); break;
     case 20: x = fmax(-rx * wave, fmin(rx * wave, x)); break;
     case 25:
-        if (fmod(obstacle_phase(flight, segment, 1), 1.0) < 0.5) x = y = 0;
+        if (fmod(obstacle_phase_at(flight, segment, 1, seconds), 1.0) < 0.5) x = y = 0;
         break;
     case 30: {
         double r = rx * wave * 0.5, d = hypot(x, y);
@@ -391,27 +392,83 @@ int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamer
     return 1;
 }
 
+int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamera *camera,
+                           int32_t damage)
+{
+    TvTunnelSegment *s = &flight->tunnel.segments[segment];
+    int hit = obstacle_constrain(flight, segment, camera, 0);
+    if (hit && s->obstacle == 2 && damage > 0) {
+        int64_t hp = (int64_t)s->health - 4LL * damage;
+        s->health = hp < 0 ? 0 : (int32_t)hp;
+        if (!s->health) {
+            s->obstacle = 3;
+            tunnel_impact(flight, camera, s->start_rx / 4096.0, 1);
+        }
+    }
+    return hit;
+}
+
+static int obstacle_probe(int index, const TvFlightCamera *previous, const TvFlightCamera *position,
+                           int projectile, TvFlightCamera *probe, double *fraction)
+{
+    double dz = position->z - previous->z, lo = 0, hi = 1;
+    if (fabs(dz) > 1e-12) {
+        double a = (index - previous->z) / dz, b = (index + .125 - previous->z) / dz;
+        lo = fmax(0, fmin(a, b)); hi = fmin(1, fmax(a, b));
+    } else if (position->z <= index || position->z >= index + .125) return 0;
+    if (lo >= hi) return 0;
+    *fraction = projectile ? lo + (hi - lo) * 1e-6 : hi == 1 ? 1 : hi - (hi - lo) * 1e-6;
+    *probe = *position;
+    probe->x = previous->x + *fraction * (position->x - previous->x);
+    probe->y = previous->y + *fraction * (position->y - previous->y);
+    probe->z = previous->z + *fraction * dz;
+    return 1;
+}
+
+int tv_tunnel_path_clear(const TvTunnelFlight *flight, const TvFlightCamera *previous,
+                          const TvFlightCamera *position, double seconds, double dt)
+{
+    if (!flight->tunnel.count) {
+        fprintf(stderr, "Cannot query a flight path through an empty tunnel\n");
+        return 0;
+    }
+    double length = hypot(hypot(position->x - previous->x, position->y - previous->y),
+                           position->z - previous->z);
+    int samples = (int)ceil(length * 64);
+    if (samples < 1) samples = 1;
+    for (int i = 0; i <= samples; ++i) {
+        double t = (double)i / samples;
+        TvFlightCamera p = {.x = previous->x + t * (position->x - previous->x),
+            .y = previous->y + t * (position->y - previous->y),
+            .z = previous->z + t * (position->z - previous->z)};
+        if (p.z >= flight->tunnel.count) continue;
+        if (!tv_tunnel_contains(flight, p.x, p.y, p.z)) return 0;
+    }
+    int first = (int)floor(fmax(0, fmin((double)flight->tunnel.count - 1, fmin(previous->z, position->z))));
+    int last = (int)floor(fmax(0, fmin((double)flight->tunnel.count - 1, fmax(previous->z, position->z))));
+    /* Player collisions use the obstacle phase at the end of the physics tick. */
+    for (int index = first; index <= last; ++index) {
+        TvFlightCamera probe;
+        double fraction;
+        if (!obstacle_probe(index, previous, position, 0, &probe, &fraction)) continue;
+        if (flight->tunnel.segments[index].obstacle == 25
+            && fmod(obstacle_phase_at(flight, (size_t)index, 1, seconds + dt), 1.0) < .5) return 0;
+        if (obstacle_constrain(flight, (size_t)index, &probe, seconds + dt)) return 0;
+    }
+    return 1;
+}
+
 static int obstacle_path(TvTunnelFlight *flight, const TvFlightCamera *previous,
                          TvFlightCamera *position, int32_t damage, int projectile)
 {
-    double dz = position->z - previous->z;
-    int direction = dz < 0 ? -1 : 1, index;
+    int direction = position->z < previous->z ? -1 : 1, index;
     int first = (int)floor(fmax(0, fmin((double)flight->tunnel.count - 1, previous->z)));
     int last = (int)floor(fmax(0, fmin((double)flight->tunnel.count - 1, position->z)));
     int hit = 0;
     for (index = first;; index += direction) {
-        double lo = 0, hi = 1;
-        TvFlightCamera probe = *position;
-        if (fabs(dz) > 1e-12) {
-            double a = (index - previous->z) / dz, b = (index + 0.125 - previous->z) / dz;
-            lo = fmax(0, fmin(a, b)); hi = fmin(1, fmax(a, b));
-        } else if (position->z <= index || position->z >= index + 0.125) hi = -1;
-        if (lo < hi) {
-            double t = projectile ? lo + (hi - lo) * 1e-6
-                                  : hi == 1 ? 1 : hi - (hi - lo) * 1e-6;
-            probe.x = previous->x + t * (position->x - previous->x);
-            probe.y = previous->y + t * (position->y - previous->y);
-            probe.z = previous->z + t * dz;
+        double t;
+        TvFlightCamera probe;
+        if (obstacle_probe(index, previous, position, projectile, &probe, &t)) {
             if (tv_tunnel_obstacle_hit(flight, (size_t)index, &probe, damage)) {
                 hit = 1;
                 if (projectile) {
@@ -451,7 +508,8 @@ int tv_tunnel_projectile_hit(TvTunnelFlight *flight, const TvFlightCamera *previ
 int tv_tunnel_player_damage(const TvTunnelFlight *flight, TvPlayerHealth *health)
 {
     if (!flight->contact || health->shields <= 0 || health->grace > 0) return 0;
-    if (!tv_player_health_protected(health)) health->shields = health->shields <= 0x800 ? 0 : health->shields - 0x800;
+    int32_t damage = tv_player_damage_amount(health, 0x800);
+    if (!tv_player_health_protected(health)) health->shields = health->shields <= damage ? 0 : health->shields - damage;
     health->grace = 1;
     return 1;
 }
@@ -778,6 +836,16 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     return 1;
 }
 
+static void wall_texture_coordinates(const TvTunnelSegment *segment, int face, TvFlightVertex vertices[4])
+{
+    if (face != segment->light_face) return;
+    /* Light faces use pixels 1..127 of the lit quarter of the atlas. */
+    for (int i = 0; i < 4; ++i) {
+        vertices[i].u = (1 + 126 * vertices[i].u) / 256;
+        vertices[i].v = (1 + 126 * vertices[i].v) / 256;
+    }
+}
+
 static int draw_tunnel_walls(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                              const TvFlightCamera *camera, const TvTunnelSegment *s, int k)
 {
@@ -793,6 +861,7 @@ static int draw_tunnel_walls(const TvTunnelFlight *flight, SDL_Renderer *rendere
         vertices[1] = (TvFlightVertex){bx, by, k, 1, 0};
         vertices[2] = (TvFlightVertex){cx, cy, k + 1, 1, 1};
         vertices[3] = (TvFlightVertex){dx, dy, k + 1, 0, 1};
+        wall_texture_coordinates(s, i, vertices);
         if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->faces[i]], camera, vertices, 4,
                                        (SDL_Color){255, 255, 255, 255})) return 0;
     }
@@ -962,6 +1031,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                             (corner == 1 || corner == 2) ? 1.0f : 0.0f,
                             end ? 1.0f : 0.0f};
                     }
+                    wall_texture_coordinates(part, face, v);
                     first[0] = v[0]; first[1] = v[1]; first[2] = v[2];
                     second[0] = v[0]; second[1] = v[2]; second[2] = v[3];
                     if (!draw_through_opening(renderer, flight->textures[part->faces[face]],
@@ -1011,6 +1081,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                         (corner == 1 || corner == 2) ? 1.0f : 0.0f,
                         corner >= 2 ? 1.0f : 0.0f};
                 }
+                wall_texture_coordinates(part, face, vertices);
                 first[0] = vertices[0]; first[1] = vertices[1]; first[2] = vertices[2];
                 second[0] = vertices[0]; second[1] = vertices[2]; second[2] = vertices[3];
                 if (!draw_through_opening(renderer, flight->textures[part->faces[face]],

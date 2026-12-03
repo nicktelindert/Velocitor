@@ -27,8 +27,75 @@ static TvFrontendAction key(TvFrontend *f, SDL_Keycode code)
     return action;
 }
 
+static void text_input(TvFrontend *f, const char *text)
+{
+    SDL_Event event = {.type = SDL_EVENT_TEXT_INPUT};
+    event.text.text = text;
+    tv_frontend_event(f, &event, 1280, 720);
+}
+
+static int pilot_setup_tests(void)
+{
+    TvObjects objects = {0};
+    TvFrontend f;
+    tv_frontend_init(&f, &objects);
+    f.screen = TV_FRONT_PLAY; f.has_game = 1;
+    f.profile = (TvPilotProfile){.episode = 1, .difficulty = TV_DIFFICULTY_HARD,
+        .name = "Active", .callsign = "Keep"};
+    key(&f, SDLK_RETURN); key(&f, SDLK_Y);
+    CHECK(f.screen == TV_FRONT_EPISODES && f.has_game);
+    key(&f, SDLK_UP);
+    key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_DIFFICULTY && f.draft.episode == 2 && f.selection == 1);
+    key(&f, SDLK_DOWN); key(&f, SDLK_DOWN); key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_PILOT && f.draft.difficulty == TV_DIFFICULTY_TERMINAL);
+    for (int n = 0; n < 9; ++n) key(&f, SDLK_BACKSPACE);
+    text_input(&f, "123456789012");
+    CHECK(!strcmp(f.draft.name, "123456789"));
+    key(&f, SDLK_BACKSPACE); text_input(&f, "X");
+    CHECK(!strcmp(f.draft.name, "12345678X"));
+    text_input(&f, "\xc3\xa9");
+    CHECK(f.input_error && !strcmp(f.draft.name, "12345678X"));
+    text_input(&f, "[");
+    CHECK(f.input_error);
+    key(&f, SDLK_ESCAPE);
+    CHECK(f.screen == TV_FRONT_DIFFICULTY && f.selection == 3);
+    key(&f, SDLK_ESCAPE);
+    CHECK(f.screen == TV_FRONT_EPISODES && f.selection == 2);
+    key(&f, SDLK_ESCAPE);
+    CHECK(f.screen == TV_FRONT_PLAY && f.has_game && f.profile.episode == 1
+        && f.profile.difficulty == TV_DIFFICULTY_HARD && !strcmp(f.profile.name, "Active"));
+    key(&f, SDLK_DOWN);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_RESUME);
+    tv_frontend_return(&f); key(&f, SDLK_Y);
+    key(&f, SDLK_RETURN); key(&f, SDLK_UP); key(&f, SDLK_RETURN); key(&f, SDLK_Y);
+    key(&f, SDLK_DOWN); key(&f, SDLK_RETURN);
+    key(&f, SDLK_UP); key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_PILOT && f.draft.difficulty == TV_DIFFICULTY_EASY);
+    for (int n = 0; n < 9; ++n) key(&f, SDLK_BACKSPACE);
+    text_input(&f, "Jane"); key(&f, SDLK_SPACE);
+    CHECK(f.selection == 0);
+    text_input(&f, " Doe");
+    key(&f, SDLK_TAB);
+    for (int n = 0; n < 9; ++n) key(&f, SDLK_BACKSPACE);
+    text_input(&f, "Ace_One");
+    SDL_FRect b = tv_frontend_button(1280, 720, 0, 3);
+    SDL_Event event = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN};
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = b.x + b.w / 2; event.button.y = b.y + b.h / 2;
+    CHECK(tv_frontend_event(&f, &event, 1280, 720) == TV_FRONT_NONE && f.selection == 0);
+    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    tv_frontend_event(&f, &event, 1280, 720);
+    key(&f, SDLK_RETURN); key(&f, SDLK_RETURN);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEW_GAME);
+    CHECK(f.profile.episode == 1 && f.profile.difficulty == TV_DIFFICULTY_EASY
+        && !strcmp(f.profile.name, "Jane Doe") && !strcmp(f.profile.callsign, "Ace_One"));
+    return 0;
+}
+
 static int state_tests(void)
 {
+    CHECK(!pilot_setup_tests());
     TvObjectDefinition defs[3] = {{.attributes = {1}}, {0}, {.attributes = {1}}};
     TvObject objects[4] = {{.definition = 1}, {.definition = 0},
                            {.definition = 0}, {.definition = 2}};
@@ -69,7 +136,13 @@ static int state_tests(void)
     CHECK(!f.selection);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_PLAY && !f.selection);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_EPISODES && !f.has_game);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_DIFFICULTY && f.selection == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_PILOT);
+    key(&f, SDLK_RETURN);
+    key(&f, SDLK_RETURN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEW_GAME);
+    CHECK(!strcmp(f.profile.name, "John Doe") && !strcmp(f.profile.callsign, "Ice Man"));
     CHECK(f.has_game && f.screen == TV_FRONT_STORY);
     key(&f, SDLK_SPACE);
     CHECK(f.screen == TV_FRONT_BRIEFING);
@@ -160,6 +233,15 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN && !f.has_game);
     f.screen = TV_FRONT_LEVEL_ERROR;
     CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    f.has_game = 1;
+    tv_frontend_game_over(&f);
+    CHECK(f.screen == TV_FRONT_GAME_OVER && !f.has_game);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_RETRY_LEVEL && !f.has_game);
+    tv_frontend_game_over(&f);
+    key(&f, SDLK_DOWN);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN && !f.has_game);
+    tv_frontend_game_over(&f);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN && !f.has_game);
     tv_frontend_init(&f, &scene);
     SDL_zero(event);
     event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
@@ -175,6 +257,51 @@ static int state_tests(void)
     tv_frontend_step(&f, .02 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_MAIN);
     tv_frontend_free(&f);
+    return 0;
+}
+
+static int level_selection_tests(void)
+{
+    TvObjects objects = {0};
+    TvVoxEntry entries[] = {{.level_name = "ARTIC.LVL"}, {.level_name = "ARTIC6.LVL"}};
+    TvCampaign campaign = {.episodes = {
+        {.entries = entries, .entry_count = 2},
+        {.entries = entries, .entry_count = 1},
+        {.entries = entries, .entry_count = 1}}};
+    TvFrontend f;
+    tv_frontend_init(&f, &objects);
+    f.screen = TV_FRONT_PLAY;
+    key(&f, SDLK_DOWN);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    f.test_campaign = &campaign;
+    key(&f, SDLK_RETURN);
+    key(&f, SDLK_DOWN);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_LEVELS);
+    key(&f, SDLK_LEFT);
+    CHECK(f.selected_episode == 2 && f.selected_level == 0);
+    key(&f, SDLK_RIGHT);
+    key(&f, SDLK_DOWN);
+    key(&f, SDLK_LEFT);
+    CHECK(f.selected_episode == 0 && f.selected_level == 1);
+    key(&f, SDLK_F1);
+    CHECK(f.screen == TV_FRONT_CONTROLS);
+    key(&f, SDLK_F1);
+    CHECK(f.screen == TV_FRONT_LEVELS && f.selection == 1);
+    CHECK(campaign.episode == 0 && campaign.level == 0);
+    SDL_FRect button = tv_frontend_button(1280, 720, 2, 4);
+    SDL_Event event = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN};
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = button.x + button.w / 2;
+    event.button.y = button.y + button.h / 2;
+    CHECK(tv_frontend_event(&f, &event, 1280, 720) == TV_FRONT_SELECT_LEVEL);
+    CHECK(f.screen == TV_FRONT_STORY && f.has_game && f.selected_level == 1);
+    f.held_mouse = 0;
+    f.screen = TV_FRONT_PLAY;
+    f.selection = 2;
+    key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_LEVELS);
+    key(&f, SDLK_ESCAPE);
+    CHECK(f.screen == TV_FRONT_PLAY && f.has_game);
     return 0;
 }
 
@@ -276,6 +403,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
         CHECK(!strcmp(SDL_GetRendererName(renderer), "gpu"));
     }
     tv_frontend_init(&f, &scene);
+    SDL_strlcpy(f.profile.callsign, "TestPilot", sizeof(f.profile.callsign));
     char startup[] = "/tmp/velocitor-unbranded-startup-XXXXXX";
     CHECK(!unbranded_startup(startup));
     int loaded = tv_frontend_load(&f, startup, "TV/CDROM.POD", "ARTIC.LVL", renderer);
@@ -291,9 +419,15 @@ static int render_size(int width, int height, int vulkan, const char *output)
     CHECK(!original_picture_checks(renderer, f.pictures[3], "ART\\VEL2.RAW"));
     CHECK(strstr(f.briefing, "OBJECTIVE: YMIR") && strlen(f.story) > 400);
     CHECK(!strcmp(f.briefing_model, "globe.bin") && !strcmp(f.briefing_texture, "mark32.raw"));
-    for (i = TV_FRONT_INTRO; i <= TV_FRONT_LEVEL_ERROR; ++i) {
+    TvVoxEntry entry = {.level_name = "canyon.lvl"};
+    TvCampaign campaign = {.episodes = {
+        {.entries = &entry, .entry_count = 1}, {.entries = &entry, .entry_count = 1},
+        {.entries = &entry, .entry_count = 1}}};
+    for (i = TV_FRONT_INTRO; i <= TV_FRONT_PILOT; ++i) {
+        if (i > TV_FRONT_LEVEL_ERROR && i < TV_FRONT_GAME_OVER) continue;
         if (i == TV_FRONT_FLIGHT) continue;
         f.screen = (TvFrontendScreen)i;
+        f.test_campaign = i == TV_FRONT_LEVELS ? &campaign : NULL;
         f.time = 60;
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
@@ -346,11 +480,15 @@ static int render_size(int width, int height, int vulkan, const char *output)
     }
     tv_frontend_free(&f);
     {
-        const char *levels[] = {"ARTIC3.LVL", "DESERT3.LVL", "MCORE.LVL"};
-        for (i = 0; i < 3; ++i) {
+        const char *levels[] = {"ARTIC3.LVL", "DESERT3.LVL", "MCORE.LVL", "CORE.LVL"};
+        for (i = 0; i < (int)(sizeof(levels) / sizeof(*levels)); ++i) {
             tv_frontend_init(&f, &scene);
+            SDL_strlcpy(f.profile.callsign, "TestPilot", sizeof(f.profile.callsign));
             CHECK(tv_frontend_load(&f, "TV/STARTUP.POD", "TV/CDROM.POD", levels[i], renderer));
-            CHECK(f.story && !f.story[0] && f.briefing);
+            if (!strcmp(levels[i], "CORE.LVL"))
+                CHECK(strstr(f.briefing, "TESTPILOT") && !strchr(f.briefing, '$'));
+            CHECK(f.story && f.briefing);
+            if (i < 3) CHECK(!f.story[0]);
             if (i == 2) CHECK(!f.briefing[0] && !f.briefing_model[0]);
             else CHECK(f.briefing[0] && f.briefing_model[0]);
             if (i == 2) {
@@ -383,6 +521,7 @@ int main(int argc, char **argv)
 {
     int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan");
     CHECK(!state_tests());
+    CHECK(!level_selection_tests());
     if (argc > 1) {
         CHECK(SDL_Init(SDL_INIT_VIDEO));
         CHECK(!render_size(1024, 768, vulkan, NULL));

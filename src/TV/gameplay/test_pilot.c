@@ -14,14 +14,180 @@ static double clamp_input(double value)
     return fmax(-1, fmin(1, value));
 }
 
+static int object_clear(const TvObjects *objects, const TvWeaponTarget *targets,
+                         int wrapped, const TvFlightCamera *p, double margin)
+{
+    if (!targets) return 1;
+    for (size_t i = 0; i < objects->object_count; ++i) {
+        const TvObject *object = &objects->objects[i];
+        const TvWeaponTarget *box = &targets[i];
+        if (object->strength <= 0 && objects->definitions[object->definition].logic != 0) continue;
+        TvTargetContact contact;
+        if (tv_weapon_target_contact(box, p, p, wrapped, margin, &contact)) return 0;
+    }
+    return 1;
+}
+
+static TvTransitionVector tunnel_direction(const TvTunnelFlight *tunnel, const TvFlightCamera *camera)
+{
+    double ahead = fmin(camera->z + .6, tunnel->tunnel.count - .001);
+    size_t index = (size_t)fmax(0, ahead);
+    const TvTunnelSegment *s = &tunnel->tunnel.segments[index];
+    double t = ahead - index;
+    double dx = (s->x0 * (1 - t) + s->x1 * t) / 4096.0 - camera->x;
+    double dy = (s->y0 * (1 - t) + s->y1 * t) / 4096.0 - camera->y;
+    return (TvTransitionVector){dx, dy, .6};
+}
+
+static void tunnel_heading(const TvTunnelFlight *tunnel, const TvFlightCamera *camera,
+                            double *yaw, double *pitch)
+{
+    TvTransitionVector d = tunnel_direction(tunnel, camera);
+    *yaw = atan2(d.x, d.z);
+    *pitch = atan2(d.y, hypot(d.x, d.z));
+}
+
+static double predict_path(const TvObjects *objects, const TvWeaponTarget *targets,
+                            const TvTerrain *terrain, const TvTunnelFlight *tunnel, TvWorldSpace space,
+                            const TvFlightCamera *camera, const TvFlightControls *controls,
+                            double speed, double yaw, double pitch, double throttle, int entering, double margin,
+                            TvFlightCamera *end)
+{
+    TvFlightCamera p = *camera;
+    TvFlightControls c = *controls;
+    /* Match the pilot's physics tick, including input inertia. */
+    const double dt = 1.0 / 60;
+    double yaw_offset = 0, pitch_offset = 0;
+    if (tunnel->active) {
+        double center_yaw, center_pitch;
+        tunnel_heading(tunnel, camera, &center_yaw, &center_pitch);
+        yaw_offset = yaw - center_yaw; pitch_offset = pitch - center_pitch;
+    }
+    for (int step = 0; step < 240; ++step) {
+        TvFlightCamera previous = p;
+        double desired_yaw = yaw, desired_pitch = pitch;
+        if (tunnel->active) {
+            tunnel_heading(tunnel, &p, &desired_yaw, &desired_pitch);
+            desired_yaw += yaw_offset; desired_pitch += pitch_offset;
+        }
+        double turn = clamp_input(remainder(desired_yaw - p.yaw, 6.283185307179586) * 2);
+        double tilt = clamp_input(remainder(desired_pitch - p.pitch, 6.283185307179586) * 2);
+        speed = tv_flight_adjust_speed(speed, throttle, dt);
+        if (tunnel->active) tv_flight_controlled_advance_tunnel(&p, &c, dt, turn, tilt, speed);
+        else tv_flight_controlled_advance_world(&p, &c, dt, turn, tilt, speed);
+        if (!tunnel->active && entering) {
+            TvTunnelFlight probe = *tunnel;
+            TvFlightCamera entry = p;
+            if (tv_transition_enter(&probe, terrain, &previous, &entry)) {
+                *end = p;
+                return 4;
+            }
+        }
+        if (tunnel->active) {
+            if (!tv_tunnel_path_clear(tunnel, &previous, &p, step * dt, dt)) {
+                *end = previous;
+                return step * dt;
+            }
+            if (p.z >= tunnel->tunnel.count) { *end = p; return 4; }
+        } else {
+            double clearance = space == TV_SPACE_CAVE ? TV_CAVE_CLEARANCE :
+                tv_transition_clearance(tunnel, terrain, &p, TV_FLIGHT_SURFACE_CLEARANCE);
+            if (p.y < tv_terrain_height(terrain, p.x, p.z) + clearance
+                || (space == TV_SPACE_CAVE
+                    && p.y > tv_cave_ceiling(terrain, p.x, p.z) - TV_CAVE_CLEARANCE)) {
+                *end = previous;
+                return step * dt;
+            }
+        }
+        if (!object_clear(objects, targets, !tunnel->active, &p, margin)) {
+            *end = previous;
+            return step * dt;
+        }
+    }
+    *end = p;
+    return 4;
+}
+
+static int avoid_obstacles(TvTestPilot *pilot, const TvObjects *objects,
+                           const TvWeaponTarget *targets, const TvTerrain *terrain,
+                           const TvTunnelFlight *tunnel, TvWorldSpace space,
+                           const TvFlightCamera *camera, const TvFlightControls *controls,
+                           double speed, double yaw, double pitch, double dt, TvPilotInput *input)
+{
+    TvFlightCamera end;
+    if (pilot->avoiding && (pilot->avoidance_time > 0 || !tunnel->active)) {
+        double held_yaw = pilot->avoidance_yaw, held_pitch = pilot->avoidance_pitch;
+        if (tunnel->active) {
+            tunnel_heading(tunnel, camera, &held_yaw, &held_pitch);
+            held_yaw += pilot->avoidance_yaw; held_pitch += pilot->avoidance_pitch;
+        }
+        double clear = predict_path(objects, targets, terrain, tunnel, space, camera, controls,
+            speed, held_yaw, held_pitch, -1, pilot->portal_approach, .1, &end);
+        pilot->avoidance_time = fmax(0, pilot->avoidance_time - dt);
+        /* Do not turn back toward an object immediately after a grazing detour. */
+        int keep = tunnel->active || pilot->avoidance_time > 0 || predict_path(objects, targets, terrain, tunnel, space,
+            camera, controls, speed, yaw, pitch, input->throttle, pilot->portal_approach, .3, &end) < 4;
+        if (clear >= (tunnel->active ? .5 : 4) && keep) {
+            input->turn = clamp_input(remainder(held_yaw - camera->yaw, 6.283185307179586) * 2);
+            input->pitch = clamp_input(remainder(held_pitch - camera->pitch, 6.283185307179586) * 2);
+            input->throttle = -1;
+            return 1;
+        }
+        pilot->avoidance_time = 0;
+    }
+    pilot->avoiding = 0;
+    double clear = predict_path(objects, targets, terrain, tunnel, space, camera, controls,
+        speed, yaw, pitch, input->throttle, pilot->portal_approach, .1, &end);
+    if (clear >= 4) return 1;
+    double best = -HUGE_VAL, best_time = 0, best_yaw = yaw, best_pitch = pitch;
+    static const double offsets[] = {0, -.35, .35, -.7, .7, -1.2, 1.2};
+    static const double tunnel_offsets[] = {0, -.15, .15, -.3, .3, -.6, .6};
+    const double *choices = tunnel->active ? tunnel_offsets : offsets;
+    size_t count = tunnel->active ? SDL_arraysize(tunnel_offsets) : SDL_arraysize(offsets);
+    for (size_t y = 0; y < count; ++y) {
+        for (size_t p = 0; p < count; ++p) {
+            double candidate_yaw = yaw + choices[y], candidate_pitch = pitch + choices[p];
+            double time = predict_path(objects, targets, terrain, tunnel, space, camera, controls,
+                speed, candidate_yaw, candidate_pitch, -1, pilot->portal_approach, .1, &end);
+            double dx = end.x - camera->x, dz = end.z - camera->z;
+            if (!tunnel->active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
+            double progress = (dx * sin(yaw) + dz * cos(yaw)) * cos(pitch)
+                + (end.y - camera->y) * sin(pitch);
+            double score = time * 1000 + progress - .1 * (fabs(choices[y]) + fabs(choices[p]));
+            if (score > best) {
+                best = score; best_time = time;
+                best_yaw = candidate_yaw; best_pitch = candidate_pitch;
+            }
+        }
+    }
+    if (best_time < .3) {
+        fprintf(stderr, "Test pilot cannot find a collision-free flight path at %.2f %.2f %.2f\n",
+                camera->x, camera->y, camera->z);
+        return 0;
+    }
+    input->turn = clamp_input(remainder(best_yaw - camera->yaw, 6.283185307179586) * 2);
+    input->pitch = clamp_input(remainder(best_pitch - camera->pitch, 6.283185307179586) * 2);
+    input->throttle = -1;
+    pilot->avoiding = tunnel->active || best_yaw != yaw || best_pitch != pitch;
+    pilot->avoidance_time = tunnel->active ? .2 : 1.5;
+    pilot->avoidance_yaw = best_yaw;
+    pilot->avoidance_pitch = best_pitch;
+    if (tunnel->active) {
+        double center_yaw, center_pitch;
+        tunnel_heading(tunnel, camera, &center_yaw, &center_pitch);
+        pilot->avoidance_yaw -= center_yaw; pilot->avoidance_pitch -= center_pitch;
+    }
+    return 1;
+}
+
 int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRoute *route,
                        const TvObjects *objects, const TvWeaponTarget *targets, const TvFighter *fighters,
                        const TvTerrain *terrain, const TvTunnelFlight *tunnel,
                        TvWorldSpace space, const TvFlightCamera *camera,
-                       double dt, TvPilotInput *input)
+                       const TvFlightControls *controls, double speed, double dt, TvPilotInput *input)
 {
     double dx, dy, dz, distance, yaw, pitch;
-    int target_object = 0, inside_target = 0, fighting = 0;
+    int target_object = 0, fighting = 0;
     const TvWaypoint *point;
     *input = (TvPilotInput){0};
     if (dt <= 0) {
@@ -38,13 +204,8 @@ int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRou
                tunnel->active ? " (tunnel)" : "");
     }
     if (tunnel->active) {
-        double ahead = fmin(camera->z + .6, tunnel->tunnel.count - .001);
-        size_t index = (size_t)fmax(0, ahead);
-        const TvTunnelSegment *s = &tunnel->tunnel.segments[index];
-        double t = ahead - index;
-        dx = (s->x0 * (1 - t) + s->x1 * t) / 4096.0 - camera->x;
-        dy = (s->y0 * (1 - t) + s->y1 * t) / 4096.0 - camera->y;
-        dz = .6;
+        TvTransitionVector direction = tunnel_direction(tunnel, camera);
+        dx = direction.x; dy = direction.y; dz = direction.z;
         distance = tunnel->tunnel.count - camera->z;
         if (fighters && targets) {
             double nearest = 3;
@@ -125,9 +286,6 @@ int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRou
                 pilot->no_progress = 0;
             }
             x = targets[id].x; y = targets[id].y + targets[id].center_y; z = targets[id].z;
-            inside_target = fabs(wrap_delta(targets[id].x - camera->x)) + .08 < targets[id].half_x
-                && fabs(targets[id].y - camera->y) + .08 < targets[id].half_y
-                && fabs(wrap_delta(targets[id].z - camera->z)) + .08 < targets[id].half_z;
             target_object = 1;
         } else if (point->type == 1 || (space == TV_SPACE_CAVE && point->type == 3)) {
             const TvTunnelPortal *portal = NULL;
@@ -216,8 +374,9 @@ int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRou
     input->turn = clamp_input(remainder(yaw - camera->yaw, 6.283185307179586) * 2);
     input->pitch = clamp_input(remainder(pitch - camera->pitch, 6.283185307179586) * 2);
     input->throttle = tunnel->active || distance >= 3 ? 1 : -1;
-    input->fire = tunnel->active || (target_object && (inside_target || (distance < 3
+    input->fire = tunnel->active || (target_object && (distance < 3
         && fabs(remainder(yaw - camera->yaw, 6.283185307179586)) < .08
-        && fabs(remainder(pitch - camera->pitch, 6.283185307179586)) < .08)));
-    return 1;
+        && fabs(remainder(pitch - camera->pitch, 6.283185307179586)) < .08));
+    return avoid_obstacles(pilot, objects, targets, terrain, tunnel, space, camera, controls,
+                           speed, yaw, pitch, dt, input);
 }

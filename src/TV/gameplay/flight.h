@@ -30,6 +30,7 @@ typedef struct {
 typedef struct {
     int fuel, active;
     double burn_clock;
+    int unlimited;
 } TvAfterburner;
 
 typedef struct {

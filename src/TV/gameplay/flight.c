@@ -133,7 +133,7 @@ double tv_flight_adjust_speed(double speed, double input, double dt)
 
 double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int alive, double dt)
 {
-    if (!held || !alive || burner->fuel <= 0) {
+    if (!held || !alive || (!burner->unlimited && burner->fuel <= 0)) {
         burner->active = 0;
         burner->burn_clock = 0;
         return throttle;
@@ -142,6 +142,7 @@ double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int
         burner->active = 1;
         burner->burn_clock = 0;
     }
+    if (burner->unlimited) return 3.0 * 1.0115;
     burner->burn_clock -= fmax(0, dt);
     while (burner->burn_clock <= 0 && burner->fuel > 0) {
         --burner->fuel;

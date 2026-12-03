@@ -1,14 +1,118 @@
 #include "tank.h"
+#include "cave.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
 } } while (0)
 
-int main(void)
+static int stationary_weapons(const TvTerrain *terrain, const TvModel *model)
+{
+    const int logics[] = {1, 3, 6, 11, 12, 13, 14, 22, 30, 31, 35};
+    for (size_t i = 0; i < sizeof(logics) / sizeof(*logics); ++i) {
+        TvObjectDefinition def = {.logic = logics[i],
+            .motion_weapon = {.turn = 65536, .fire_interval = 32768, .shot_damage = 8192},
+            .second_weapon = {0, 0, 0, 2097152}};
+        TvObject object = {.strength = 1};
+        TvTank tank;
+        TvFighterShot shot;
+        CHECK(tv_tank_init(&tank, &object, &def, terrain, model) && tank.pose.enabled);
+        TvFlightCamera player = {.y = tank.pose.y + 1, .z = 1};
+        CHECK(tv_tank_step(&tank, &def, &player, 0, 1));
+        CHECK(tank.pose.x == 0 && tank.pose.z == 0);
+        tv_tank_shot_init(&shot, &tank, &def);
+        CHECK(shot.active && shot.damage == 8192 && shot.vy > 0 && shot.vz > 0);
+        CHECK(fabs(shot.vy - shot.vz) < 1e-10);
+        if (def.logic >= 12 && def.logic != 22) {
+            CHECK(tank.pose.pitch == 0);
+            if (def.logic == 31) {
+                CHECK(tank.pose.y == tv_cave_ceiling(terrain, 0, 0));
+                CHECK(tank.pose.yaw > 0);
+            }
+        }
+        player.z = 2;
+        if (def.logic == 3) CHECK(!tv_tank_step(&tank, &def, &player, 0, 1));
+    }
+    {
+        TvObjectDefinition def = {.logic = 1,
+            .motion_weapon = {.turn = 65536, .fire_interval = 32768},
+            .second_weapon = {0, 0, 0, 2097152}};
+        TvObject object = {.strength = 1, .x = -1048576, .y = 2097152, .z = 314572800};
+        TvTank tank;
+        TvFighterShot shot;
+        CHECK(tv_tank_init(&tank, &object, &def, NULL, model) && tank.pose.enabled);
+        CHECK(tank.pose.x == -1 && tank.pose.y == 2 && tank.pose.z == 300);
+        TvFlightCamera player = {.x = -1, .y = 2, .z = 301};
+        CHECK(tv_tank_step(&tank, &def, &player, 0, 1));
+        tv_tank_shot_init(&shot, &tank, &def);
+        CHECK(shot.x == -1 && shot.z == 300 && shot.vz == 2);
+    }
+    return 0;
+}
+
+static int real_data(TvTerrain *terrain)
+{
+    const char *levels[] = {"ARTIC6.LVL", "CANYON6.LVL", "MINE6.LVL", "LAVA6.LVL"};
+    for (size_t i = 0; i < sizeof(levels) / sizeof(*levels); ++i) {
+        TvObjects objects = {0};
+        TvMission mission = {0};
+        TvPod pod = {0};
+        int tested = 0;
+        CHECK(tv_terrain_load_level("TV/CDROM.POD", levels[i], terrain));
+        CHECK(tv_objects_load("TV/CDROM.POD", levels[i], &objects));
+        CHECK(tv_mission_load("TV/CDROM.POD", levels[i], &mission));
+        CHECK(tv_pod_read("TV/CDROM.POD", &pod));
+        for (size_t n = 0; n < objects.object_count; ++n) {
+            const TvObject *object = &objects.objects[n];
+            const TvObjectDefinition *def = &objects.definitions[object->definition];
+            int boss = def->logic == 12 && object->strength > 0;
+            for (size_t w = 0; w < mission.waypoint_count; ++w)
+                if (mission.waypoints[w].type == 5 && mission.waypoints[w].boss_id == (int32_t)n)
+                    boss = 1;
+            if (!boss) continue;
+            TvModel model = {0};
+            TvTank tank;
+            TvFighter fighter;
+            TvFighterShot shot;
+            CHECK(tv_model_load("TV/CDROM.POD", &pod, def->model, &model));
+            printf("%s: testing boss %s (logic %d, strength %d)\n",
+                   levels[i], def->model, def->logic, object->strength);
+            CHECK(tv_tank_init(&tank, object, def, terrain, &model));
+            tv_fighter_init(&fighter, object, def, terrain);
+            CHECK(tank.pose.enabled || fighter.enabled);
+            int fired = 0;
+            for (int step = 0; step < 1800; ++step) {
+                TvFighter *pose = tank.pose.enabled ? &tank.pose : &fighter;
+                TvFlightCamera player = {.x = pose->x, .y = pose->y - .5, .z = pose->z + 1.5};
+                if (tank.pose.enabled) {
+                    if (!tv_tank_step(&tank, def, &player, 0, 1.0 / 60)) continue;
+                    tv_tank_shot_init(&shot, &tank, def);
+                } else {
+                    if (!tv_fighter_step(&fighter, def, 0, terrain, &player, 1.0 / 60)) continue;
+                    tv_fighter_shot_init(&shot, &fighter, def);
+                }
+                CHECK(shot.active && shot.damage > 0 && hypot(hypot(shot.vx, shot.vz), shot.vy) > 0);
+                ++fired;
+            }
+            CHECK(fired > 0);
+            printf("%s: boss %s fired %d shots\n", levels[i], def->model, fired);
+            ++tested;
+            tv_model_free(&model);
+        }
+        CHECK(tested > 0);
+        tv_pod_free(&pod);
+        tv_mission_free(&mission);
+        tv_objects_free(&objects);
+        tv_terrain_free(terrain);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvObjectDefinition def = {0};
@@ -20,6 +124,13 @@ int main(void)
     TvFlightCamera player = {.y = 2, .z = 2};
     TvPlayerHealth health = {.shields = 65535};
     CHECK(terrain != NULL);
+    CHECK(argc == 1 || (argc == 2 && !strcmp(argv[1], "--real-data")));
+    CHECK(stationary_weapons(terrain, &model) == 0);
+    if (argc == 2) {
+        CHECK(real_data(terrain) == 0);
+        free(terrain);
+        return 0;
+    }
     def.logic = 10;
     def.motion_weapon.turn = 65536;
     def.motion_weapon.fire_interval = 65536;

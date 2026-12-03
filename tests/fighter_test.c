@@ -1,15 +1,104 @@
 #include "fighter.h"
+#include "model.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
 } } while (0)
 
-int main(void)
+static int terrain_avoidance(void)
 {
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvObjectDefinition def = {.radius = 209715, .motion_weapon = {.speed = 1048576, .turn = 32768},
+        .attack_retreat = {32, 16}};
+    CHECK(terrain);
+    for (int ridge = 0; ridge < 2; ++ridge) {
+        if (ridge)
+            for (int z = 0; z < 2; ++z)
+                for (int x = 0; x < 256; ++x) terrain->heights[z * 256 + x] = 64;
+        TvFighter fighter = {.enabled = 1, .y = 2, .z = ridge ? 254.5 : 0,
+            .pitch = -.8, .clearance = 1.1};
+        TvFlightCamera player = {.y = .03, .z = ridge ? 2.5 : 3};
+        double distance = 0;
+        for (int frame = 0; frame < 1800; ++frame) {
+            double old_x = fighter.x, old_z = fighter.z;
+            tv_fighter_step(&fighter, &def, 0, terrain, &player, 1.0 / 60);
+            distance += hypot(remainder(fighter.x - old_x, 256), remainder(fighter.z - old_z, 256));
+            const double vertices[][3] = {{0, 0, -1}, {0, 0, 1}, {-.5, 0, 0}, {.5, 0, 0}};
+            for (size_t i = 0; i < sizeof(vertices) / sizeof(*vertices); ++i) {
+                double forward = vertices[i][2] * cos(fighter.pitch);
+                double x = fighter.x + vertices[i][0] * cos(fighter.yaw) + forward * sin(fighter.yaw);
+                double y = fighter.y + vertices[i][2] * sin(fighter.pitch);
+                double z = fighter.z - vertices[i][0] * sin(fighter.yaw) + forward * cos(fighter.yaw);
+                CHECK(y > tv_terrain_height(terrain, x, z) + .05);
+            }
+        }
+        CHECK(distance > 2);
+    }
+    free(terrain);
+    return 0;
+}
+
+static int real_terrain_avoidance(void)
+{
+    const char *levels[] = {"ARTIC.LVL", "CANYON6.LVL", "MINE6.LVL", "LAVA6.LVL"};
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvPod pod = {0};
+    int tested = 0;
+    CHECK(terrain && tv_pod_read("TV/CDROM.POD", &pod));
+    for (size_t level = 0; level < sizeof(levels) / sizeof(*levels); ++level) {
+        TvObjects objects = {0};
+        CHECK(tv_terrain_load_level("TV/CDROM.POD", levels[level], terrain));
+        CHECK(tv_objects_load("TV/CDROM.POD", levels[level], &objects));
+        for (size_t n = 0; n < objects.definition_count; ++n) {
+            const TvObjectDefinition *def = &objects.definitions[n];
+            TvObject object = {.strength = 65535, .x = 134217728, .z = 134217728};
+            TvFighter fighter;
+            TvModel model = {0};
+            double radius = 0;
+            tv_fighter_init(&fighter, &object, def, terrain);
+            if (!fighter.enabled) continue;
+            CHECK(tv_model_load("TV/CDROM.POD", &pod, def->model, &model));
+            for (size_t v = 0; v < model.vertex_count; ++v)
+                radius = fmax(radius, hypot(hypot(model.vertices[v].x, model.vertices[v].y),
+                                           model.vertices[v].z) / model.scale / 16);
+            fighter.state = TV_FIGHTER_ATTACK;
+            tv_fighter_set_radius(&fighter, terrain, radius);
+            for (int frame = 0; frame < 600; ++frame) {
+                TvFlightCamera player = {.x = fighter.x + .5, .z = fighter.z + 1};
+                player.y = tv_terrain_height(terrain, player.x, player.z) + .03;
+                tv_fighter_step(&fighter, def, n, terrain, &player, 1.0 / 60);
+                for (size_t v = 0; v < model.vertex_count; ++v) {
+                    double x = model.vertices[v].x / (16.0 * model.scale);
+                    double y = model.vertices[v].y / (16.0 * model.scale);
+                    double z = model.vertices[v].z / (16.0 * model.scale);
+                    double forward = z * cos(fighter.pitch) - y * sin(fighter.pitch);
+                    double wx = fighter.x + x * cos(fighter.yaw) + forward * sin(fighter.yaw);
+                    double wy = fighter.y + y * cos(fighter.pitch) + z * sin(fighter.pitch);
+                    double wz = fighter.z - x * sin(fighter.yaw) + forward * cos(fighter.yaw);
+                    CHECK(wy > tv_terrain_height(terrain, wx, wz) + .05);
+                }
+            }
+            printf("%s: %s stayed above terrain\n", levels[level], def->model);
+            ++tested;
+            tv_model_free(&model);
+        }
+        tv_objects_free(&objects);
+        tv_terrain_free(terrain);
+    }
+    CHECK(tested > 0);
+    tv_pod_free(&pod);
+    free(terrain);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--real-data")) return real_terrain_avoidance();
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvObjectDefinition def = {0};
     TvObject object = {0};
@@ -26,7 +115,7 @@ int main(void)
     object.z = 1048576;
     tv_fighter_init(&fighter, &object, &def, terrain);
     CHECK(fighter.enabled && fighter.x == 255 && fighter.z == 1);
-    CHECK(fabs(fighter.y - 0.25) < 1e-12);
+    CHECK(fabs(fighter.y - 0.6) < 1e-12);
     def.logic = 10;
     tv_fighter_init(&fighter, &object, &def, terrain);
     CHECK(!fighter.enabled);
@@ -35,7 +124,20 @@ int main(void)
     tv_fighter_init(&fighter, &object, &def, terrain);
     CHECK(!fighter.enabled);
 
-    fighter = (TvFighter){1, 0, 4, 1.5, 0, 0, TV_FIGHTER_ATTACK, 0};
+    {
+        TvObjectDefinition mothership = {.logic = 28, .motion_weapon = {.fire_interval = 32768}};
+        TvObject boss = {.strength = 65535};
+        TvFlightCamera nearby = {.y = 4, .z = 1.5};
+        tv_fighter_init(&fighter, &boss, &mothership, terrain);
+        CHECK(fighter.enabled && fighter.state == TV_FIGHTER_TAKEOFF);
+        CHECK(!tv_fighter_step(&fighter, &mothership, 0, terrain, &nearby, 8));
+        CHECK(fighter.state == TV_FIGHTER_TAKEOFF && fighter.y == 2 && fighter.fire_clock == 0);
+        CHECK(!tv_fighter_step(&fighter, &mothership, 0, terrain, &nearby, 8));
+        CHECK(fighter.state == TV_FIGHTER_ATTACK && fighter.y == 4);
+        CHECK(tv_fighter_step(&fighter, &mothership, 0, terrain, &nearby, .51));
+    }
+
+    fighter = (TvFighter){1, 0, 4, 1.5, 0, 0, TV_FIGHTER_ATTACK, 0, 0};
     tv_fighter_step(&fighter, &def, 0, terrain, &player, 0.1);
     CHECK(fighter.state == TV_FIGHTER_ATTACK);
     fighter.z = 1.49;
@@ -48,16 +150,16 @@ int main(void)
     tv_fighter_step(&fighter, &def, 0, terrain, &player, 0.1);
     CHECK(fighter.state == TV_FIGHTER_ATTACK);
 
-    fighter = (TvFighter){1, 0, 4, 6, 0, 0, TV_FIGHTER_ATTACK, 0};
+    fighter = (TvFighter){1, 0, 4, 6, 0, 0, TV_FIGHTER_ATTACK, 0, 0};
     def.motion_weapon.speed = 1048576;
     tv_fighter_step(&fighter, &def, 0, terrain, &player, 1);
     CHECK(fighter.z == 6 && fighter.state == TV_FIGHTER_ATTACK);
-    fighter = (TvFighter){1, 0, 4, 3.5, 0, 0, TV_FIGHTER_ATTACK, 0};
+    fighter = (TvFighter){1, 0, 4, 3.5, 0, 0, TV_FIGHTER_ATTACK, 0, 0};
     tv_fighter_step(&fighter, &def, 0, terrain, &player, 1);
     CHECK(fabs(fighter.z - 2.5) < 1e-10);
     CHECK(fabs(fabs(fighter.yaw) - 3.14159265358979323846) < 1e-10);
     {
-        TvFighter scout = {1, 0, 4, 3.5, 3.14159265358979323846, 0, TV_FIGHTER_ATTACK, 0};
+        TvFighter scout = {1, 0, 4, 3.5, 3.14159265358979323846, 0, TV_FIGHTER_ATTACK, 0, 0};
         TvFighter rider = scout;
         def.motion_weapon.speed = 1000000;
         tv_fighter_step(&scout, &def, 0, terrain, &player, 0.5);
@@ -69,13 +171,13 @@ int main(void)
 
     player.x = 255.9;
     player.z = 0;
-    fighter = (TvFighter){1, 0.1, 4, 0.5, 0, 0, TV_FIGHTER_ATTACK, 0};
+    fighter = (TvFighter){1, 0.1, 4, 0.5, 0, 0, TV_FIGHTER_ATTACK, 0, 0};
     def.motion_weapon.speed = 0;
     tv_fighter_step(&fighter, &def, 0, terrain, &player, 0.1);
     CHECK(fighter.state == TV_FIGHTER_BREAK_OFF);
     fighter.y = -1;
     tv_fighter_step(&fighter, &def, 0, terrain, &player, 0.1);
-    CHECK(fabs(fighter.y - 0.5) < 1e-10);
+    CHECK(fabs(fighter.y - 0.6) < 1e-10 && fighter.pitch > 0);
     {
         TvFighterShot shot;
         player = (TvFlightCamera){.y = 4};
@@ -86,7 +188,7 @@ int main(void)
         def.motion_weapon.shot_damage = 8192;
         def.second_weapon[3] = 2097152;
         fighter = (TvFighter){1, 0, 4, 2.5, 3.14159265358979323846,
-                              0, TV_FIGHTER_ATTACK, 0};
+                              0, TV_FIGHTER_ATTACK, 0, 0};
         CHECK(!tv_fighter_step(&fighter, &def, 0, terrain, &player, 0.5));
         CHECK(tv_fighter_step(&fighter, &def, 0, terrain, &player, 0.01));
         CHECK(fabs(fighter.fire_clock - 0.01) < 1e-10);
@@ -189,5 +291,6 @@ int main(void)
         }
     }
     free(terrain);
+    CHECK(!terrain_avoidance());
     return 0;
 }

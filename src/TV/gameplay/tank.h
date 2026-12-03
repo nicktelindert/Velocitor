@@ -8,6 +8,8 @@ typedef struct {
     TvFighter pose;
     double muzzle[8][3];
     size_t muzzle_count, next_muzzle;
+    double gun_yaw, gun_pitch;
+    int surface;
 } TvTank;
 
 int tv_tank_init(TvTank *tank, const TvObject *object, const TvObjectDefinition *definition,

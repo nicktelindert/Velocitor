@@ -36,6 +36,8 @@ void tv_tunnel_flight_free(TvTunnelFlight *flight);
 int tv_tunnel_advance(TvTunnelFlight *flight, TvFlightCamera *camera,
                       TvFlightControls *controls, double dt, double turn, double pitch, double speed);
 int tv_tunnel_contains(const TvTunnelFlight *flight, double x, double y, double z);
+int tv_tunnel_path_clear(const TvTunnelFlight *flight, const TvFlightCamera *previous,
+                          const TvFlightCamera *position, double seconds, double dt);
 void tv_tunnel_constrain_position(const TvTunnelFlight *flight, TvFlightCamera *camera);
 int tv_tunnel_obstacle_hit(TvTunnelFlight *flight, size_t segment, TvFlightCamera *position,
                            int32_t damage);
