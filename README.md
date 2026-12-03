@@ -14,8 +14,7 @@ Compatibility currently targets **version 1.2**.
 
 Original game content is copyrighted and is **not included**. Place your game
 files in the `TV/` folder beside Velocitor, keeping the `TV/TVI/` movie folder
-intact. Original game data and converted or enhanced copies of its assets must
-not be included in Velocitor downloads.
+intact.
 
 ## Getting started
 
