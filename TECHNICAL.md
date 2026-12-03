@@ -1,0 +1,103 @@
+# Technical notes
+
+For playing Velocitor, see the [README](README.md). Licensing and packaging
+requirements are in [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Build and test
+
+The current development environment is Linux/Fedora. Requirements: a C11
+compiler, CMake, pkg-config, SDL3 >= 3.4, libopenmpt, libpng, Vulkan development
+headers/loader, glslangValidator, and a working Vulkan driver for normal play.
+Fedora packages include `SDL3-devel`, `libopenmpt-devel`, `libpng-devel`,
+`vulkan-headers`, `vulkan-loader-devel` and `glslang`.
+
+Run from the repository root:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/velocitor
+```
+
+In the existing VS Code Flatpak/Distrobox setup, enter the development container
+first with `flatpak-spawn --host distrobox enter my-distrobox`.
+Keep `assets/` beside a relocated executable and launch from the directory
+containing user-provided `TV/` data. Never package that data or derived caches.
+
+Synthetic tests need no game data. Tests using original resources are enabled
+when the relevant files are present at configure time. Add
+`-DTV_ENABLE_VULKAN_TESTS=ON` when configuring to enable GPU integration tests.
+Successful resource/render checks do not prove a full campaign playthrough.
+
+## Code layout
+
+- `src/photex/`: resource readers, world data, rendering and video.
+- `src/TV/`: Terminal Velocity gameplay, campaign, menus and audio.
+- `src/app/`: application startup and window setup; `src/main.c` is the entry point.
+- `tests/`: focused regression tests; `assets/shaders/`: GPU shaders.
+
+This separation is still evolving. Normal rendering requires Vulkan; software
+rendering is for automated checks. Music uses libopenmpt and the SDL3 audio mixer.
+Format and behavior research references:
+[independent engine analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md)
+and [model-format reader](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/src/bin.js).
+
+## Test build and recording
+
+`velocitor` is the normal executable; `velocitor_check` adds diagnostic options.
+Both open the normal menus by default. Explicit `--level` and standalone checks
+bypass menus.
+
+```sh
+./build/velocitor_check --test-mode
+./build/velocitor_check --level lava.lvl --check-tunnel
+./build/velocitor_check --pilot --test-mode --record gameplay.webm
+```
+
+`--test-mode` (alias `--testmode`) disables player damage, provides unlimited
+afterburner, shows FPS and enables **Play Game > Level Selection**. Collision
+still applies. `--check-menu` checks menu/game transitions; `--check-startup`
+checks default startup. `--check-tunnel --output tunnel.bmp` captures entry and
+a later tunnel frame; add `--third-person` for the chase camera.
+
+The experimental pilot navigates and fights but is not a verified campaign
+completion tool. `--pilot-level artic6.lvl` selects a campaign starting level;
+`--pilot-frame-limit 120` bounds a diagnostic run.
+
+Recording requires FFmpeg with `libvpx-vp9` and `libopus`. It includes startup
+and menus, records at 1024x768/60 fps, and mixes audio into the file rather than
+playing it live. Existing output files are not overwritten. Use a persistent
+`TMPDIR` with ample free space for long runs. The printed temporary directory
+retains `video.webm` and `audio.pcm` if finalization fails; recover with:
+
+```sh
+ffmpeg -n -i /path/to/video.webm -f s16le -ar 44100 -ac 2 \
+  -i /path/to/audio.pcm -c:v copy -c:a libopus -b:a 128k \
+  -shortest recovered.webm
+```
+
+## Optional enhanced-texture setup
+
+The game does not download the runtime or model. The installer uses a pinned
+Upscayl runtime and ClearRealityV1 model, preserves provenance/notices and
+converts locally using pnnx. Review their [licensing caveats](THIRD_PARTY_NOTICES.md)
+before redistributing anything.
+
+Download `upscayl-bin-20251207-174704-linux.zip` from the
+[official release](https://github.com/upscayl/upscayl-ncnn/releases/tag/20251207-174704).
+Provide a recent pnnx with ONNX support (tested: `20261020`), then run:
+
+```sh
+cmake -DARCHIVE=/path/to/upscayl-bin-20251207-174704-linux.zip \
+  -DPNNX=/absolute/path/to/pnnx \
+  -DDESTINATION="$HOME/.local/share/Velocitor/Velocitor" \
+  -P tools/install_ai.cmake
+```
+
+Use the actual SDL preference directory if relocated by Flatpak. Alternatively,
+set absolute `TV_AI_RUNTIME` and `TV_AI_MODELS` paths; the model directory must
+contain `clearreality-v1.bin` and `.param`. A Vulkan-capable GPU is required.
+Startup asks for consent; preparation is local, cancellable and cached.
+Original mode needs neither runtime nor model. Settings and caches normally
+live in `~/.local/share/Velocitor/Velocitor/`; keep extracted/enhanced assets local.
