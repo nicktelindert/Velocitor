@@ -7,12 +7,23 @@ underground tunnels, with a refreshed interface and optional enhanced textures.
 This is an independent, open-source project, not an official release or a
 product endorsed by the original game's rights holders.
 
+## Screenshots
+
+Captured with optional Enhanced textures enabled. Select an image to view it
+at full size. The first row shows third-person view; the second shows cockpit
+view.
+
+| Arctic | Alien | Lava |
+| --- | --- | --- |
+| [![Flight over Arctic hills](docs/screenshots/arctic.webp)](docs/screenshots/arctic.webp) | [![Flight across the Alien landscape](docs/screenshots/alien.webp)](docs/screenshots/alien.webp) | [![Flight over a lava landscape](docs/screenshots/lava.webp)](docs/screenshots/lava.webp) |
+| [![Cockpit view over Arctic hills](docs/screenshots/arctic-cockpit.webp)](docs/screenshots/arctic-cockpit.webp) | [![Cockpit view across the Alien landscape](docs/screenshots/alien-cockpit.webp)](docs/screenshots/alien-cockpit.webp) | [![Cockpit view over a lava landscape](docs/screenshots/lava-cockpit.webp)](docs/screenshots/lava-cockpit.webp) |
+
 ## Before you play
 
 You need your own legally obtained copy of **Terminal Velocity**.
 Compatibility currently targets **version 1.2**.
 
-Original game content is copyrighted and is **not included**. Place your game
+Original game files are copyrighted and are **not included**. Place your game
 files in the `TV/` folder beside Velocitor, keeping the `TV/TVI/` movie folder
 intact.
 
