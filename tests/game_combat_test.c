@@ -41,7 +41,7 @@ static int player_collisions(void)
     for (int fast = 0; fast < 2; ++fast) {
         health = (TvPlayerHealth){.shields = 65535};
         camera = (TvFlightCamera){.y = -1, .pitch = -1.5707963267948966};
-        CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &empty, NULL,
+        CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &empty, NULL,
                                        &from, &camera, &health, fast ? 3.0345 : .25));
         CHECK(health.shields == (fast ? 0 : 61439));
         CHECK(camera.y >= TV_PLAYER_COLLISION_RADIUS && camera.pitch > 1.5);
@@ -59,13 +59,13 @@ static int player_collisions(void)
     from = (TvFlightCamera){.y = .031};
     camera = (TvFlightCamera){.y = .029, .z = .04, .pitch = -.05};
     health = (TvPlayerHealth){.shields = 65535};
-    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &empty, NULL,
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &empty, NULL,
                                    &from, &camera, &health, .25));
     CHECK(health.shields > 61439 && health.shields < 65535);
     from = (TvFlightCamera){.y = 15};
     camera = (TvFlightCamera){.y = 16, .pitch = 1.5707963267948966};
     health = (TvPlayerHealth){.shields = 65535};
-    CHECK(tv_player_collide_world(terrain, 1, TV_PLAYER_COLLISION_RADIUS, &empty, NULL,
+    CHECK(tv_player_collide_world(terrain, 1, TV_PLAYER_COLLISION_RADIUS, NULL, &empty, NULL,
                                    &from, &camera, &health, .25));
     CHECK(health.shields == 61439 && camera.pitch < -1.5
           && camera.y <= tv_cave_ceiling(terrain, 0, 0) - TV_PLAYER_COLLISION_RADIUS);
@@ -81,21 +81,21 @@ static int player_collisions(void)
     from = (TvFlightCamera){.y = 1, .z = 254};
     camera = (TvFlightCamera){.y = 1, .z = 2};
     health = (TvPlayerHealth){.shields = 65535};
-    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &objects, &target,
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
                                    &from, &camera, &health, .5));
     CHECK(health.shields == 49151 && camera.z > 255 && fabs(fabs(camera.yaw) - 3.141592653589793) < 1e-8);
     from.y = 2.5;
     camera = (TvFlightCamera){.y = 2.5, .z = 2};
-    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &objects, &target,
+    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
                                     &from, &camera, &health, 3));
     object.strength = 0; object.destroyed = 1;
     from.y = 1;
     camera = (TvFlightCamera){.y = 1, .z = 2};
-    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &objects, &target,
+    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
                                     &from, &camera, &health, 3));
     definition.logic = 0; object.destroyed = 0;
     health = (TvPlayerHealth){.shields = 65535, .invulnerable = 1};
-    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &objects, &target,
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
                                    &from, &camera, &health, 3));
     CHECK(health.shields == 65535 && camera.z > 255);
     TvTargetContact contact;
@@ -121,7 +121,7 @@ static int player_collisions(void)
     from = (TvFlightCamera){.x = 254, .y = 1};
     camera = (TvFlightCamera){.x = 1, .y = 1, .yaw = 1.5707963267948966};
     health = (TvPlayerHealth){.shields = 65535};
-    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &objects, &target,
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
                                    &from, &camera, &health, .5));
     CHECK(health.shields < 65535 && health.shields > 0 && camera.x > 254 && camera.x < 256);
 
@@ -129,7 +129,7 @@ static int player_collisions(void)
     from = (TvFlightCamera){.x = .5, .y = 2, .z = 255.5};
     camera = (TvFlightCamera){.x = .5, .y = 2, .z = 1.5};
     health = (TvPlayerHealth){.shields = 65535};
-    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, &empty, NULL,
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &empty, NULL,
                                    &from, &camera, &health, 1));
     CHECK(health.shields < 65535 && camera.y >= tv_terrain_height(terrain, camera.x, camera.z) + TV_PLAYER_COLLISION_RADIUS);
     free(terrain);
@@ -162,9 +162,114 @@ static int difficulty_rules(void)
     return 0;
 }
 
+static int entrance_collisions(void)
+{
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvWeaponTarget target = {.y = 1, .center_y = .5, .body_half_x = .5,
+        .body_half_y = .5, .body_half_z = .5};
+    TvPlayerOpening opening = {.origin = {0, 1, 0}, .right = {1, 0, 0},
+        .up = {0, 0, 1}, .half_width = .25, .half_height = .25};
+    TvObjectDefinition definition = {.logic = 0};
+    TvObject object = {.strength = 1};
+    TvObjects objects = {.objects = &object, .object_count = 1,
+        .definitions = &definition, .definition_count = 1};
+    TvFlightCamera from = {.y = 3}, camera = {.y = .9, .pitch = -1.5707963267948966};
+    TvPlayerHealth health = {.shields = 65535};
+    CHECK(terrain);
+    CHECK(tv_player_collide_world(terrain, 0, .03, NULL, &objects, &target,
+                                   &from, &camera, &health, .5));
+    health = (TvPlayerHealth){.shields = 65535};
+    camera = (TvFlightCamera){.y = .9, .pitch = -1.5707963267948966};
+    CHECK(!tv_player_collide_world(terrain, 0, .03, &opening, &objects, &target,
+                                    &from, &camera, &health, .5));
+    CHECK(health.shields == 65535 && camera.y == .9);
+    TvTargetContact contact;
+    from = (TvFlightCamera){.y = 1.5};
+    camera = (TvFlightCamera){.x = .4, .y = 1.5};
+    CHECK(tv_player_object_contact(&target, &opening, &from, &camera, .03, &contact));
+    CHECK(fabs(contact.fraction - .55) < 1e-8 && contact.normal[0] == -1 && contact.depth == 0);
+    from.x = camera.x = .23;
+    CHECK(tv_player_object_contact(&target, &opening, &from, &camera, .03, &contact));
+    from = (TvFlightCamera){.y = 1.5};
+    CHECK(!tv_player_object_contact(&target, &opening, &from, &from, .03, &contact));
+    camera = (TvFlightCamera){.y = 3};
+    CHECK(!tv_player_object_contact(&target, &opening, &from, &camera, .03, &contact));
+    target.y = 2;
+    from = (TvFlightCamera){.y = 4};
+    camera = (TvFlightCamera){.y = .9};
+    CHECK(tv_player_object_contact(&target, &opening, &from, &camera, .03, &contact));
+    target.y = 1;
+    definition.logic = 9;
+    CHECK(tv_player_collide_world(terrain, 0, .03, &opening, &objects, &target,
+                                   &from, &camera, &health, .5));
+    definition.logic = 0;
+    target.x = opening.origin[0] = 255.95;
+    target.yaw = .6;
+    opening.right[0] = cos(.6); opening.right[2] = -sin(.6);
+    opening.up[0] = sin(.6); opening.up[2] = cos(.6);
+    from = (TvFlightCamera){.x = 255.95, .y = 1.5};
+    camera = (TvFlightCamera){.x = 255.95 + .4 * cos(.6) - 256, .y = 1.5, .z = -.4 * sin(.6)};
+    CHECK(tv_player_object_contact(&target, &opening, &from, &camera, .03, &contact));
+    CHECK(fabs(contact.fraction - .55) < 1e-8
+        && fabs(contact.normal[0] + cos(.6)) < 1e-8 && fabs(contact.normal[2] - sin(.6)) < 1e-8);
+    free(terrain);
+    return 0;
+}
+
+static int entrance_mesh_collisions(void)
+{
+    TvModelVertex vertices[] = {{-16,-16,0}, {16,-16,0}, {16,16,0}, {-16,16,0},
+        {-4,-8,0}, {4,-8,0}, {4,8,0}, {-4,8,0}};
+    TvModelFace faces[] = {
+        {.corner_count = 4, .corners = {{.vertex = 0}, {.vertex = 4}, {.vertex = 7}, {.vertex = 3}}},
+        {.corner_count = 4, .corners = {{.vertex = 5}, {.vertex = 1}, {.vertex = 2}, {.vertex = 6}}},
+        {.corner_count = 4, .corners = {{.vertex = 0}, {.vertex = 1}, {.vertex = 5}, {.vertex = 4}}},
+        {.corner_count = 4, .corners = {{.vertex = 7}, {.vertex = 6}, {.vertex = 2}, {.vertex = 3}}}
+    };
+    TvModel model = {.scale = 1, .vertices = vertices, .vertex_count = SDL_arraysize(vertices),
+        .faces = faces, .face_count = SDL_arraysize(faces)};
+    TvWeaponTarget target = {0};
+    tv_weapon_target_bounds(&target, &model, 0);
+    TvPlayerOpening opening = {.right = {1, 0, 0}, .up = {0, 1, 0},
+        .half_width = .1, .half_height = .1};
+    TvFlightCamera from = {.y = .3, .z = -2}, to = {.y = .3, .z = 2};
+    TvTargetContact contact;
+    CHECK(tv_weapon_target_contact(&target, &from, &to, 1, .03, &contact));
+    CHECK(!tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    from.y = to.y = .8;
+    CHECK(tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    CHECK(fabs(contact.fraction - .4925) < 1e-8 && contact.normal[2] == -1);
+    from.x = to.x = .23; from.y = to.y = .3;
+    CHECK(tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    CHECK(fabs(contact.fraction - (2 - sqrt(.03 * .03 - .02 * .02)) / 4) < 1e-8);
+    from.x = to.x = 1.02; from.y = to.y = 1.02;
+    CHECK(tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    CHECK(fabs(contact.fraction - .4975) < 1e-8);
+    from = to = (TvFlightCamera){.y = .8, .z = -.02};
+    CHECK(tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    CHECK(contact.fraction == 0 && fabs(contact.depth - .01) < 1e-8);
+    from.z = -.03; to.z = -.5;
+    CHECK(!tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    target.x = opening.origin[0] = 255.95;
+    target.yaw = .6; target.pitch = .2;
+    opening.right[0] = cos(.6); opening.right[2] = -sin(.6);
+    opening.up[0] = -sin(.6) * sin(.2); opening.up[1] = cos(.2); opening.up[2] = -cos(.6) * sin(.2);
+    from = (TvFlightCamera){.x = 255.95 + sin(.6) * (-2 * cos(.2) - .8 * sin(.2)),
+        .y = .8 * cos(.2) - 2 * sin(.2), .z = cos(.6) * (-2 * cos(.2) - .8 * sin(.2))};
+    to = (TvFlightCamera){.x = 255.95 + sin(.6) * (2 * cos(.2) - .8 * sin(.2)) - 256,
+        .y = .8 * cos(.2) + 2 * sin(.2), .z = cos(.6) * (2 * cos(.2) - .8 * sin(.2))};
+    CHECK(tv_player_object_contact(&target, &opening, &from, &to, .03, &contact));
+    CHECK(fabs(contact.fraction - .4925) < 1e-8
+        && fabs(contact.normal[0] + sin(.6) * cos(.2)) < 1e-8
+        && fabs(contact.normal[1] + sin(.2)) < 1e-8);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!player_collisions());
+    CHECK(!entrance_collisions());
+    CHECK(!entrance_mesh_collisions());
     CHECK(!difficulty_rules());
     TvFlightCamera camera = {0};
     TvAudio audio = {0};

@@ -53,6 +53,7 @@ typedef struct {
     double x, y, z, half_x, half_y, half_z;
     double center_x, center_y, center_z, yaw, pitch;
     double body_half_x, body_half_y, body_half_z;
+    const TvModel *body_model;
     int invulnerable;
 } TvWeaponTarget;
 

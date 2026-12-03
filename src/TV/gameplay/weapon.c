@@ -27,6 +27,7 @@ static double delta(double x)
 
 void tv_weapon_target_bounds(TvWeaponTarget *target, const TvModel *model, int logic)
 {
+    target->body_model = model;
     double x = 0, y = 0, z = 0, radius = 0;
     double min_x = 0, min_y = 0, min_z = 0, max_x = 0, max_y = 0, max_z = 0;
     size_t i;

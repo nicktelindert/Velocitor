@@ -232,40 +232,68 @@ static void ring_vertex(const TvTunnelSegment *s, int end, int vertex, double *x
     *y = cy + (end ? s->end_ry : s->start_ry) / 4096.0 * sin(angle);
 }
 
-static void constrain(const TvTunnel *tunnel, TvFlightCamera *camera)
+static int inside_section(const Vec *planes, int count, double x, double y)
+{
+    for (int i = 0; i < count; ++i)
+        if (planes[i].x * x + planes[i].y * y < planes[i].z - 1e-10) return 0;
+    return 1;
+}
+
+static int constrain(const TvTunnel *tunnel, TvFlightCamera *camera)
 {
     size_t index = (size_t)fmax(0, fmin((double)tunnel->count - 1, floor(camera->z)));
     const TvTunnelSegment *s = &tunnel->segments[index];
     double t = fmax(0, fmin(1, camera->z - index));
-    double cx = (s->x0 * (1 - t) + s->x1 * t) / 4096.0;
-    double cy = (s->y0 * (1 - t) + s->y1 * t) / 4096.0;
-    int pass, i;
-    for (pass = 0; pass < 3; ++pass) {
-        for (i = 0; i < s->face_count; ++i) {
-            double ax0, ay0, ax1, ay1, bx0, by0, bx1, by1, ax, ay, bx, by, nx, ny, length, dist;
-            ring_vertex(s, 0, i, &ax0, &ay0); ring_vertex(s, 1, i, &ax1, &ay1);
-            ring_vertex(s, 0, (i + 1) % s->face_count, &bx0, &by0);
-            ring_vertex(s, 1, (i + 1) % s->face_count, &bx1, &by1);
-            ax = ax0 * (1 - t) + ax1 * t; ay = ay0 * (1 - t) + ay1 * t;
-            bx = bx0 * (1 - t) + bx1 * t; by = by0 * (1 - t) + by1 * t;
-            nx = -(by - ay); ny = bx - ax; length = hypot(nx, ny);
-            if (length < 1e-9) continue;
-            nx /= length; ny /= length;
-            if ((cx - ax) * nx + (cy - ay) * ny < 0) { nx = -nx; ny = -ny; }
-            dist = (camera->x - ax) * nx + (camera->y - ay) * ny;
-            if (dist < 0.03) {
-                camera->x += (0.03 - dist) * nx;
-                camera->y += (0.03 - dist) * ny;
+    Vec vertices[8], planes[8];
+    double area = 0, best = INFINITY, x = camera->x, y = camera->y;
+    int count = 0;
+    for (int i = 0; i < s->face_count; ++i) {
+        double ax, ay, bx, by;
+        ring_vertex(s, 0, i, &ax, &ay); ring_vertex(s, 1, i, &bx, &by);
+        vertices[i] = (Vec){ax * (1 - t) + bx * t, ay * (1 - t) + by * t, 0};
+    }
+    for (int i = 0; i < s->face_count; ++i) {
+        Vec a = vertices[i], b = vertices[(i + 1) % s->face_count];
+        area += a.x * b.y - a.y * b.x;
+    }
+    for (int i = 0; i < s->face_count; ++i) {
+        Vec a = vertices[i], b = vertices[(i + 1) % s->face_count];
+        double nx = a.y - b.y, ny = b.x - a.x, length = hypot(nx, ny);
+        if (length < 1e-9) continue;
+        double sign = area < 0 ? -1 : 1;
+        nx *= sign / length; ny *= sign / length;
+        planes[count++] = (Vec){nx, ny, nx * a.x + ny * a.y + .03};
+    }
+    if (count >= 3 && inside_section(planes, count, x, y)) return 1;
+    /* The closest point of the inset section is on an edge or at a vertex. */
+    for (int i = 0; i < count; ++i) {
+        double distance = planes[i].z - planes[i].x * x - planes[i].y * y;
+        for (int j = i; j < count; ++j) {
+            double px = x + distance * planes[i].x, py = y + distance * planes[i].y;
+            if (j != i) {
+                double det = planes[i].x * planes[j].y - planes[j].x * planes[i].y;
+                if (fabs(det) < 1e-12) continue;
+                px = (planes[i].z * planes[j].y - planes[j].z * planes[i].y) / det;
+                py = (planes[i].x * planes[j].z - planes[j].x * planes[i].z) / det;
             }
+            double d = (px - x) * (px - x) + (py - y) * (py - y);
+            if (d >= best || !inside_section(planes, count, px, py)) continue;
+            best = d;
+            camera->x = px; camera->y = py;
         }
     }
+    if (count < 3 || !isfinite(best)) {
+        fprintf(stderr, "Tunnel section %zu has no ship-sized interior at %.6f\n", index, t);
+        return 0;
+    }
+    return 1;
 }
 
 int tv_tunnel_contains(const TvTunnelFlight *flight, double x, double y, double z)
 {
     TvFlightCamera p = {.x = x, .y = y, .z = z};
     if (z < 0 || z >= (double)flight->tunnel.count) return 0;
-    constrain(&flight->tunnel, &p);
+    if (!constrain(&flight->tunnel, &p)) return 0;
     return hypot(p.x - x, p.y - y) < 1e-8;
 }
 
@@ -273,6 +301,14 @@ void tv_tunnel_constrain_position(const TvTunnelFlight *flight, TvFlightCamera *
 {
     if (camera->z >= 0 && camera->z < (double)flight->tunnel.count)
         constrain(&flight->tunnel, camera);
+}
+
+void tv_tunnel_constrain_camera(const TvTunnelFlight *flight, TvFlightCamera *camera)
+{
+    if (!flight->tunnel.count) return;
+    camera->z = fmax(.001, fmin(flight->tunnel.count - .001, camera->z));
+    if (camera->near_clip <= 0 || camera->near_clip > .01) camera->near_clip = .01;
+    constrain(&flight->tunnel, camera);
 }
 
 static double obstacle_phase_at(const TvTunnelFlight *flight, size_t segment, double period, double seconds)

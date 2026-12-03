@@ -426,6 +426,12 @@ ground launch remains separate from normal airborne pursuit.
 
 The player can collide with terrain, cave ceilings and building bounds.
 Swept collision checks stop fast flight passing through thin buildings.
+Tunnel openings cut a ship-sized passage through static entrance housings
+(such as Desert's skull), while their rims and unrelated buildings remain solid.
+Entrance housings use swept sphere-to-model contacts rather than solid bounding
+boxes, so their visible side openings are also accessible.
+Tunnel walls constrain ships to the inset of the rendered section, including
+partial sections. The chase camera stays inside the tunnel at its entrance.
 Impacts deflect the aircraft and cause shield damage proportional to the square
 of the speed into the surface; glancing or slow impacts do less damage.
 A short damage grace period prevents repeated damage every frame.
@@ -790,6 +796,9 @@ The entrance uses the transparent center of its original mouth texture to show
 the first tunnel segments. Crossing the entrance texture while facing into the
 terrain enters the tunnel. This rectangular trigger is an approximation, as
 are the exterior exit view, lighting and wall collision.
+The check build's `--check-tunnel --output FILE.bmp` captures the entry as
+`FILE.bmp.entry.bmp` and the view after two seconds as `FILE.bmp`; add
+`--third-person` to check the chase view.
 On the surface, mouth geometry is clipped into terrain-tile footprints and
 drawn with those tiles, rather than over the completed scene. Foreground terrain
 can therefore hide an entrance; a hill behind it does not hide it.

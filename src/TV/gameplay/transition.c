@@ -38,6 +38,19 @@ static Vec relative_to_portal(const TvFlightCamera *camera, Vec origin)
                  wrap_delta(camera->z - origin.z)};
 }
 
+int tv_transition_opening(const TvTunnelFlight *flight, const TvTerrain *terrain, TvPlayerOpening *opening)
+{
+    Vec origin, right, up, forward;
+    if (!flight->tunnel.count) return 0;
+    tv_transition_frame(terrain, flight->portals.portals[flight->portal_index].entrance, 1,
+                        &origin, &right, &up, &forward);
+    const TvTunnelSegment *s = &flight->tunnel.segments[0];
+    *opening = (TvPlayerOpening){.origin = {origin.x, origin.y, origin.z},
+        .right = {right.x, right.y, right.z}, .up = {up.x, up.y, up.z},
+        .half_width = s->start_rx / 4096.0, .half_height = s->start_ry / 4096.0};
+    return 1;
+}
+
 double tv_transition_clearance(const TvTunnelFlight *flight, const TvTerrain *terrain,
                                const TvFlightCamera *camera, double normal_clearance)
 {

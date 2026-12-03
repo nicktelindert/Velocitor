@@ -352,6 +352,11 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_default_render COMMAND velocitor_check --check-defaults)
         add_test(NAME flight_test_mode_default_render COMMAND velocitor_check --check-defaults --test-mode)
         add_test(NAME flight_tunnel_entry COMMAND velocitor_check --check-tunnel)
+        add_test(NAME flight_desert_tunnel_entry COMMAND velocitor_check --check-tunnel --level desert.lvl)
+        add_test(NAME flight_desert_tunnel_entry_chase COMMAND velocitor_check --check-tunnel --level desert.lvl --third-person)
+        set_tests_properties(flight_desert_tunnel_entry flight_desert_tunnel_entry_chase PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+            ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         add_test(NAME flight_tunnel_entry_chase COMMAND velocitor_check --check-tunnel --third-person --test-mode)
         add_test(NAME flight_tunnel_pickups COMMAND velocitor_check --check-pickups --test-mode)
         add_test(NAME flight_tunnel_pickups_chase COMMAND velocitor_check --check-pickups --third-person --test-mode)
@@ -393,6 +398,11 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
                 --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-vulkan.bmp")
             add_test(NAME flight_vulkan_render COMMAND velocitor_check --check-defaults --test-mode)
             add_test(NAME flight_vulkan_tunnel_pickups COMMAND velocitor_check --check-pickups --test-mode)
+            add_test(NAME flight_vulkan_desert_tunnel_entry COMMAND velocitor_check --check-tunnel --level desert.lvl)
+            add_test(NAME flight_vulkan_desert_tunnel_entry_chase COMMAND velocitor_check --check-tunnel --level desert.lvl --third-person)
+            set_tests_properties(flight_vulkan_desert_tunnel_entry flight_vulkan_desert_tunnel_entry_chase PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             add_test(NAME flight_vulkan_afterburner COMMAND velocitor_check --check-afterburner --test-mode)
             set_tests_properties(flight_vulkan_render flight_vulkan_tunnel_pickups flight_vulkan_afterburner flight_vulkan_fullhd_render PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

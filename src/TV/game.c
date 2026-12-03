@@ -1604,7 +1604,7 @@ load_level:
         if (!check_surface_models(renderer, terrain, models, &objects)) goto done;
         ok = 1; goto done;
     }
-    if (output && !check_cinematics && !check_frontend) {
+    if (output && !check_cinematics && !check_frontend && !check_tunnel) {
         SDL_Surface *surface = SDL_CreateSurface(camera.width, camera.height, SDL_PIXELFORMAT_RGBA32);
         if (!surface) { fprintf(stderr, "Cannot allocate screenshot: %s\n", SDL_GetError()); goto done; }
         if (!tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch)
@@ -1973,13 +1973,19 @@ load_level:
         }
         ok = 1; goto done;
     }
-    if (output && !check_cinematics && !check_frontend) { ok = 1; goto done; }
+    if (output && !check_cinematics && !check_frontend && !check_tunnel) { ok = 1; goto done; }
     if (check_tunnel) {
         camera.x = tv_world_to_map(tunnel.portals.portals[0].entrance[0]);
         camera.z = tv_world_to_map(tunnel.portals.portals[0].entrance[2]);
         camera.y = tv_terrain_height(terrain, camera.x, camera.z) + 0.6;
         camera.yaw = camera.roll = 0;
         camera.pitch = -1.5707963267948966;
+        if (!SDL_strcasecmp(level_name, "desert.lvl")) {
+            camera.y -= .35;
+            camera.z += .8;
+            camera.yaw = 3.141592653589793;
+            camera.pitch = atan2(-.30, .8);
+        }
         speed = 0.5;
     }
     if ((!check_tunnel && !check_afterburner && !check_performance) || check_cinematics)
@@ -2768,10 +2774,19 @@ run_loop:
                     tv_effects_clear(effects);
                     flight_controls = (TvFlightControls){0};
                 } else {
+                    TvPlayerOpening opening;
+                    const TvPlayerOpening *passage = !portal_blocked && tv_transition_opening(&tunnel, terrain, &opening)
+                        ? &opening : NULL;
                     double clearance = world_space == TV_SPACE_CAVE ? TV_CAVE_CLEARANCE : TV_PLAYER_COLLISION_RADIUS;
                     if (!portal_blocked) clearance = tv_transition_clearance(&tunnel, terrain, &camera, clearance);
-                    if (tv_player_collide_world(terrain, world_space == TV_SPACE_CAVE, clearance,
+                    if (tv_player_collide_world(terrain, world_space == TV_SPACE_CAVE, clearance, passage,
                                                  &objects, weapon_targets, &previous, &camera, &health, actual_speed)) {
+#ifdef TV_FLIGHT_CHECK
+                        if (check_tunnel) {
+                            fprintf(stderr, "Tunnel approach collided at %.6f %.6f %.6f\n", previous.x, previous.y, previous.z);
+                            goto done;
+                        }
+#endif
                         flight_controls = (TvFlightControls){0};
                         if (audio) tv_audio_play_scrape(audio);
                     }
@@ -3052,7 +3067,15 @@ run_loop:
             .fighters = tunnel_fighters, .tanks = tunnel_tanks, .shots = &shots, .weapon = &weapon, .effects = effects,
             .player = &camera, .third_person = third_person
         };
-        if (tunnel.active && third_person) tv_tunnel_constrain_position(&tunnel, &effect_camera);
+        if (tunnel.active && third_person) tv_tunnel_constrain_camera(&tunnel, &effect_camera);
+#ifdef TV_FLIGHT_CHECK
+        if (check_tunnel && tunnel.active
+            && (!tv_tunnel_contains(&tunnel, camera.x, camera.y, camera.z)
+                || !tv_tunnel_contains(&tunnel, effect_camera.x, effect_camera.y, effect_camera.z))) {
+            fprintf(stderr, "Tunnel check: ship or camera escaped the tunnel bounds\n");
+            goto done;
+        }
+#endif
         TunnelMouths mouths = {&tunnel, other_tunnels, tunnel_count,
             route.waypoint < mission.waypoint_count && mission.waypoints[route.waypoint].type == 5};
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
@@ -3098,6 +3121,8 @@ run_loop:
         if (check_performance && performance_frames >= 10)
             performance_overlay += SDL_GetPerformanceCounter() - phase;
         }
+        if (check_tunnel && output && tunnel.active && (tunnel_frames == 0 || tunnel_frames == 119)
+            && !frontend_check_capture(renderer, output, tunnel_frames ? "" : ".entry.bmp")) goto done;
         if (check_cinematics) {
             if (++cinematic_frames > 1000) {
                 fprintf(stderr, "Mission cinematic sequence did not finish\n"); goto done;

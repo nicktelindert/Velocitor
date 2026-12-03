@@ -15,7 +15,7 @@ static double clamp_input(double value)
 }
 
 static int object_clear(const TvObjects *objects, const TvWeaponTarget *targets,
-                         int wrapped, const TvFlightCamera *p, double margin)
+                         int wrapped, const TvPlayerOpening *opening, const TvFlightCamera *p, double margin)
 {
     if (!targets) return 1;
     for (size_t i = 0; i < objects->object_count; ++i) {
@@ -23,7 +23,9 @@ static int object_clear(const TvObjects *objects, const TvWeaponTarget *targets,
         const TvWeaponTarget *box = &targets[i];
         if (object->strength <= 0 && objects->definitions[object->definition].logic != 0) continue;
         TvTargetContact contact;
-        if (tv_weapon_target_contact(box, p, p, wrapped, margin, &contact)) return 0;
+        if (wrapped && objects->definitions[object->definition].logic == 0) {
+            if (tv_player_object_contact(box, opening, p, p, margin, &contact)) return 0;
+        } else if (tv_weapon_target_contact(box, p, p, wrapped, margin, &contact)) return 0;
     }
     return 1;
 }
@@ -55,6 +57,9 @@ static double predict_path(const TvObjects *objects, const TvWeaponTarget *targe
 {
     TvFlightCamera p = *camera;
     TvFlightControls c = *controls;
+    TvPlayerOpening opening;
+    const TvPlayerOpening *passage = !tunnel->active && tv_transition_opening(tunnel, terrain, &opening)
+        ? &opening : NULL;
     /* Match the pilot's physics tick, including input inertia. */
     const double dt = 1.0 / 60;
     double yaw_offset = 0, pitch_offset = 0;
@@ -99,7 +104,7 @@ static double predict_path(const TvObjects *objects, const TvWeaponTarget *targe
                 return step * dt;
             }
         }
-        if (!object_clear(objects, targets, !tunnel->active, &p, margin)) {
+        if (!object_clear(objects, targets, !tunnel->active, passage, &p, margin)) {
             *end = previous;
             return step * dt;
         }

@@ -684,6 +684,151 @@ static int follow_tunnel(TvTunnelFlight *tunnel, TvFlightCamera *camera)
     return 0;
 }
 
+static int inside_rendered_section(const TvTunnelSegment *s, double t, const TvFlightCamera *p)
+{
+    double vertices[8][2];
+    int inside = 0, count = s->face_count - s->missing;
+    for (int i = 0; i < s->face_count; ++i) {
+        double a = (s->start_angle + i * (s->end_angle - (double)s->start_angle) / count) * 6.283185307179586 / 65536;
+        double b = (s->exit_start_angle + i * (s->exit_end_angle - (double)s->exit_start_angle) / count) * 6.283185307179586 / 65536;
+        vertices[i][0] = ((1 - t) * (s->x0 + (i < count ? s->start_rx * cos(a) : 0))
+            + t * (s->x1 + (i < count ? s->end_rx * cos(b) : 0))) / 4096;
+        vertices[i][1] = ((1 - t) * (s->y0 + (i < count ? s->start_ry * sin(a) : 0))
+            + t * (s->y1 + (i < count ? s->end_ry * sin(b) : 0))) / 4096;
+    }
+    for (int i = 0, j = s->face_count - 1; i < s->face_count; j = i++) {
+        double ax = vertices[j][0], ay = vertices[j][1], bx = vertices[i][0], by = vertices[i][1];
+        double dx = bx - ax, dy = by - ay, size = dx * dx + dy * dy;
+        if (size < 1e-20) continue;
+        double u = fmax(0, fmin(1, ((p->x - ax) * dx + (p->y - ay) * dy) / size));
+        if (hypot(p->x - ax - u * dx, p->y - ay - u * dy) < .03 - 1e-7) return 0;
+        if ((ay > p->y) != (by > p->y) && p->x < ax + (p->y - ay) * dx / dy) inside = !inside;
+    }
+    return inside;
+}
+
+static int check_desert_entrances(SDL_Renderer *renderer)
+{
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvObjects objects = {0};
+    TvTunnelFlight tunnel = {0};
+    CHECK(terrain && tv_terrain_load_level("TV/CDROM.POD", "DESERT.LVL", terrain));
+    CHECK(tv_objects_load("TV/CDROM.POD", "DESERT.LVL", &objects));
+    TvModelScene *models = tv_model_scene_create("TV/CDROM.POD", renderer, terrain, &objects);
+    TvWeaponTarget *targets = calloc(objects.object_count, sizeof(*targets));
+    CHECK(models && targets);
+    for (size_t i = 0; i < objects.object_count; ++i) {
+        const TvObject *object = &objects.objects[i];
+        const TvObjectDefinition *def = &objects.definitions[object->definition];
+        const TvModel *model = tv_model_scene_model(models, object->definition);
+        CHECK(model);
+        tv_weapon_target_bounds(&targets[i], model, def->logic);
+        targets[i].x = tv_world_offset_to_map(object->x, def->offset_x);
+        targets[i].z = tv_world_offset_to_map(object->z, def->offset_z);
+        targets[i].y = tv_terrain_height(terrain, tv_world_to_map(object->x), tv_world_to_map(object->z))
+            + def->offset_y / 1048576.0;
+        targets[i].yaw = object->yaw * (6.283185307179586 / 65536.0);
+    }
+    CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "DESERT.LVL", 0, renderer, terrain));
+    size_t count = tunnel.portals.count;
+    tv_tunnel_flight_free(&tunnel);
+    for (size_t i = 0; i < count; ++i) {
+        CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "DESERT.LVL", i, renderer, terrain));
+        TvTransitionVector origin, right, up, forward;
+        tv_transition_frame(terrain, tunnel.portals.portals[i].entrance, 1, &origin, &right, &up, &forward);
+        TvPlayerOpening opening;
+        CHECK(tv_transition_opening(&tunnel, terrain, &opening));
+        for (size_t section = 0; section < tunnel.tunnel.count; ++section) {
+            const TvTunnelSegment *s = &tunnel.tunnel.segments[section];
+            for (int slice = 0; slice < 3; ++slice)
+            for (int x = -1; x <= 1; ++x) for (int y = -1; y <= 1; ++y) {
+                double t = .01 + slice * .49;
+                TvFlightCamera p = {.x = (s->x0 * (1 - t) + s->x1 * t) / 4096.0 + x * .5,
+                    .y = (s->y0 * (1 - t) + s->y1 * t) / 4096.0 + y * .5, .z = section + t};
+                tv_tunnel_constrain_position(&tunnel, &p);
+                if (!inside_rendered_section(s, t, &p)) {
+                    fprintf(stderr, "DESERT portal %zu section %zu: constrained point %.6f %.6f lies outside rendered walls\n",
+                            i, section, p.x, p.y);
+                    CHECK(0);
+                }
+                TvFlightCamera eye = tv_flight_chase_camera(&p);
+                tv_tunnel_constrain_camera(&tunnel, &eye);
+                CHECK(eye.z >= 0 && eye.z < tunnel.tunnel.count && eye.near_clip <= .01);
+                size_t eye_section = (size_t)floor(eye.z);
+                CHECK(inside_rendered_section(&tunnel.tunnel.segments[eye_section], eye.z - eye_section, &eye));
+            }
+        }
+        if (i == 0) {
+            TvFlightCamera from = {.x = origin.x, .y = origin.y + .25, .z = origin.z + .8};
+            TvFlightCamera to = {.x = origin.x, .y = origin.y + .0625, .z = origin.z + .3};
+            TvFlightCamera portal = {.x = origin.x, .y = origin.y, .z = origin.z};
+            int checked = 0;
+            for (size_t j = 0; j < objects.object_count; ++j) {
+                TvTargetContact contact;
+                if (objects.definitions[objects.objects[j].definition].logic != 0
+                    || !tv_weapon_target_contact(&targets[j], &portal, &portal, 1, 1e-6, &contact)) continue;
+                CHECK(tv_weapon_target_contact(&targets[j], &from, &to, 1, TV_PLAYER_COLLISION_RADIUS, &contact));
+                CHECK(!tv_player_object_contact(&targets[j], &opening, &from, &to, TV_PLAYER_COLLISION_RADIUS, &contact));
+                ++checked;
+            }
+            CHECK(checked > 0);
+        }
+        static const double trials[][3] = {
+            {.25, 1.0 / 120, -.1}, {.5, .02, 0}, {3.0345, 1.0 / 30, .1}, {TV_FLIGHT_START_SPEED, 1.0 / 60, 0},
+            {.5, 1.0 / 60, 0}, {3.0345, 1.0 / 30, 0}
+        };
+        for (size_t trial = 0; trial < SDL_arraysize(trials); ++trial) {
+            double speed = trials[trial][0], dt = trials[trial][1], offset = trials[trial][2];
+            TvFlightCamera camera = {.x = origin.x - forward.x * 2 + right.x * offset,
+                .y = origin.y - forward.y * 2 + right.y * offset,
+                .z = origin.z - forward.z * 2 + right.z * offset,
+                .yaw = atan2(forward.x, forward.z), .pitch = atan2(forward.y, hypot(forward.x, forward.z))};
+            if (trial >= 4) {
+                if (i != 0) continue;
+                camera = (TvFlightCamera){.x = origin.x, .y = origin.y + .25, .z = origin.z + .8,
+                    .yaw = 3.141592653589793, .pitch = atan2(-.30, .8)};
+            }
+            TvPlayerHealth health = {.shields = 65535};
+            TvFlightControls controls = {0};
+            TvTestPilot pilot = {0};
+            TvWaypoint waypoint = {.type = 1};
+            SDL_strlcpy(waypoint.destination, tunnel.portals.portals[i].level, sizeof(waypoint.destination));
+            TvMission mission = {.waypoints = &waypoint, .waypoint_count = 1};
+            TvRoute route = {0};
+            tunnel.active = 0;
+            for (int step = 0; step < 2000 && !tunnel.active; ++step) {
+                TvFlightCamera previous = camera;
+                TvPilotInput input = {0};
+                if (trial == 3) {
+                    CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, targets, NULL,
+                        terrain, &tunnel, TV_SPACE_SURFACE, &camera, &controls, speed, dt, &input));
+                    speed = tv_flight_adjust_speed(speed, input.throttle, dt);
+                }
+                tv_flight_controlled_advance_world(&camera, &controls, dt, input.turn, input.pitch, speed);
+                if (tv_transition_enter(&tunnel, terrain, &previous, &camera)) break;
+                double clearance = tv_transition_clearance(&tunnel, terrain, &camera, TV_PLAYER_COLLISION_RADIUS);
+                if (tv_player_collide_world(terrain, 0, clearance, &opening, &objects, targets,
+                                            &previous, &camera, &health, speed)) {
+                    fprintf(stderr, "DESERT portal %zu trial %zu collision at %.6f %.6f %.6f, clearance %.3f\n",
+                            i, trial, previous.x, previous.y, previous.z, clearance);
+                    CHECK(0);
+                }
+            }
+            CHECK(tunnel.active && health.shields == 65535);
+            TvFlightCamera eye = tv_flight_chase_camera(&camera);
+            tv_tunnel_constrain_camera(&tunnel, &eye);
+            CHECK(eye.z >= 0 && inside_rendered_section(&tunnel.tunnel.segments[0], eye.z, &eye));
+        }
+        tv_tunnel_flight_free(&tunnel);
+    }
+    free(targets);
+    tv_model_scene_free(models);
+    tv_objects_free(&objects);
+    tv_terrain_free(terrain);
+    free(terrain);
+    return 0;
+}
+
 static int check_level_portals(SDL_Renderer *renderer)
 {
     static const char *cave_levels[] = {
@@ -1227,7 +1372,7 @@ static int real_data(SDL_Renderer *renderer)
             if (!tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
                 double clearance = tv_transition_clearance(&tunnel, terrain, &camera,
                     cave ? TV_CAVE_CLEARANCE : TV_PLAYER_COLLISION_RADIUS);
-                CHECK(!tv_player_collide_world(terrain, cave, clearance, &empty, NULL,
+                CHECK(!tv_player_collide_world(terrain, cave, clearance, NULL, &empty, NULL,
                                                 &previous, &camera, &health, .5));
             }
         }
@@ -1621,6 +1766,7 @@ int main(int argc, char **argv)
         CHECK(real_data(renderer) == 0);
         CHECK(check_level_portals(renderer) == 0);
         CHECK(check_pilot_real_tunnel(renderer) == 0);
+        CHECK(check_desert_entrances(renderer) == 0);
     }
     SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
