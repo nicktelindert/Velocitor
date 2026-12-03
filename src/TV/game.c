@@ -518,14 +518,38 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         unsigned tex = terrain->tiles[tz * 256 + tx];
         if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
-            if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, t1)
-                || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
-            if (space == TV_SPACE_CAVE) {
-                a.y = 510.0 / 32.0 - h00; b.y = 510.0 / 32.0 - h10;
-                c.y = 510.0 / 32.0 - h01; d.y = 510.0 / 32.0 - h11;
-                TvFlightVertex roof1[3] = {a,c,b}, roof2[3] = {b,c,d};
-                if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, roof1)
-                    || !tv_flight_fog_atlas_polygon(&batch, tex, camera, roof2)) goto done;
+            if (terrain->smooth_enabled) {
+                enum { N = TV_TERRAIN_SUBDIVISIONS };
+                TvFlightVertex grid[N + 1][N + 1];
+                for (int j = 0; j <= N; ++j) for (int k = 0; k <= N; ++k) {
+                    double x = x0 + k / (double)N, z = z0 + j / (double)N;
+                    grid[j][k] = (TvFlightVertex){x, tv_terrain_height(terrain, x, z), z,
+                                                   j / (float)N, k / (float)N};
+                }
+                for (int j = 0; j < N; ++j) for (int k = 0; k < N; ++k) {
+                    TvFlightVertex p = grid[j][k], q = grid[j][k + 1];
+                    TvFlightVertex r = grid[j + 1][k], s = grid[j + 1][k + 1];
+                    TvFlightVertex first[3] = {p,q,r}, second[3] = {q,s,r};
+                    if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, first)
+                        || !tv_flight_fog_atlas_polygon(&batch, tex, camera, second)) goto done;
+                    if (space == TV_SPACE_CAVE) {
+                        p.y = 510.0 / 32.0 - p.y; q.y = 510.0 / 32.0 - q.y;
+                        r.y = 510.0 / 32.0 - r.y; s.y = 510.0 / 32.0 - s.y;
+                        TvFlightVertex roof1[3] = {p,r,q}, roof2[3] = {q,r,s};
+                        if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, roof1)
+                            || !tv_flight_fog_atlas_polygon(&batch, tex, camera, roof2)) goto done;
+                    }
+                }
+            } else {
+                if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, t1)
+                    || !tv_flight_fog_atlas_polygon(&batch, tex, camera, t2)) goto done;
+                if (space == TV_SPACE_CAVE) {
+                    a.y = 510.0 / 32.0 - h00; b.y = 510.0 / 32.0 - h10;
+                    c.y = 510.0 / 32.0 - h01; d.y = 510.0 / 32.0 - h11;
+                    TvFlightVertex roof1[3] = {a,c,b}, roof2[3] = {b,c,d};
+                    if (!tv_flight_fog_atlas_polygon(&batch, tex, camera, roof1)
+                        || !tv_flight_fog_atlas_polygon(&batch, tex, camera, roof2)) goto done;
+                }
             }
         }
         if (overlay) {
@@ -840,6 +864,15 @@ static int draw_surface_tunnel_mouths(void *context, SDL_Renderer *renderer,
                                     renderer, terrain, camera);
 }
 
+static int refresh_check_terrain(TvTerrain *terrain, int smooth)
+{
+    if (!smooth) return 1;
+    free(terrain->smooth_heights);
+    terrain->smooth_heights = NULL;
+    terrain->smooth_enabled = 0;
+    return tv_terrain_smooth(terrain);
+}
+
 static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture *textures,
                                  SDL_Texture *sky, TvTunnelFlight *tunnel)
 {
@@ -852,8 +885,12 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
     SDL_Texture *saved_mouth = tunnel->mouth;
     SDL_Surface *surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     unsigned char *pixels = NULL, *heights = NULL;
+    float *saved_smooth = terrain->smooth_heights;
+    int saved_smooth_enabled = terrain->smooth_enabled;
     size_t bytes;
     int test, ok = 0, width, height;
+    terrain->smooth_heights = NULL;
+    terrain->smooth_enabled = 0;
     if (!surface || !SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
     bytes = (size_t)width * height * 4;
     pixels = malloc(bytes);
@@ -875,6 +912,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         if (test >= 3) eye.pitch = atan(-eye.y / distance);
         memset(terrain->heights, 0, sizeof(terrain->heights));
         if (test == 1 || test == 2) memset(terrain->heights + (test == 1 ? 2 : 5) * 256, 128, 256);
+        if (!refresh_check_terrain(terrain, saved_smooth_enabled)) goto done;
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
                                &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1,
                                draw_surface_tunnel_mouths, &mouths, NULL)
@@ -892,6 +930,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
                               .pitch = test == 0 ? -1.2 : 1.2, .width = width, .height = height};
         size_t colored = 0;
         memset(terrain->heights, test == 2 ? 255 : 240, sizeof(terrain->heights));
+        if (!refresh_check_terrain(terrain, saved_smooth_enabled)) goto done;
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
                               &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_CAVE, -1,
                               NULL, NULL, NULL)
@@ -913,6 +952,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         TvWeaponTarget target = {0};
         const TvFighter *pose;
         memset(terrain->heights, 220, sizeof(terrain->heights));
+        if (!refresh_check_terrain(terrain, saved_smooth_enabled)) goto done;
         pose = world_object_pose(terrain, &boss, NULL, NULL, 0, 0, &scratch);
         if (!pose || !update_weapon_targets(&target, &boss, NULL, NULL, terrain, NULL, 0)
             || fabs(pose->y - tv_cave_ceiling(terrain, 0, 0)) > 1e-9
@@ -925,6 +965,9 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
     ok = 1;
 done:
     if (heights) memcpy(terrain->heights, heights, sizeof(terrain->heights));
+    free(terrain->smooth_heights);
+    terrain->smooth_heights = saved_smooth;
+    terrain->smooth_enabled = saved_smooth_enabled;
     if (tunnel->mouth != saved_mouth) SDL_DestroyTexture(tunnel->mouth);
     tunnel->mouth = saved_mouth;
     tunnel->portals.portals[0] = saved_portal;
@@ -949,7 +992,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     unsigned char *reference = NULL, *pixels = NULL, *background_pixels = NULL;
     size_t bytes, definition = 0;
     double largest = 0;
-    int width, height, ok = 0;
+    int width, height, ok = 0, terrain_initialized = 0;
     single.objects = &object; single.object_count = 1;
     for (size_t i = 0; i < objects->definition_count; ++i) {
         double radius;
@@ -976,6 +1019,9 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         }
     }
     *terrain = *source;
+    terrain->smooth_heights = NULL;
+    terrain->smooth_enabled = 0;
+    terrain_initialized = 1;
     /* This exact-pixel visibility test isolates occlusion from atmospheric extinction. */
     terrain->atmosphere.enabled = 0;
     memset(terrain->tiles, 0, sizeof(terrain->tiles));
@@ -1013,6 +1059,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
             eye.pitch = atan((ship.y - eye.y) / (ship.z - eye.z));
             if (test < 18) memset(terrain->heights + (test == 16 ? 2 : 5) * 256, 255, 256);
         }
+        if (!refresh_check_terrain(terrain, source->smooth_enabled)) goto done;
         pose = (TvFighter){.enabled = 1, .x = ship.x, .y = ship.y, .z = ship.z,
                            .yaw = ship.yaw};
         if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) goto done;
@@ -1044,6 +1091,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     }
     ok = 1;
 done:
+    if (terrain_initialized) free(terrain->smooth_heights);
     free(terrain); free(reference); free(pixels); free(background_pixels);
     SDL_DestroyTexture(background); SDL_DestroySurface(surface);
     if (!ok) fprintf(stderr, "Surface model occlusion check failed: %s\n", SDL_GetError());
@@ -1129,8 +1177,8 @@ int tv_game_run(int argc, char **argv)
     int32_t boss_check_part = -1;
     size_t boss_waypoint = SIZE_MAX;
     int boss_music_changed = 0;
-    double texture_notice_time = 0;
-    const char *texture_notice = NULL;
+    double status_notice_time = 0;
+    const char *status_notice = NULL;
     unsigned tunnels_found = 0;
     TvFrontend front = {0};
     TvFlightCamera frontend_paused = {0};
@@ -1141,6 +1189,7 @@ int tv_game_run(int argc, char **argv)
     int fighter_ai = 1, tank_ai = 1, show_hud = 1;
     int third_person = 0, no_sound = 0, no_music = 0;
     int fog_enabled = 1, skylight_enabled = 1, sunlight_enabled = 1, i, running = 1, ok = 0;
+    int smooth_terrain = 1;
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvMission mission = {0};
     TvObjects objects = {0};
@@ -1205,6 +1254,7 @@ int tv_game_run(int argc, char **argv)
             afterburner.fuel = 100;
             afterburner.unlimited = 1;
         }
+        else if (!strcmp(argv[i], "--smooth-terrain")) smooth_terrain = 1;
         else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
         else if (!strcmp(argv[i], "--check-startup")) check_startup = 1;
@@ -1345,6 +1395,8 @@ load_level:
     if (!tv_terrain_load_level(path, level_name, terrain) || !tv_mission_load(path, level_name, &mission)
         || !tv_objects_load(path, level_name, &objects)
         || !tv_objects_validate_targets(&objects, &mission)) goto done;
+    if (!tv_terrain_smooth(terrain)) goto done;
+    terrain->smooth_enabled = smooth_terrain;
     tv_game_apply_difficulty(&objects, profile.difficulty);
     if (fog_enabled && !tv_terrain_load_fog(path, level_name, terrain)) goto done;
     camera = tv_flight_spawn(&mission, terrain);
@@ -2249,6 +2301,19 @@ run_loop:
                 }
                 key = SDLK_F1; frontend_stage = 63;
             } else if (frontend_stage == 63 && front.screen == TV_FRONT_FLIGHT) {
+                if (!smooth_terrain || !terrain->smooth_enabled) {
+                    fprintf(stderr, "Rounded terrain is not enabled by default\n"); goto done;
+                }
+                key = SDLK_F7; frontend_stage = 66;
+            } else if (frontend_stage == 66 && front.screen == TV_FRONT_FLIGHT) {
+                if (smooth_terrain || terrain->smooth_enabled || status_notice_time <= 0) {
+                    fprintf(stderr, "Terrain shortcut did not disable rounding or display notice\n"); goto done;
+                }
+                key = SDLK_F7; frontend_stage = 67;
+            } else if (frontend_stage == 67 && front.screen == TV_FRONT_FLIGHT) {
+                if (!smooth_terrain || !terrain->smooth_enabled) {
+                    fprintf(stderr, "Terrain shortcut did not restore rounding\n"); goto done;
+                }
                 if (tv_texture_available()) {
                     frontend_texture_mode = tv_texture_enabled();
                     key = SDLK_F6; frontend_stage = 64;
@@ -2257,7 +2322,7 @@ run_loop:
                     key = SDLK_ESCAPE; frontend_stage = 12;
                 }
             } else if (frontend_stage == 64 && front.screen == TV_FRONT_FLIGHT) {
-                if (tv_texture_enabled() == frontend_texture_mode || texture_notice_time <= 0) {
+                if (tv_texture_enabled() == frontend_texture_mode || status_notice_time <= 0) {
                     fprintf(stderr, "Flight texture shortcut did not toggle or display notice\n"); goto done;
                 }
                 key = SDLK_F6; frontend_stage = 65;
@@ -2284,8 +2349,13 @@ run_loop:
                 }
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 17 && front.screen == TV_FRONT_FLIGHT) {
+                key = SDLK_F7; frontend_stage = 68;
+            } else if (frontend_stage == 68 && front.screen == TV_FRONT_FLIGHT) {
                 const TvWaypoint *goal = &mission.waypoints[mission.waypoint_count - 1];
                 size_t n;
+                if (smooth_terrain || terrain->smooth_enabled) {
+                    fprintf(stderr, "Terrain shortcut did not disable rounding before level change\n"); goto done;
+                }
                 for (n = 0; n < objects.object_count; ++n) {
                     TvObject *obj = &objects.objects[n];
                     TvImpactType type = tv_weapon_impact_type(objects.definitions[obj->definition].logic);
@@ -2302,7 +2372,7 @@ run_loop:
                 camera.x = tv_world_to_map(goal->x);
                 camera.z = tv_world_to_map(goal->z);
                 camera.y = tv_terrain_height(terrain, camera.x, camera.z) + .5;
-                ++frontend_stage;
+                frontend_stage = 18;
             } else if (frontend_stage == 18 && front.screen == TV_FRONT_DEBRIEF && front.time > .1) {
                 if (output && !frontend_check_capture(renderer, output, ".debrief.bmp")) goto done;
                 if (!route.finished || cinema.phase != TV_CINEMATIC_COMPLETE || front.has_game
@@ -2326,6 +2396,7 @@ run_loop:
                     || route.finished || weapon.ion_ammo != 5 || afterburner.fuel != 7
                     || afterburner.unlimited != test_mode
                     || health.shields != 65535 || front.sound_volume || front.music_volume
+                    || smooth_terrain || terrain->smooth_enabled
                     || weapon.shots[0].active || weapon.impact_count || afterburner.active || afterburner.burn_clock
                     || SDL_strcasecmp(tunnel.portals.portals[0].level, "ARTIC-T4.LVL")) {
                     fprintf(stderr, "Next level did not load fresh resources and preserve inventory/settings\n"); goto done;
@@ -2335,13 +2406,14 @@ run_loop:
                 camera.x = tv_world_to_map(goal->x);
                 camera.z = tv_world_to_map(goal->z);
                 camera.y = tv_terrain_height(terrain, camera.x, camera.z) + .5;
+                key = SDLK_F7;
                 ++frontend_stage;
             } else if (frontend_stage == 20 && front.screen == TV_FRONT_DEBRIEF) {
                 key = SDLK_SPACE; ++frontend_stage;
             } else if (frontend_stage == 21 && front.screen == TV_FRONT_FLIGHT
                        && cinema.phase == TV_CINEMATIC_FLIGHT) {
                 if (SDL_strcasecmp(level_name, "ARTIC6.LVL") || campaign.level != 2
-                    || world_space != TV_SPACE_SURFACE) {
+                    || world_space != TV_SPACE_SURFACE || !smooth_terrain || !terrain->smooth_enabled) {
                     fprintf(stderr, "Cave mission did not start in surface mode\n"); goto done;
                 }
                 world_space = TV_SPACE_CAVE;
@@ -2523,9 +2595,16 @@ run_loop:
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F6) {
                 if (tv_texture_select(!tv_texture_enabled())) {
                     front.enhanced_textures = tv_texture_enabled();
-                    texture_notice = front.enhanced_textures ? "TEXTURES: ENHANCED" : "TEXTURES: ORIGINAL";
-                } else texture_notice = "TEXTURE SWITCH FAILED - SEE LOG";
-                texture_notice_time = 2.5;
+                    status_notice = front.enhanced_textures ? "TEXTURES: ENHANCED" : "TEXTURES: ORIGINAL";
+                } else status_notice = "TEXTURE SWITCH FAILED - SEE LOG";
+                status_notice_time = 2.5;
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F7) {
+                smooth_terrain = !smooth_terrain;
+                terrain->smooth_enabled = smooth_terrain;
+                status_notice = smooth_terrain ? "TERRAIN: ROUNDED" : "TERRAIN: ORIGINAL";
+                status_notice_time = 2.5;
                 continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
@@ -3166,11 +3245,11 @@ run_loop:
             || !tv_notice_draw(notice, renderer, cinema.phase == TV_CINEMATIC_COMPLETE
                                 ? TV_ROUTE_MISSION_COMPLETE : cinematic ? TV_ROUTE_NO_NOTICE : route.notice)
             || (test_mode && !tv_hud_draw_fps(renderer, fps))) goto done;
-        if (texture_notice_time > 0) {
+        if (status_notice_time > 0) {
             float scale = (float)fmin(camera.width / 1280.0, camera.height / 720.0);
             if (!tv_hud_draw_text(renderer, 40 * scale, camera.height * .25f,
-                                 3 * scale, texture_notice, (SDL_Color){226, 137, 65, 255})) goto done;
-            texture_notice_time = fmax(0, texture_notice_time - dt);
+                                 3 * scale, status_notice, (SDL_Color){226, 137, 65, 255})) goto done;
+            status_notice_time = fmax(0, status_notice_time - dt);
         }
         if (check_performance && performance_frames >= 10)
             performance_overlay += SDL_GetPerformanceCounter() - phase;
@@ -3321,8 +3400,8 @@ release_level:
         sky = textures = NULL;
         effects = NULL; notice = NULL;
         cinema = (TvCinematic){0};
-        texture_notice_time = 0;
-        texture_notice = NULL;
+        status_notice_time = 0;
+        status_notice = NULL;
         cinematic_skip_key = SDLK_UNKNOWN;
         memset(pickup_radii, 0, sizeof(pickup_radii));
         if (reload_level < 0) {

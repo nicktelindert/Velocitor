@@ -707,13 +707,14 @@ static int inside_rendered_section(const TvTunnelSegment *s, double t, const TvF
     return inside;
 }
 
-static int check_level_entrances(SDL_Renderer *renderer, const char *level)
+static int check_level_entrances(SDL_Renderer *renderer, const char *level, int smooth)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvObjects objects = {0};
     TvTunnelFlight tunnel = {0};
     int desert = !SDL_strcasecmp(level, "DESERT.LVL");
     CHECK(terrain && tv_terrain_load_level("TV/CDROM.POD", level, terrain));
+    if (smooth) CHECK(tv_terrain_smooth(terrain));
     CHECK(tv_objects_load("TV/CDROM.POD", level, &objects));
     TvModelScene *models = tv_model_scene_create("TV/CDROM.POD", renderer, terrain, &objects);
     TvWeaponTarget *targets = calloc(objects.object_count, sizeof(*targets));
@@ -822,7 +823,8 @@ static int check_level_entrances(SDL_Renderer *renderer, const char *level)
         }
         tv_tunnel_flight_free(&tunnel);
     }
-    printf("%s: verified %zu tunnel entrances, including test-pilot approaches\n", level, count);
+    printf("%s (%s terrain): verified %zu tunnel entrances, including test-pilot approaches\n",
+           level, smooth ? "rounded" : "original", count);
     free(targets);
     tv_model_scene_free(models);
     tv_objects_free(&objects);
@@ -1769,8 +1771,10 @@ int main(int argc, char **argv)
         CHECK(check_level_portals(renderer) == 0);
         CHECK(check_pilot_real_tunnel(renderer) == 0);
         const char *entrance_levels[] = {"DESERT.LVL", "LAVA.LVL", "LAVA3.LVL", "LAVA6.LVL"};
-        for (size_t i = 0; i < SDL_arraysize(entrance_levels); ++i)
-            CHECK(check_level_entrances(renderer, entrance_levels[i]) == 0);
+        for (size_t i = 0; i < SDL_arraysize(entrance_levels); ++i) {
+            CHECK(check_level_entrances(renderer, entrance_levels[i], 0) == 0);
+            CHECK(check_level_entrances(renderer, entrance_levels[i], 1) == 0);
+        }
     }
     SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);

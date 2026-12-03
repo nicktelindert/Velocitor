@@ -788,7 +788,7 @@ int tv_frontend_draw(const TvFrontend *f, SDL_Renderer *r, TvFrontendPreview pre
     case TV_FRONT_RESTART: title = "REPLACE CURRENT GAME?"; items[0] = "YES - NEW GAME"; items[1] = "NO - BACK"; break;
     case TV_FRONT_CONTROLS:
         title = "CURRENT CONTROLS";
-        if (!body(r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n1 - 7: SELECT WEAPON\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\nF6: ORIGINAL / AI TEXTURES\nF1: CONTROLS   ESC: RETURN TO MENU\n\nF1 / ENTER / ESC: BACK",
+        if (!body(r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n1 - 7: SELECT WEAPON\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\nF6: TEXTURES   F7: ROUNDED TERRAIN\nF1: CONTROLS   ESC: RETURN TO MENU\n\nF1 / ENTER / ESC: BACK",
                   80, 270, vw - 160, vh - 70, 2.4f, SIZE_MAX)) goto done;
         break;
     case TV_FRONT_CREDITS:

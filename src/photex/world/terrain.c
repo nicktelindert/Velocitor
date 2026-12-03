@@ -46,24 +46,82 @@ void tv_terrain_skylight(TvTerrain *terrain, const unsigned char sky_pixels[4096
     terrain->atmosphere.height = height / (TV_MAP_SIZE * TV_MAP_SIZE);
 }
 
-double tv_terrain_height(const TvTerrain *terrain, double x, double z)
+static double terrain_sample(const TvTerrain *terrain, double x, double z, double *dx, double *dz)
 {
     unsigned ix, iz, nx, nz;
     double fx, fz, a, b, c, d;
+    unsigned scale = terrain->smooth_enabled ? TV_TERRAIN_SUBDIVISIONS : 1;
+    unsigned size = TV_MAP_SIZE * scale;
     x -= floor(x / TV_MAP_SIZE) * TV_MAP_SIZE;
     z -= floor(z / TV_MAP_SIZE) * TV_MAP_SIZE;
+    x *= scale;
+    z *= scale;
     ix = (unsigned)x;
     iz = (unsigned)z;
-    nx = (ix + 1) % TV_MAP_SIZE;
-    nz = (iz + 1) % TV_MAP_SIZE;
+    nx = (ix + 1) % size;
+    nz = (iz + 1) % size;
     fx = x - ix;
     fz = z - iz;
-    a = terrain->heights[iz * TV_MAP_SIZE + ix] / 32.0;
-    b = terrain->heights[iz * TV_MAP_SIZE + nx] / 32.0;
-    c = terrain->heights[nz * TV_MAP_SIZE + ix] / 32.0;
-    d = terrain->heights[nz * TV_MAP_SIZE + nx] / 32.0;
+    if (terrain->smooth_enabled) {
+        a = terrain->smooth_heights[iz * size + ix];
+        b = terrain->smooth_heights[iz * size + nx];
+        c = terrain->smooth_heights[nz * size + ix];
+        d = terrain->smooth_heights[nz * size + nx];
+    } else {
+        a = terrain->heights[iz * size + ix] / 32.0;
+        b = terrain->heights[iz * size + nx] / 32.0;
+        c = terrain->heights[nz * size + ix] / 32.0;
+        d = terrain->heights[nz * size + nx] / 32.0;
+    }
+    if (dx) *dx = (fx + fz <= 1.0 ? b - a : d - c) * scale;
+    if (dz) *dz = (fx + fz <= 1.0 ? c - a : d - b) * scale;
     if (fx + fz <= 1.0) return a + fx * (b - a) + fz * (c - a);
     return d + (1.0 - fz) * (b - d) + (1.0 - fx) * (c - d);
+}
+
+double tv_terrain_height(const TvTerrain *terrain, double x, double z)
+{
+    return terrain_sample(terrain, x, z, NULL, NULL);
+}
+
+void tv_terrain_gradient(const TvTerrain *terrain, double x, double z, double *dx, double *dz)
+{
+    terrain_sample(terrain, x, z, dx, dz);
+}
+
+static double cubic(double a, double b, double c, double d, double t)
+{
+    return b + .5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d
+                                        + t * (3 * (b - c) + d - a)));
+}
+
+int tv_terrain_smooth(TvTerrain *terrain)
+{
+    const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
+    if (!terrain || terrain->smooth_heights) {
+        fprintf(stderr, "Invalid smooth terrain initialization\n"); return 0;
+    }
+    float *heights = malloc((size_t)size * size * sizeof(*heights));
+    if (!heights) { fprintf(stderr, "Cannot allocate smooth terrain\n"); return 0; }
+    for (unsigned z = 0; z < size; ++z) for (unsigned x = 0; x < size; ++x) {
+        int ix = (int)(x / TV_TERRAIN_SUBDIVISIONS), iz = (int)(z / TV_TERRAIN_SUBDIVISIONS);
+        double fx = (x % TV_TERRAIN_SUBDIVISIONS) / (double)TV_TERRAIN_SUBDIVISIONS;
+        double fz = (z % TV_TERRAIN_SUBDIVISIONS) / (double)TV_TERRAIN_SUBDIVISIONS;
+        double rows[4], corners[4];
+        for (int j = 0; j < 4; ++j) {
+            double p[4];
+            for (int i = 0; i < 4; ++i)
+                p[i] = terrain->heights[((iz + j - 1) & 255) * TV_MAP_SIZE + ((ix + i - 1) & 255)] / 32.0;
+            rows[j] = cubic(p[0], p[1], p[2], p[3], fx);
+            if (j == 1 || j == 2) { corners[(j - 1) * 2] = p[1]; corners[(j - 1) * 2 + 1] = p[2]; }
+        }
+        double low = fmin(fmin(corners[0], corners[1]), fmin(corners[2], corners[3]));
+        double high = fmax(fmax(corners[0], corners[1]), fmax(corners[2], corners[3]));
+        heights[(size_t)z * size + x] = (float)fmax(low, fmin(high, cubic(rows[0], rows[1], rows[2], rows[3], fz)));
+    }
+    terrain->smooth_heights = heights;
+    terrain->smooth_enabled = 1;
+    return 1;
 }
 
 static int read_resource(const char *path, const TvPod *pod, const char *name,
@@ -225,6 +283,7 @@ done:
 void tv_terrain_free(TvTerrain *terrain)
 {
     if (terrain != NULL) {
+        free(terrain->smooth_heights);
         for (size_t i = 0; i < TV_MAX_TEXTURES; ++i) free(terrain->texture_sources[i]);
         free(terrain->textures);
         memset(terrain, 0, sizeof(*terrain));

@@ -68,6 +68,10 @@ still applies. `--check-menu` checks menu/game transitions; `--check-startup`
 checks default startup. `--check-tunnel --output tunnel.bmp` captures entry and
 a later tunnel frame; add `--third-person` for the chase camera.
 
+Rounded terrain is enabled by default on all surface levels. F7 toggles it for
+the current session. Rendering, collision, objects and portal orientation use
+the same surface; flat terrain stays flat.
+
 The experimental pilot navigates and fights but is not a verified campaign
 completion tool. `--pilot-level artic6.lvl` selects a campaign starting level;
 `--pilot-frame-limit 120` bounds a diagnostic run.

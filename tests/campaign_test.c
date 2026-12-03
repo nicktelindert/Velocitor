@@ -38,6 +38,11 @@ int main(int argc, char **argv)
             const TvVoxEntry *entry = tv_campaign_current(&campaign);
             TvTunnelPortals tunnels = {0};
             CHECK(entry && tv_terrain_load_level("TV/CDROM.POD", entry->level_name, terrain));
+            double original_corner = tv_terrain_height(terrain, 0, 0);
+            CHECK(tv_terrain_smooth(terrain));
+            CHECK(terrain->smooth_enabled && terrain->smooth_heights);
+            CHECK(tv_terrain_height(terrain, 0, 0) == original_corner);
+            CHECK(isfinite(tv_terrain_height(terrain, 0.375, 0.625)));
             CHECK(!terrain->atmosphere.enabled);
             CHECK(tv_terrain_load_fog("TV/CDROM.POD", entry->level_name, terrain));
             const unsigned char sky[4096] = {0};

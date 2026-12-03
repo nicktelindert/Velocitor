@@ -367,6 +367,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_default_render COMMAND velocitor_check --check-defaults)
         add_test(NAME flight_test_mode_default_render COMMAND velocitor_check --check-defaults --test-mode)
         add_test(NAME flight_tunnel_entry COMMAND velocitor_check --check-tunnel)
+        add_test(NAME flight_smooth_terrain_tunnel COMMAND velocitor_check --smooth-terrain --check-tunnel --no-sound)
+        set_tests_properties(flight_smooth_terrain_tunnel PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120
+            ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         add_test(NAME flight_lava_tunnel_entry COMMAND velocitor_check --check-tunnel --level lava.lvl)
         set_tests_properties(flight_lava_tunnel_entry PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
@@ -400,6 +404,11 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             add_test(NAME flight_vulkan_menu COMMAND velocitor_check --check-menu --test-mode)
             add_test(NAME flight_vulkan_portal_occlusion COMMAND velocitor_check --check-portals --no-sound)
             add_test(NAME flight_vulkan_model_occlusion COMMAND velocitor_check --check-models --no-sound)
+            add_test(NAME flight_vulkan_smooth_portal_occlusion COMMAND velocitor_check --smooth-terrain --check-portals --no-sound)
+            add_test(NAME flight_vulkan_smooth_model_occlusion COMMAND velocitor_check --smooth-terrain --check-models --no-sound)
+            set_tests_properties(flight_vulkan_smooth_portal_occlusion flight_vulkan_smooth_model_occlusion PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             add_test(NAME flight_vulkan_alien_model_occlusion COMMAND velocitor_check --check-models --level alien.lvl --no-sound)
             set_tests_properties(flight_vulkan_alien_model_occlusion PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
@@ -421,6 +430,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
                 --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-vulkan.bmp")
             add_test(NAME flight_vulkan_render COMMAND velocitor_check --check-defaults --test-mode)
             add_test(NAME flight_vulkan_tunnel_pickups COMMAND velocitor_check --check-pickups --test-mode)
+            add_test(NAME flight_vulkan_smooth_terrain_tunnel COMMAND velocitor_check --smooth-terrain --check-tunnel --no-sound)
+            set_tests_properties(flight_vulkan_smooth_terrain_tunnel PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             add_test(NAME flight_vulkan_lava_tunnel_entry COMMAND velocitor_check --check-tunnel --level lava.lvl)
             set_tests_properties(flight_vulkan_lava_tunnel_entry PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
