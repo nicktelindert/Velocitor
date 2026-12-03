@@ -43,6 +43,8 @@ int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal);
 int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *fog);
 int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
+int tv_gpu_scene_particle(TvGpuScene *scene, SDL_Texture *texture,
+                          const TvGpuVertex *vertices, size_t count);
 int tv_gpu_scene_terrain_upload(TvGpuScene *scene, const TvGpuTerrainVertex *vertices, size_t count);
 void tv_gpu_scene_terrain_clear(TvGpuScene *scene);
 int tv_gpu_scene_has_terrain(const TvGpuScene *scene);

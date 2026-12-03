@@ -85,25 +85,6 @@ static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Rende
     return result;
 }
 
-static int draw_shot(SDL_Renderer *renderer, const TvTerrain *terrain,
-                     const TvFlightCamera *camera, const TvFighterShot *shot)
-{
-    double dx = shot->x - camera->x, dz = shot->z - camera->z;
-    double x, z, right_x = cos(camera->yaw) * 0.035, right_z = -sin(camera->yaw) * 0.035;
-    int color_index = shot->type == 0 ? 223 : 148;
-    SDL_Color color = {terrain->palette[color_index * 3], terrain->palette[color_index * 3 + 1],
-                       terrain->palette[color_index * 3 + 2], 255};
-    TvFlightVertex points[4];
-    dx -= floor((dx + 128.0) / 256.0) * 256.0;
-    dz -= floor((dz + 128.0) / 256.0) * 256.0;
-    x = camera->x + dx; z = camera->z + dz;
-    points[0] = (TvFlightVertex){x - right_x, shot->y - 0.035, z - right_z, 0, 0};
-    points[1] = (TvFlightVertex){x + right_x, shot->y - 0.035, z + right_z, 0, 0};
-    points[2] = (TvFlightVertex){x + right_x, shot->y + 0.035, z + right_z, 0, 0};
-    points[3] = (TvFlightVertex){x - right_x, shot->y + 0.035, z - right_z, 0, 0};
-    return tv_flight_polygon(renderer, NULL, camera, points, 4, color);
-}
-
 static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char *data,
                                     int size, const unsigned char *palette,
                                     const unsigned char *remap)
@@ -422,7 +403,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        const TvMission *mission, int ship_visible,
                        TvWorldSpace space, int32_t cave_boss,
                        SurfaceTileOverlay overlay, void *overlay_context,
-                       const TvPlayerWeapon *weapon, int gpu_terrain)
+                       const TvPlayerWeapon *weapon, TvEffects *effects, int gpu_terrain)
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
     view.light = space == TV_SPACE_CAVE ? NULL : &terrain->light;
@@ -508,15 +489,12 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!surface_item_add(&items, &count, &capacity, camera,
                               camera->x + dx, camera->z + dz, radius, i, 1, range)) goto done;
     }
-    for (i = 0; i < shots->count; ++i) {
+    if (!view.gpu && effects) for (i = 0; i < shots->count; ++i) {
         const TvFighterShot *shot = &shots->shots[i];
-        double dx, dz;
         if (!shot->active) continue;
-        dx = shot->x - camera->x; dz = shot->z - camera->z;
-        dx -= floor((dx + 128.0) / 256.0) * 256.0;
-        dz -= floor((dz + 128.0) / 256.0) * 256.0;
-        if (!surface_item_add(&items, &count, &capacity, camera,
-                              camera->x + dx, camera->z + dz, .025, i, 2, range)) goto done;
+        double x = camera->x + remainder(shot->x - camera->x, 256);
+        double z = camera->z + remainder(shot->z - camera->z, 256);
+        if (!surface_item_add(&items, &count, &capacity, camera, x, z, .055, i, 2, range)) goto done;
     }
     for (i = 0; i < pickups->count; ++i) {
         const TvPickup *p = &pickups->items[i];
@@ -587,7 +565,8 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             continue;
         }
         if (items[i].is_object == 2) {
-            if (!draw_shot(renderer, terrain, &slice, &shots->shots[items[i].object_index])) goto done;
+            if (!tv_effects_draw_enemy(effects, renderer, &slice, &shots->shots[items[i].object_index], terrain))
+                goto done;
             continue;
         }
         if (items[i].is_object == 1) {
@@ -658,10 +637,15 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
     }
     if (!tv_flight_batch_flush(&batch)) goto done;
-    if (weapon) {
+    if (weapon && view.gpu) {
         TvFlightCamera projectile_view = view;
         projectile_view.light = NULL;
         if (!tv_draw_player_projectiles(renderer, models, terrain, &projectile_view, weapon)) goto done;
+    }
+    if (effects) {
+        tv_effects_projectiles(effects, weapon, view.gpu ? shots->shots : NULL,
+                               view.gpu ? shots->count : 0, terrain);
+        if (view.gpu && !tv_effects_draw(effects, renderer, &view)) goto done;
     }
     if (view.gpu && !tv_gpu_scene_end(view.gpu)) goto done;
     ok = 1;
@@ -680,7 +664,7 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
 {
     return draw_flight_view(renderer, terrain, textures, sky, models, objects, pickup_models,
         pickup_objects, pickups, player, fighters, tanks, shots, third_person, NULL, NULL, third_person == 1,
-        TV_SPACE_SURFACE, -1, NULL, NULL, NULL, tv_gpu_scene_has_terrain(tv_gpu_scene_get(renderer)));
+        TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, tv_gpu_scene_has_terrain(tv_gpu_scene_get(renderer)));
 }
 
 static int check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
@@ -714,7 +698,7 @@ static int check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
             if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
                 || !draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL,
                     &pickups, &camera, NULL, NULL, &shots, 0, &camera, NULL, 0,
-                    TV_SPACE_SURFACE, -1, NULL, NULL, NULL, cached_mode)
+                    TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, cached_mode)
                 || !tv_render_read_rgba(renderer, NULL, cached_mode ? cached : reference, camera.width * 4))
                 goto done;
             if (cached_mode && tv_gpu_scene_terrain_was_drawn(tv_gpu_scene_get(renderer))) ++cached_views;
@@ -770,7 +754,6 @@ typedef struct {
     const TvPickups *pickups;
     const TvFighter *fighters;
     const TvTank *tanks;
-    const TvEnemyShots *shots;
     const TvPlayerWeapon *weapon;
     const TvEffects *effects;
     const TvFlightCamera *player;
@@ -795,9 +778,6 @@ static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvF
             && !tv_model_scene_draw_flight_object(scene->enemy_models, renderer, scene->terrain,
                 scene->enemies, n, slice, pose)) return 0;
     }
-    for (n = 0; n < scene->shots->count; ++n)
-        if (scene->shots->shots[n].active
-            && !draw_shot(renderer, scene->terrain, slice, &scene->shots->shots[n])) return 0;
     return tv_effects_draw(scene->effects, renderer, slice)
         && (!scene->third_person || tv_model_scene_draw_player(scene->models, renderer, scene->terrain,
                                                                scene->player, slice))
@@ -874,7 +854,7 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
         eye.yaw = yaw;
         eye.pitch = -atan(.5);
         ok = draw_flight_view(renderer, p->terrain, p->textures, p->sky, p->models, p->objects,
-            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, 0);
+            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, 0);
     } else {
         unsigned i;
         if (!SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
@@ -1079,7 +1059,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         if (gpu_terrain && !upload_gpu_terrain(tv_gpu_scene_get(renderer), terrain, textures)) goto done;
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
                                &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1,
-                               draw_surface_tunnel_mouths, &mouths, NULL, gpu_terrain)
+                               draw_surface_tunnel_mouths, &mouths, NULL, NULL, gpu_terrain)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         if (gpu_terrain && tv_gpu_scene_terrain_was_drawn(tv_gpu_scene_get(renderer))) ++cached_checks;
         for (p = 0; p < (size_t)width * height; ++p)
@@ -1098,7 +1078,7 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         if (!refresh_check_terrain(terrain, saved_smooth_enabled)) goto done;
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
                               &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_CAVE, -1,
-                              NULL, NULL, NULL, 0)
+                              NULL, NULL, NULL, NULL, 0)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         for (size_t p = 0; p < (size_t)width * height; ++p)
             colored += pixels[4 * p] || pixels[4 * p + 1] || pixels[4 * p + 2];
@@ -1239,11 +1219,11 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         } else if (!tv_model_scene_draw_player(models, renderer, terrain, &ship, &eye)) goto done;
         if (!tv_render_read_rgba(renderer, NULL, reference, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, &empty,
-                NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, gpu_terrain)
+                NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, gpu_terrain)
             || !tv_render_read_rgba(renderer, NULL, background_pixels, width * 4)
             || !draw_flight_view(renderer, terrain, background, background, models, kind ? &single : &empty,
                 NULL, NULL, &pickups, &ship, kind ? &pose : NULL, NULL, &shots, 0, &eye,
-                NULL, !kind, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, gpu_terrain)
+                NULL, !kind, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, gpu_terrain)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
         if (gpu_terrain && tv_gpu_scene_terrain_was_drawn(tv_gpu_scene_get(renderer))) ++cached_checks;
         for (size_t p = 0; p < (size_t)width * height; ++p) {
@@ -1950,10 +1930,14 @@ load_level:
                 .x = camera.x + sin(camera.yaw) * cos(camera.pitch) + 0.1 * cos(camera.yaw),
                 .y = camera.y + sin(camera.pitch) - 0.1 * cos(camera.pitch),
                 .z = camera.z + cos(camera.yaw) * cos(camera.pitch) - 0.1 * sin(camera.yaw),
+                .vx = sin(camera.yaw) * cos(camera.pitch), .vy = sin(camera.pitch),
+                .vz = cos(camera.yaw) * cos(camera.pitch),
                 .active = 1, .yaw = camera.yaw, .pitch = camera.pitch, .roll = camera.roll
             };
-            if (!tv_draw_player_weapon(renderer, models, terrain, &camera, third_person,
-                                    &test_weapon, &sight, sight_palette, 0, 0)
+            TvFlightCamera shot_view = third_person ? tv_flight_chase_camera(&camera) : camera;
+            shot_view.gpu = NULL;
+            tv_effects_projectiles(effects, &test_weapon, NULL, 0, terrain);
+            if (!tv_effects_draw(effects, renderer, &shot_view)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render player projectile: %s\n", SDL_GetError()); goto done;
             }
@@ -1967,82 +1951,24 @@ load_level:
             if (shot_pixels < 4 || green_pixels < 4) {
                 fprintf(stderr, "Green player projectile is not visible (%zu green pixels)\n", green_pixels); goto done;
             }
+            tv_effects_clear(effects);
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
         {
             TvFlightCamera test_view = {.y = 10};
-            int side;
-            for (side = -1; side <= 1; side += 2) {
-                double sx = 0, sy = 0, sxy = 0;
-                size_t count = 0;
-                if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-                    || !SDL_RenderClear(renderer)
-                    || !tv_model_scene_draw_projectile(models, renderer, terrain, &test_view,
-                                                       TV_PROJECTILE_PAC, side * 0.3, 9.83, 0.55, 0, 0, 0)
-                    || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
-                    fprintf(stderr, "Cannot test plasma orientation: %s\n", SDL_GetError()); goto done;
-                }
-                for (p = 0; p < WIDTH * HEIGHT; ++p) {
-                    if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) {
-                        double px = (double)(p % WIDTH), py = (double)(p / WIDTH);
-                        sx += px; sy += py; sxy += px * py; ++count;
-                    }
-                }
-                if (count < 4 || side * (sxy / count - sx * sy / ((double)count * count)) <= 0.1) {
-                    fprintf(stderr, "Plasma is not aligned with its forward path (side %d)\n", side); goto done;
-                }
+            size_t pixels = 0;
+            if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+                || !SDL_RenderClear(renderer)
+                || !tv_model_scene_draw_projectile(models, renderer, terrain, &test_view,
+                                                   TV_PROJECTILE_MISSILE, 0, 10, 0.6, 0, 0, 0)
+                || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
+                fprintf(stderr, "Cannot render missile model: %s\n", SDL_GetError()); goto done;
             }
-            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
-                             fighters, tanks, &shots, third_person)) goto done;
-        }
-        {
-            TvFlightCamera test_view = {.y = 10};
-            int missile;
-            for (missile = 0; missile < 2; ++missile) {
-                size_t pixels = 0;
-                if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-                    || !SDL_RenderClear(renderer)
-                    || !tv_model_scene_draw_projectile(models, renderer, terrain, &test_view,
-                                                       missile ? TV_PROJECTILE_MISSILE : TV_PROJECTILE_RTL,
-                                                       0, 10, 0.6, 0, 0, 0)
-                    || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
-                    fprintf(stderr, "Cannot render weapon model %d: %s\n", missile, SDL_GetError()); goto done;
-                }
-                for (p = 0; p < WIDTH * HEIGHT; ++p)
-                    if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) ++pixels;
-                if (pixels < 4) {
-                    fprintf(stderr, "Weapon model %d is not visible (%zu pixels)\n", missile, pixels); goto done;
-                }
-            }
-            {
-                TvPlayerWeapon ion_weapon = {0};
-                size_t pixels = 0;
-                ion_weapon.shots[0] = (TvPlayerShot){
-                    .x = 0, .y = 10, .z = 0.6, .active = 1, .ion = 1,
-                    .yaw = 1, .pitch = 0.3, .roll = 0.5
-                };
-                if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-                    || !SDL_RenderClear(renderer)
-                    || !tv_draw_player_projectiles(renderer, models, terrain, &test_view, &ion_weapon)
-                    || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)
-                    || !SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-                    || !SDL_RenderClear(renderer)
-                    || !tv_model_scene_draw_projectile(models, renderer, terrain, &test_view,
-                                                       TV_PROJECTILE_ION, 0, 10, 0.6,
-                                                       test_view.yaw, test_view.pitch, 0)
-                    || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
-                    fprintf(stderr, "Cannot test ION projectile orientation: %s\n", SDL_GetError()); goto done;
-                }
-                for (p = 0; p < WIDTH * HEIGHT; ++p) {
-                    if (memcmp(before + p * 4, after + p * 4, 4)) {
-                        fprintf(stderr, "ION projectile is not camera-facing\n"); goto done;
-                    }
-                    if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) ++pixels;
-                }
-                if (pixels < 4) {
-                    fprintf(stderr, "ION projectile is not visible (%zu pixels)\n", pixels); goto done;
-                }
+            for (p = 0; p < WIDTH * HEIGHT; ++p)
+                if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) ++pixels;
+            if (pixels < 4) {
+                fprintf(stderr, "Missile model is not visible (%zu pixels)\n", pixels); goto done;
             }
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models,
                              &pickup_object_list, &surface_pickups, &camera,
@@ -2076,6 +2002,30 @@ load_level:
                 if (after[p * 4] || after[p * 4 + 1] || after[p * 4 + 2]) {
                     fprintf(stderr, "Explosion did not expire\n"); goto done;
                 }
+            if (gpu_scene) {
+                TvFlightCamera eye = camera;
+                eye.y = tv_terrain_height(terrain, eye.x, eye.z) + 2.5;
+                eye.pitch = 0;
+                impact = (TvWeaponImpact){.x = eye.x + 2 * sin(eye.yaw), .y = eye.y,
+                    .z = eye.z + 2 * cos(eye.yaw), .size = .5, .type = TV_IMPACT_AIR};
+                tv_effects_add(effects, &impact);
+                tv_effects_step(effects, .2);
+                for (int particles = 0; particles < 2; ++particles) {
+                    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
+                        || !draw_flight_view(renderer, terrain, textures, sky, models, &objects,
+                            pickup_models, &pickup_object_list, &surface_pickups, &eye, fighters, tanks,
+                            &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL,
+                            particles ? effects : NULL, gpu_terrain_enabled)
+                        || !tv_render_read_rgba(renderer, NULL, particles ? after : before, WIDTH * 4)) goto done;
+                }
+                pixels = 0;
+                for (p = 0; p < WIDTH * HEIGHT; ++p)
+                    if (memcmp(before + p * 4, after + p * 4, 3)) ++pixels;
+                if (pixels < 100) {
+                    fprintf(stderr, "GPU explosion not visible in scene: %zu pixels\n", pixels); goto done;
+                }
+                tv_effects_clear(effects);
+            }
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
@@ -2217,7 +2167,14 @@ load_level:
                 fprintf(stderr, "Tank did not aim and fire in rendering test\n"); goto done;
             }
         } else tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, TV_FLIGHT_START_SPEED);
-        if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)) goto done;
+        if (!draw_flight_view(renderer, terrain, textures, sky, models, &objects, pickup_models,
+                              &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots,
+                              third_person, NULL, NULL, third_person == 1, TV_SPACE_SURFACE, -1,
+                              NULL, NULL, NULL, effects, gpu_terrain_enabled)) goto done;
+        if (!gpu_scene) {
+            TvFlightCamera eye = third_person ? tv_flight_chase_camera(&camera) : camera;
+            if (!tv_effects_draw(effects, renderer, &eye)) goto done;
+        }
         if (!tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
             fprintf(stderr, "Cannot read second frame: %s\n", SDL_GetError()); goto done;
         }
@@ -2232,8 +2189,14 @@ load_level:
             size_t active = 0, shot_pixels = 0;
             for (p = 0; p < shots.count; ++p) active += shots.shots[p].active != 0;
             if (!active) { fprintf(stderr, "Enemy did not fire an active projectile\n"); goto done; }
-            if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
-                             fighters, tanks, &no_shots, third_person)) goto done;
+            if (!draw_flight_view(renderer, terrain, textures, sky, models, &objects, pickup_models,
+                                  &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &no_shots,
+                                  third_person, NULL, NULL, third_person == 1, TV_SPACE_SURFACE, -1,
+                                  NULL, NULL, NULL, effects, gpu_terrain_enabled)) goto done;
+            if (!gpu_scene) {
+                TvFlightCamera eye = third_person ? tv_flight_chase_camera(&camera) : camera;
+                if (!tv_effects_draw(effects, renderer, &eye)) goto done;
+            }
             if (!tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read projectile comparison frame: %s\n", SDL_GetError()); goto done;
             }
@@ -3379,7 +3342,7 @@ run_loop:
         TunnelDrawContext tunnel_scene = {
             .terrain = terrain, .models = models, .pickup_models = pickup_models, .enemy_models = tunnel_models,
             .pickup_objects = &pickup_object_list, .enemies = &tunnel_objects, .pickups = &tunnel_pickups,
-            .fighters = tunnel_fighters, .tanks = tunnel_tanks, .shots = &shots, .weapon = &weapon, .effects = effects,
+            .fighters = tunnel_fighters, .tanks = tunnel_tanks, .weapon = &weapon, .effects = effects,
             .player = &camera, .third_person = third_person
         };
         if (tunnel.active && third_person) tv_tunnel_constrain_camera(&tunnel, &effect_camera);
@@ -3393,6 +3356,7 @@ run_loop:
 #endif
         TunnelMouths mouths = {&tunnel, other_tunnels, tunnel_count,
             route.waypoint < mission.waypoint_count && mission.waypoints[route.waypoint].type == 5};
+        if (tunnel.active) tv_effects_projectiles(effects, &weapon, shots.shots, shots.count, terrain);
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
                                                     draw_tunnel_contents, &tunnel_scene)
                           : !draw_flight_view(renderer, terrain, textures, sky, models, &objects,
@@ -3401,7 +3365,7 @@ run_loop:
                                 cinematic ? cinema.ship_visible : third_person == 1, world_space,
                                 cave_boss_id(&mission, &route, world_space),
                                 draw_surface_tunnel_mouths, &mouths,
-                                cinematic || !gpu_scene ? NULL : &weapon, gpu_terrain_enabled)) goto done;
+                                cinematic ? NULL : &weapon, effects, gpu_terrain_enabled)) goto done;
         if (check_performance && performance_frames >= 10)
             performance_scene += SDL_GetPerformanceCounter() - phase;
         if (check_performance) phase = SDL_GetPerformanceCounter();
@@ -3416,7 +3380,7 @@ run_loop:
                 fprintf(stderr, "Cannot draw departure flash: %s\n", SDL_GetError()); goto done;
             }
         }
-        if ((!tunnel.active && !tv_effects_draw(effects, renderer, &effect_camera))
+        if ((!tunnel.active && !gpu_scene && !tv_effects_draw(effects, renderer, &effect_camera))
             || (!cinematic && (tunnel.active || gpu_scene
                 ? !tv_draw_player_sight(renderer, &camera, &effect_camera, &sight, sight_palette,
                                      sight_enabled && health.shields > 0, sight_time)

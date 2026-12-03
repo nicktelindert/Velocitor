@@ -41,6 +41,13 @@ This separation is still evolving. Normal rendering requires Vulkan; software
 rendering is for automated checks. Music uses libopenmpt and the SDL3 audio mixer.
 GPU object models are submitted once per object within the terrain window;
 the depth buffer handles terrain occlusion. The software path retains tile slicing.
+Explosion particles use the reusable simulation in `src/photex/particle/`;
+procedural animated flame sprites share an atlas with the smoke and sparks.
+Player energy bolts and enemy shots use particles synchronized with the
+gameplay projectiles; missiles retain their models with particle exhaust.
+The outdoor GPU path blends them against scene depth without writing depth,
+after ambient occlusion and fog (the particles themselves are not fogged).
+Tunnel and software rendering retain their existing sliced/ordered paths.
 Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
 only tiles in the terrain window are submitted. Original terrain, caves and the
 software renderer use the existing dynamic path. The dynamic path also preserves

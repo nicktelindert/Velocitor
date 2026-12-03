@@ -86,6 +86,9 @@ int tv_flight_fog_atlas_polygon(TvFlightBatch *batch, unsigned texture_index,
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color);
+int tv_flight_particle_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
+                               const TvFlightCamera *camera, const TvFlightVertex *points,
+                               size_t count, SDL_Color color);
 int tv_flight_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
                             const TvFlightCamera *camera, const TvFlightVertex *points,
                             size_t count, SDL_Color color);
