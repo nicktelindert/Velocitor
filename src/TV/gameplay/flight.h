@@ -66,7 +66,7 @@ typedef struct {
 #define TV_FLIGHT_MAX_SPEED (1.0115 * 65535.0 / 65536.0)
 #define TV_FLIGHT_SPEED_CHANGE_RATE 1.0115
 #define TV_FLIGHT_SURFACE_CLEARANCE 0.4
-#define TV_FLIGHT_TERRAIN_RADIUS 5
+#define TV_FLIGHT_TERRAIN_RADIUS 10
 #define TV_GAME_SECOND 0.98864
 
 void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);

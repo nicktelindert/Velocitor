@@ -216,12 +216,12 @@ int main(void)
     CHECK(terrain != NULL);
     {
         TvFlightCamera window = {.x = 0.25, .z = 255.75};
-        CHECK(tv_flight_tile_in_window(&window, -5, 250));
-        CHECK(tv_flight_tile_in_window(&window, 5, 260));
-        CHECK(!tv_flight_tile_in_window(&window, -6, 255));
-        CHECK(!tv_flight_tile_in_window(&window, 6, 255));
-        CHECK(!tv_flight_tile_in_window(&window, 0, 249));
-        CHECK(!tv_flight_tile_in_window(&window, 0, 261));
+        CHECK(tv_flight_tile_in_window(&window, -10, 245));
+        CHECK(tv_flight_tile_in_window(&window, 10, 265));
+        CHECK(!tv_flight_tile_in_window(&window, -11, 255));
+        CHECK(!tv_flight_tile_in_window(&window, 11, 255));
+        CHECK(!tv_flight_tile_in_window(&window, 0, 244));
+        CHECK(!tv_flight_tile_in_window(&window, 0, 266));
     }
     {
         TvFlightCamera right = {.y = 10}, left = right;

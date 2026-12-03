@@ -867,11 +867,14 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
     tunnel->portals.portals[0].entrance[2] = 3 * 1048576;
     tunnel->portals.portals[0].exit_mode = 0;
     tunnel->tunnel.segments[0].start_rx = tunnel->tunnel.segments[0].start_ry = 3072;
-    for (test = 0; test < 3; ++test) {
+    for (test = 0; test < 5; ++test) {
         TvFlightCamera eye = {.y = 1.5, .pitch = -.4636476090008061, .width = width, .height = height};
         size_t colored = 0, p;
+        int distance = test < 3 ? 3 : test == 3 ? 8 : 11;
+        tunnel->portals.portals[0].entrance[2] = distance * 1048576;
+        if (test >= 3) eye.pitch = atan(-eye.y / distance);
         memset(terrain->heights, 0, sizeof(terrain->heights));
-        if (test) memset(terrain->heights + (test == 1 ? 2 : 5) * 256, 128, 256);
+        if (test == 1 || test == 2) memset(terrain->heights + (test == 1 ? 2 : 5) * 256, 128, 256);
         if (!draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
                                &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1,
                                draw_surface_tunnel_mouths, &mouths, NULL)
@@ -879,7 +882,8 @@ static int check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_
         for (p = 0; p < (size_t)width * height; ++p)
             colored += pixels[4 * p] == 251 && pixels[4 * p + 1] == 1 && pixels[4 * p + 2] == 253;
         printf("Portal occlusion %d: %zu visible pixels\n", test, colored);
-        if ((test == 1 && colored) || (test != 1 && colored < 100)) {
+        if (((test == 1 || test == 4) && colored)
+            || ((test == 0 || test == 2 || test == 3) && colored < (test == 3 ? 10 : 100))) {
             fprintf(stderr, "Tunnel mouth visibility did not respect foreground terrain\n"); goto done;
         }
     }
@@ -985,7 +989,8 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     if (!reference || !pixels || !background_pixels) {
         fprintf(stderr, "Cannot allocate model occlusion check\n"); goto done;
     }
-    for (int kind = 0; kind < 2; ++kind) for (int test = 0; test < 18; ++test) {
+    for (int kind = 0; kind < 2; ++kind) for (int test = 0; test < 20; ++test) {
+        if (!kind && test >= 18) continue;
         double radius = kind ? largest : tv_model_scene_player_radius(models);
         double angle = test * 6.283185307179586 / 8;
         double center = test < 8 ? .995 : 1.005;
@@ -1003,10 +1008,10 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         }
         memset(terrain->heights, 0, sizeof(terrain->heights));
         if (test >= 16) {
-            ship.x = .5; ship.z = 3.25;
+            ship.x = .5; ship.z = test < 18 ? 3.25 : test == 18 ? 8.25 : 12.25;
             eye.x = .5; eye.y = 1.5; eye.z = .25; eye.yaw = 0;
             eye.pitch = atan((ship.y - eye.y) / (ship.z - eye.z));
-            memset(terrain->heights + (test == 16 ? 2 : 5) * 256, 255, 256);
+            if (test < 18) memset(terrain->heights + (test == 16 ? 2 : 5) * 256, 255, 256);
         }
         pose = (TvFighter){.enabled = 1, .x = ship.x, .y = ship.y, .z = ship.z,
                            .yaw = ship.yaw};
@@ -1033,7 +1038,7 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         printf("Surface model %s, view %d: %zu/%zu visible, %zu changed pixels\n",
                kind ? objects->definitions[object.definition].model : "SHIP", test, visible, expected, changed);
         if (expected < (test >= 16 ? 5 : 100)
-            || (test == 16 ? changed != 0 : expected - visible > expected / 100 + 1)) {
+            || (test == 16 || test == 19 ? changed != 0 : expected - visible > expected / 100 + 1)) {
             fprintf(stderr, "Model visibility did not respect terrain tile boundaries\n"); goto done;
         }
     }

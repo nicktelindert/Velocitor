@@ -41,6 +41,8 @@ This separation is still evolving. Normal rendering requires Vulkan; software
 rendering is for automated checks. Music uses libopenmpt and the SDL3 audio mixer.
 GPU object models are submitted once per object within the terrain window;
 the depth buffer handles terrain occlusion. The software path retains tile slicing.
+The outdoor terrain and object window extends ten tiles from the camera in each
+horizontal direction; cave and tunnel draw ranges are unchanged.
 Format and behavior research references:
 [independent engine analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md)
 and [model-format reader](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/src/bin.js).
