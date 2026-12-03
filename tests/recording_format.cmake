@@ -1,23 +1,50 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef suffix)
 set(output "${OUTPUT_DIR}/recording-format-${suffix}.webm")
+set(pixels "${OUTPUT_DIR}/recording-format-${suffix}.rgb")
 if(EXISTS "${output}")
     message(FATAL_ERROR "Recording test output already exists: ${output}")
 endif()
 
-execute_process(COMMAND "${RECORDER}" "${output}" RESULT_VARIABLE recorded)
+if(RGBA_TARGET)
+    execute_process(COMMAND "${RECORDER}" --rgba-target "${output}" RESULT_VARIABLE recorded)
+else()
+    execute_process(COMMAND "${RECORDER}" "${output}" RESULT_VARIABLE recorded)
+endif()
 if(NOT recorded EQUAL 0)
     message(FATAL_ERROR "Recording test failed: ${recorded}")
 endif()
-execute_process(COMMAND "${FFPROBE}" -v error
-    -show_entries "stream=codec_name,codec_type,width,height,r_frame_rate,sample_rate,channels:format=format_name"
+execute_process(COMMAND "${FFPROBE}" -v error -count_frames
+    -show_entries "stream=codec_name,codec_type,width,height,r_frame_rate,sample_rate,channels,nb_read_frames:format=format_name"
     -of flat "${output}" RESULT_VARIABLE probed OUTPUT_VARIABLE metadata ERROR_VARIABLE error)
-file(REMOVE "${output}")
 if(NOT probed EQUAL 0)
     message(FATAL_ERROR "Cannot inspect recording: ${error}")
 endif()
+execute_process(COMMAND "${FFMPEG}" -v error -i "${output}" -an
+    -vf "select=eq(n\\,0)+eq(n\\,60)+eq(n\\,119),scale=1:1,format=rgb24"
+    -fps_mode passthrough -f rawvideo -y "${pixels}"
+    RESULT_VARIABLE decoded ERROR_VARIABLE error)
+file(REMOVE "${output}")
+if(NOT decoded EQUAL 0)
+    message(FATAL_ERROR "Cannot decode recorded frames: ${error}")
+endif()
+file(READ "${pixels}" frame_pixels HEX)
+file(REMOVE "${pixels}")
+string(LENGTH "${frame_pixels}" pixel_length)
+if(NOT pixel_length EQUAL 18)
+    message(FATAL_ERROR "Expected three RGB frames, got: ${frame_pixels}")
+endif()
+string(SUBSTRING "${frame_pixels}" 0 2 first_red)
+string(SUBSTRING "${frame_pixels}" 6 2 middle_red)
+string(SUBSTRING "${frame_pixels}" 12 2 last_red)
+math(EXPR first_red "0x${first_red}")
+math(EXPR middle_red "0x${middle_red}")
+math(EXPR last_red "0x${last_red}")
+if(first_red GREATER 15 OR middle_red LESS 105 OR middle_red GREATER 135 OR last_red LESS 220)
+    message(FATAL_ERROR "Recorded frames are missing or out of order: ${frame_pixels}")
+endif()
 foreach(expected
         "codec_name=\"vp9\"" "codec_type=\"video\"" "width=160" "height=120"
-        "r_frame_rate=\"60/1\"" "codec_name=\"opus\"" "codec_type=\"audio\""
+        "r_frame_rate=\"60/1\"" "nb_read_frames=\"120\"" "codec_name=\"opus\"" "codec_type=\"audio\""
         "sample_rate=\"48000\"" "channels=2" "format_name=\"matroska,webm\"")
     string(FIND "${metadata}" "${expected}" found)
     if(found EQUAL -1)

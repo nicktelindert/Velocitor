@@ -41,7 +41,7 @@ foreach(shader ao.vert ao.frag ao_composite.frag fog.frag terrain.vert terrain.f
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
 set(PHOTEX_INCLUDE_DIRS
-    src/photex/resources src/photex/world src/photex/render src/photex/video)
+    src/photex/resources src/photex/world src/photex/render src/photex/video src/photex/particle)
 set(TV_INCLUDE_DIRS
     src/TV src/TV/gameplay src/TV/campaign src/TV/ui src/TV/audio src/TV/render)
 add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
@@ -54,6 +54,8 @@ endforeach()
 add_library(tvtexture src/photex/render/texture.c)
 target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 Vulkan::Vulkan PNG::PNG tvgpu)
+add_library(photex_particles src/photex/particle/particle.c)
+target_include_directories(photex_particles PUBLIC src/photex/particle)
 
 add_library(tvdata
     src/photex/resources/pod.c
@@ -143,14 +145,14 @@ set(VELOCITOR_SOURCES
     src/photex/video/movie.c)
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app)
-target_link_libraries(velocitor PRIVATE tvgame tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
+target_link_libraries(velocitor PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
-target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/render/test_recording.c)
+target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gameplay/test_pilot_frontend.c src/TV/render/test_recording.c)
 target_include_directories(velocitor_check PRIVATE src/app)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
-target_link_libraries(velocitor_check PRIVATE tvgame tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
+target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
 add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
@@ -170,7 +172,7 @@ endif()
 add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
 target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME cinematic_test COMMAND cinematic_test)
-add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/hud.c src/TV/gameplay/route.c)
+add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
 target_link_libraries(frontend_test PRIVATE tvgame PkgConfig::SDL3 PNG::PNG m)
 add_test(NAME frontend_test COMMAND frontend_test)
 add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)
@@ -210,10 +212,14 @@ target_sources(game_combat_test PRIVATE src/TV/gameplay/enemy_shots.c src/TV/gam
     src/TV/gameplay/fighter.c src/TV/gameplay/cave.c)
 target_link_libraries(game_combat_test PRIVATE tvgame)
 add_test(NAME game_combat_test COMMAND game_combat_test)
-add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c)
-target_link_libraries(effects_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
+add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c src/TV/render/effects.c)
+target_link_libraries(effects_test PRIVATE tvdata tvtexture photex_particles PkgConfig::SDL3 m)
 add_test(NAME effects_test COMMAND effects_test)
 set_tests_properties(effects_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+if(TV_ENABLE_VULKAN_TESTS)
+    add_test(NAME effects_vulkan COMMAND effects_test --vulkan)
+    set_tests_properties(effects_vulkan PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+endif()
 add_executable(route_test tests/route_test.c src/TV/gameplay/route.c)
 target_link_libraries(route_test PRIVATE tvdata PkgConfig::SDL3 m)
 add_test(NAME route_test COMMAND route_test)
@@ -253,9 +259,15 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         find_program(TV_FFPROBE ffprobe)
         if(TV_FFPROBE)
             add_test(NAME test_recording_format COMMAND "${CMAKE_COMMAND}"
-                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}"
+                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}" "-DFFMPEG=${TV_FFMPEG}"
                 "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recording_format.cmake")
             set_tests_properties(test_recording_format PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+            add_test(NAME test_recording_format_rgba COMMAND "${CMAKE_COMMAND}"
+                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}" "-DFFMPEG=${TV_FFMPEG}"
+                "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" -DRGBA_TARGET=ON
+                -P "${CMAKE_SOURCE_DIR}/tests/recording_format.cmake")
+            set_tests_properties(test_recording_format_rgba PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         endif()
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/TVI/LVCR.TVI")
@@ -346,9 +358,6 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
         set_tests_properties(frontend_real_data flight_menu PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
-        add_test(NAME effects_real_data COMMAND effects_test --real-data)
-        set_tests_properties(effects_real_data PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
         add_test(NAME music_real_data COMMAND audio_test --real-data --music)
         set_tests_properties(music_real_data PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")

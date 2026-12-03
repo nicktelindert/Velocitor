@@ -7,6 +7,10 @@ underground tunnels, with a refreshed interface and optional enhanced textures.
 This is an independent, open-source project, not an official release or a
 product endorsed by the original game's rights holders.
 
+## Gameplay
+
+[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=nKZ54SLXNcw).
+
 ## Screenshots
 
 Captured with optional Enhanced textures enabled. Select an image to view it
@@ -94,7 +98,7 @@ are helpful.
 
 ## License
 
-Velocitor's own code, including Photex, is available under the
+Velocitor's own code, including the re-implementation of Photex, is available under the
 [MIT License](LICENSE). Original Terminal Velocity content remains the property
 of its respective rights holders and is not covered by this license.
 External software and AI models have their own terms; see

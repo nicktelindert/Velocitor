@@ -19,12 +19,14 @@ int main(int argc, char **argv)
     SDL_Renderer *renderer;
     TvAudio *audio;
     TvTestRecording *recording;
+    SDL_Surface *target = NULL;
     char temporary[4096];
     char temporary_output[4128];
     const char *output;
     int movie_test = argc > 1 && !strcmp(argv[1], "--movie");
-    CHECK(argc == 1 || argc == 2 || (movie_test && argc == 3));
-    if (argc == 1 || (movie_test && argc == 2)) {
+    int rgba_target = argc > 1 && !strcmp(argv[1], "--rgba-target");
+    CHECK(argc == 1 || argc == 2 || ((movie_test || rgba_target) && argc == 3));
+    if (argc == 1 || ((movie_test || rgba_target) && argc == 2)) {
         const char *directory = getenv("TMPDIR");
         if (!directory || !*directory) directory = "/tmp";
         CHECK(snprintf(temporary, sizeof(temporary), "%s/velocitor-recording-test-XXXXXX", directory)
@@ -35,12 +37,21 @@ int main(int argc, char **argv)
         FILE *existing = fopen(temporary_output, "wb");
         CHECK(existing != NULL && fclose(existing) == 0);
         output = temporary_output;
-    } else output = argv[movie_test ? 2 : 1];
+    } else output = argv[movie_test || rgba_target ? 2 : 1];
     CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO));
     window = SDL_CreateWindow("recording test", 160, 120, SDL_WINDOW_HIDDEN);
     CHECK(window != NULL);
-    renderer = SDL_CreateRenderer(window, "software");
+    if (rgba_target) {
+        target = SDL_CreateSurface(160, 120, SDL_PIXELFORMAT_RGBA32);
+        CHECK(target != NULL);
+        renderer = SDL_CreateSoftwareRenderer(target);
+    } else renderer = SDL_CreateRenderer(window, "software");
     CHECK(renderer != NULL);
+    if (rgba_target) {
+        SDL_Surface *surface = SDL_RenderReadPixels(renderer, NULL);
+        CHECK(surface != NULL && surface->format == SDL_PIXELFORMAT_RGBA32);
+        SDL_DestroySurface(surface);
+    }
     audio = tv_audio_load("TV/STARTUP.POD");
     CHECK(audio != NULL);
     CHECK(tv_audio_start_music(audio, "TV/CDROM.POD", "ARTIC.LVL"));
@@ -112,10 +123,44 @@ int main(int argc, char **argv)
         *separator = '\0';
         CHECK(rmdir(files.gl_pathv[0]) == 0);
         globfree(&files);
+
+        char fake_ffmpeg[4128];
+        CHECK(snprintf(fake_ffmpeg, sizeof(fake_ffmpeg), "%s/ffmpeg", temporary) < (int)sizeof(fake_ffmpeg));
+        FILE *fake = fopen(fake_ffmpeg, "w");
+        CHECK(fake != NULL);
+        CHECK(fputs("#!/bin/sh\nfor arg do\n  if [ \"$arg\" = -n ]; then exit 1; fi\ndone\nexit 0\n", fake) >= 0);
+        CHECK(fclose(fake) == 0 && chmod(fake_ffmpeg, 0700) == 0);
+        environment = getenv("PATH");
+        saved_path = environment ? strdup(environment) : NULL;
+        CHECK(!environment || saved_path);
+        environment = getenv("TMPDIR");
+        saved_tmpdir = environment ? strdup(environment) : NULL;
+        CHECK(!environment || saved_tmpdir);
+        CHECK(setenv("PATH", temporary, 1) == 0 && setenv("TMPDIR", temporary, 1) == 0);
+        recording = tv_test_recording_open(output, renderer, audio);
+        CHECK(recording != NULL);
+        for (int i = 0; i < 20; ++i) {
+            if (!tv_test_recording_frame(recording)) break;
+        }
+        CHECK(!tv_test_recording_close(recording));
+        CHECK((saved_path ? setenv("PATH", saved_path, 1) : unsetenv("PATH")) == 0);
+        CHECK((saved_tmpdir ? setenv("TMPDIR", saved_tmpdir, 1) : unsetenv("TMPDIR")) == 0);
+        free(saved_path);
+        free(saved_tmpdir);
+        CHECK(access(output, F_OK) != 0 && unlink(fake_ffmpeg) == 0);
+        files = (glob_t){0};
+        CHECK(glob(pattern, 0, NULL, &files) == 0 && files.gl_pathc == 1);
+        CHECK(unlink(files.gl_pathv[0]) == 0);
+        separator = strrchr(files.gl_pathv[0], '/');
+        CHECK(separator != NULL);
+        *separator = '\0';
+        CHECK(rmdir(files.gl_pathv[0]) == 0);
+        globfree(&files);
         CHECK(rmdir(temporary) == 0);
     }
     tv_audio_free(audio);
     SDL_DestroyRenderer(renderer);
+    SDL_DestroySurface(target);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return 0;

@@ -64,6 +64,7 @@ typedef struct {
 #define TV_FLIGHT_START_SPEED (0.5 * 1.0115)
 #define TV_FLIGHT_MIN_SPEED (0.25 * 1.0115)
 #define TV_FLIGHT_MAX_SPEED (1.0115 * 65535.0 / 65536.0)
+#define TV_FLIGHT_AFTERBURNER_SPEED (3.0 * 1.0115)
 #define TV_FLIGHT_SPEED_CHANGE_RATE 1.0115
 #define TV_FLIGHT_SURFACE_CLEARANCE 0.4
 #define TV_FLIGHT_TERRAIN_RADIUS 10
@@ -86,6 +87,9 @@ int tv_flight_fog_atlas_polygon(TvFlightBatch *batch, unsigned texture_index,
 int tv_flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                       const TvFlightCamera *camera, const TvFlightVertex *points,
                       size_t count, SDL_Color color);
+int tv_flight_particle_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
+                               const TvFlightCamera *camera, const TvFlightVertex *points,
+                               size_t count, SDL_Color color);
 int tv_flight_polygon_batch(TvFlightBatch *batch, SDL_Texture *texture,
                             const TvFlightCamera *camera, const TvFlightVertex *points,
                             size_t count, SDL_Color color);

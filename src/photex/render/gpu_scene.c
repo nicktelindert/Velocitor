@@ -20,17 +20,19 @@
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
 
+enum { DRAW_POLYGON, DRAW_TERRAIN, DRAW_PARTICLE };
+
 typedef struct {
     SDL_Texture *texture;
     Uint32 first, count;
-    int terrain;
+    int kind;
 } Draw;
 
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
     SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
-    SDL_GPUGraphicsPipeline *terrain_pipeline;
+    SDL_GPUGraphicsPipeline *terrain_pipeline, *particle_pipeline;
     SDL_GPUSampler *sampler;
     SDL_GPUTexture *depth, *normal, *ao;
     SDL_Texture *color, *composite, *fogged, *white;
@@ -232,6 +234,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         .target_info = {colors, SDL_arraysize(colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
     };
     scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    pipeline.depth_stencil_state.enable_depth_write = false;
+    pipeline.target_info.num_color_targets = 1;
+    scene->particle_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    pipeline.depth_stencil_state.enable_depth_write = true;
+    pipeline.target_info.num_color_targets = SDL_arraysize(colors);
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
     shader.code = (const Uint8 *)tv_terrain_vert_shader;
@@ -275,7 +282,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
         sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    if (!scene->pipeline || !scene->terrain_pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
+    if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -311,6 +318,7 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->transfer);
     if (scene->sampler) SDL_ReleaseGPUSampler(scene->device, scene->sampler);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
+    if (scene->particle_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->particle_pipeline);
     if (scene->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_pipeline);
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
@@ -421,8 +429,8 @@ int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *
     return 1;
 }
 
-int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
-                          const TvGpuVertex *vertices, size_t count)
+static int queue_polygon(TvGpuScene *scene, SDL_Texture *texture,
+                         const TvGpuVertex *vertices, size_t count, int kind)
 {
     size_t needed = count >= 3 ? (count - 2) * 3 : 0;
     if (!scene->active || !needed || count > 32
@@ -448,9 +456,9 @@ int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
         scene->draws = grown; scene->draw_capacity = capacity;
     }
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
-    if (!draw || draw->terrain || draw->texture != texture) {
+    if (!draw || draw->kind != kind || draw->texture != texture) {
         draw = &scene->draws[scene->draw_count++];
-        *draw = (Draw){texture, (Uint32)scene->vertex_count, 0, 0};
+        *draw = (Draw){texture, (Uint32)scene->vertex_count, 0, kind};
     }
     for (size_t i = 1; i + 1 < count; ++i) {
         scene->vertices[scene->vertex_count++] = vertices[0];
@@ -459,6 +467,18 @@ int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
     }
     draw->count += (Uint32)needed;
     return 1;
+}
+
+int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
+                          const TvGpuVertex *vertices, size_t count)
+{
+    return queue_polygon(scene, texture, vertices, count, DRAW_POLYGON);
+}
+
+int tv_gpu_scene_particle(TvGpuScene *scene, SDL_Texture *texture,
+                          const TvGpuVertex *vertices, size_t count)
+{
+    return queue_polygon(scene, texture, vertices, count, DRAW_PARTICLE);
 }
 
 void tv_gpu_scene_terrain_clear(TvGpuScene *scene)
@@ -551,9 +571,9 @@ int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned 
         scene->draw_capacity = capacity;
     }
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
-    if (draw && draw->terrain && draw->texture == texture && draw->first + draw->count == first)
+    if (draw && draw->kind == DRAW_TERRAIN && draw->texture == texture && draw->first + draw->count == first)
         draw->count += vertices_per_tile;
-    else scene->draws[scene->draw_count++] = (Draw){texture, (Uint32)first, vertices_per_tile, 1};
+    else scene->draws[scene->draw_count++] = (Draw){texture, (Uint32)first, vertices_per_tile, DRAW_TERRAIN};
     scene->terrain_drawn = 1;
     return 1;
 }
@@ -614,11 +634,12 @@ int tv_gpu_scene_end(TvGpuScene *scene)
     int terrain_bound = -1;
     for (size_t i = 0; i < scene->draw_count; ++i) {
         const Draw *draw = &scene->draws[i];
-        if (terrain_bound != draw->terrain) {
-            SDL_GPUBufferBinding binding = {.buffer = draw->terrain ? scene->terrain_buffer : scene->buffer};
-            SDL_BindGPUGraphicsPipeline(pass, draw->terrain ? scene->terrain_pipeline : scene->pipeline);
+        if (draw->kind == DRAW_PARTICLE) continue;
+        if (terrain_bound != draw->kind) {
+            SDL_GPUBufferBinding binding = {.buffer = draw->kind ? scene->terrain_buffer : scene->buffer};
+            SDL_BindGPUGraphicsPipeline(pass, draw->kind ? scene->terrain_pipeline : scene->pipeline);
             SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-            terrain_bound = draw->terrain;
+            terrain_bound = draw->kind;
         }
         SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
         SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
@@ -680,6 +701,32 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
         result = scene->fogged;
+    }
+    for (size_t i = 0; i < scene->draw_count; ++i) {
+        if (scene->draws[i].kind != DRAW_PARTICLE) continue;
+        SDL_GPUColorTargetInfo target = {
+            .texture = native_texture(result), .load_op = SDL_GPU_LOADOP_LOAD,
+            .store_op = SDL_GPU_STOREOP_STORE
+        };
+        SDL_GPUDepthStencilTargetInfo particle_depth = {
+            .texture = scene->depth, .load_op = SDL_GPU_LOADOP_LOAD,
+            .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+            .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE
+        };
+        pass = SDL_BeginGPURenderPass(commands, &target, 1, &particle_depth);
+        if (!pass) goto done;
+        SDL_GPUBufferBinding binding = {.buffer = scene->buffer};
+        SDL_BindGPUGraphicsPipeline(pass, scene->particle_pipeline);
+        SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+        for (; i < scene->draw_count; ++i) {
+            const Draw *draw = &scene->draws[i];
+            if (draw->kind != DRAW_PARTICLE) continue;
+            SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
+            SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+            SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
+        }
+        SDL_EndGPURenderPass(pass);
+        break;
     }
     ok = SDL_SubmitGPUCommandBuffer(commands);
     commands = NULL;

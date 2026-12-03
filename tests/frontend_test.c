@@ -3,6 +3,7 @@
 #include "frontend.h"
 #include "flight.h"
 #include "hud.h"
+#include "test_pilot.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -32,6 +33,118 @@ static void text_input(TvFrontend *f, const char *text)
     SDL_Event event = {.type = SDL_EVENT_TEXT_INPUT};
     event.text.text = text;
     tv_frontend_event(f, &event, 1280, 720);
+}
+
+static int automated_pilot_tests(void)
+{
+    TvObjectDefinition defs[2] = {{.attributes = {1}}, {.attributes = {1}}};
+    TvObject objects[2] = {{.definition = 0}, {.definition = 1}};
+    TvObjects scene = {.definitions = defs, .definition_count = 2,
+                       .objects = objects, .object_count = 2};
+    TvFrontend f;
+    SDL_Keycode code;
+    tv_frontend_init(&f, &scene);
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
+    f.time = 1.1;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
+    key(&f, SDLK_SPACE);
+    CHECK(f.screen == TV_FRONT_TITLE);
+    f.time = 2.1;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
+    key(&f, SDLK_SPACE);
+    CHECK(f.screen == TV_FRONT_MAIN);
+    f.time = 2.1;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
+    key(&f, SDLK_SPACE);
+    CHECK(f.screen == TV_FRONT_PLAY);
+    f.time = 2.1;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
+    key(&f, SDLK_SPACE);
+    CHECK(f.screen == TV_FRONT_EPISODES);
+    f.time = 2.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_DOWN);
+    key(&f, code);
+    CHECK(f.selection == 1);
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_DIFFICULTY && f.draft.episode == 1);
+    f.time = 2.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_PILOT && f.selection == 0);
+    f.time = 2.1;
+    text_input(&f, "TestPilot");
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_RETURN);
+    key(&f, code);
+    CHECK(f.selection == 1 && tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
+    f.time = 4.1;
+    text_input(&f, "Velocitor");
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_RETURN);
+    key(&f, code);
+    CHECK(f.selection == 2 && tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
+    f.time = 6.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE && key(&f, code) == TV_FRONT_NEW_GAME);
+    CHECK(f.screen == TV_FRONT_STORY && !strcmp(f.profile.name, "TestPilot")
+          && !strcmp(f.profile.callsign, "Velocitor"));
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_BRIEFING);
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_TACTICAL && f.report_object == 0);
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_TACTICAL && f.report_object == 1 && f.time == 0);
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE && key(&f, code) == TV_FRONT_RESUME);
+    CHECK(f.screen == TV_FRONT_FLIGHT && tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
+    f.has_next = 1;
+    tv_frontend_complete(&f, (TvDebrief){0});
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 0);
+    CHECK(code == SDLK_SPACE && key(&f, code) == TV_FRONT_NEXT_LEVEL);
+    f.has_next = 0;
+    f.closing = "Closing";
+    tv_frontend_complete(&f, (TvDebrief){0});
+    CHECK(f.screen == TV_FRONT_DEBRIEF);
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 1);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_CLOSING);
+    f.time = 5.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 1);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_MISSION_COMPLETE);
+    f.time = 1.1;
+    code = tv_test_pilot_frontend_key(&f, 1, 1);
+    CHECK(code == SDLK_SPACE);
+    key(&f, code);
+    CHECK(f.screen == TV_FRONT_END_MOVIE && tv_test_pilot_frontend_key(&f, 1, 1) == SDLK_UNKNOWN);
+    tv_frontend_movie_done(&f);
+    f.time = 10;
+    CHECK(f.screen == TV_FRONT_MAIN && tv_test_pilot_frontend_key(&f, 1, 1) == SDLK_UNKNOWN);
+    f.screen = TV_FRONT_PLAY;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 1) == SDLK_UNKNOWN);
+    f.screen = TV_FRONT_OUTRO;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 1) == SDLK_UNKNOWN);
+    return 0;
 }
 
 static int pilot_setup_tests(void)
@@ -95,6 +208,7 @@ static int pilot_setup_tests(void)
 
 static int state_tests(void)
 {
+    CHECK(!automated_pilot_tests());
     CHECK(!pilot_setup_tests());
     TvObjectDefinition defs[3] = {{.attributes = {1}}, {0}, {.attributes = {1}}};
     TvObject objects[4] = {{.definition = 1}, {.definition = 0},

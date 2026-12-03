@@ -5,8 +5,7 @@
 #include "effects.h"
 #include "game_pickup.h"
 
-enum { TV_PROJECTILE_PAC, TV_PROJECTILE_ION, TV_PROJECTILE_RTL,
-       TV_PROJECTILE_MISSILE, TV_PROJECTILE_MODELS };
+enum { TV_PROJECTILE_MISSILE, TV_PROJECTILE_MODELS };
 extern const char *const tv_game_projectile_models[TV_PROJECTILE_MODELS];
 
 void tv_game_apply_difficulty(TvObjects *objects, TvDifficulty difficulty);

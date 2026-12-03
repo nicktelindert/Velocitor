@@ -10,13 +10,9 @@ int tv_draw_player_projectiles(SDL_Renderer *renderer, TvModelScene *models,
     size_t i;
     for (i = 0; i < TV_PLAYER_SHOT_LIMIT; ++i) {
         const TvPlayerShot *p = &weapon->shots[i];
-        size_t model;
-        if (!p->active) continue;
-        model = p->ion ? TV_PROJECTILE_ION : p->gun == TV_GUN_RTL ? TV_PROJECTILE_RTL
-              : p->gun >= TV_GUN_MAM && p->gun <= TV_GUN_SWT ? TV_PROJECTILE_MISSILE : TV_PROJECTILE_PAC;
-        if (!tv_model_scene_draw_projectile(models, renderer, terrain, view, model, p->x, p->y, p->z,
-                                             p->ion ? view->yaw : p->yaw, p->ion ? view->pitch : p->pitch,
-                                             p->ion ? 0 : p->roll))
+        if (!p->active || p->gun < TV_GUN_MAM || p->gun > TV_GUN_SWT) continue;
+        if (!tv_model_scene_draw_projectile(models, renderer, terrain, view, TV_PROJECTILE_MISSILE,
+                                             p->x, p->y, p->z, p->yaw, p->pitch, p->roll))
             return 0;
     }
     return 1;
