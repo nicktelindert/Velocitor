@@ -400,6 +400,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             add_test(NAME flight_vulkan_menu COMMAND velocitor_check --check-menu --test-mode)
             add_test(NAME flight_vulkan_portal_occlusion COMMAND velocitor_check --check-portals --no-sound)
             add_test(NAME flight_vulkan_model_occlusion COMMAND velocitor_check --check-models --no-sound)
+            add_test(NAME flight_vulkan_alien_model_occlusion COMMAND velocitor_check --check-models --level alien.lvl --no-sound)
+            set_tests_properties(flight_vulkan_alien_model_occlusion PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             set_tests_properties(flight_vulkan_portal_occlusion flight_vulkan_model_occlusion PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
             set_tests_properties(frontend_vulkan flight_vulkan_menu PROPERTIES

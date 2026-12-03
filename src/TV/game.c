@@ -311,6 +311,11 @@ static int surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *cap
     int right = (int)floor(fmin(cx + range, x + radius));
     int top = (int)floor(fmax(cz - range, z - radius));
     int bottom = (int)floor(fmin(cz + range, z + radius));
+    /* GPU depth testing handles object/terrain occlusion without per-tile model slices. */
+    if (camera->gpu && kind == 1 && left <= right && top <= bottom) {
+        right = left;
+        bottom = top;
+    }
     for (int tz = top; tz <= bottom; ++tz) for (int tx = left; tx <= right; ++tx) {
         if (*count == *capacity) {
             size_t next = *capacity ? *capacity * 2 : 256;
@@ -456,6 +461,12 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightCamera slice = *camera;
         slice.clip_x_min = x0; slice.clip_x_max = x0 + 1;
         slice.clip_z_min = z0; slice.clip_z_max = z0 + 1;
+        if (view.gpu && items[i].is_object == 1) {
+            slice.clip_x_min = floor(camera->x) - range;
+            slice.clip_x_max = floor(camera->x) + range + 1;
+            slice.clip_z_min = floor(camera->z) - range;
+            slice.clip_z_max = floor(camera->z) + range + 1;
+        }
         if (items[i].is_object == 1) {
             TvFighter scratch;
             const TvFighter *pose = world_object_pose(terrain, objects, fighters, tanks,
@@ -946,6 +957,20 @@ static int check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     }
     object.definition = (int32_t)definition;
     if (!largest || !terrain || !SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
+    {
+        TvFlightCamera camera = {.x = .5, .z = .5, .gpu = tv_gpu_scene_get(renderer)};
+        TvFlightDrawItem *items = NULL;
+        size_t count = 0, capacity = 0;
+        int added = surface_item_add(&items, &count, &capacity, &camera, .5, .5, 2, 0, 1, 5);
+        size_t expected = camera.gpu ? 1 : 25;
+        if (added && count == expected)
+            added = surface_item_add(&items, &count, &capacity, &camera, 8, .5, 1, 0, 1, 5);
+        int valid = added && count == expected;
+        free(items);
+        if (!valid) {
+            fprintf(stderr, "Surface model window/slice selection failed\n"); goto done;
+        }
+    }
     *terrain = *source;
     /* This exact-pixel visibility test isolates occlusion from atmospheric extinction. */
     terrain->atmosphere.enabled = 0;
