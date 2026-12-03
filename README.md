@@ -49,6 +49,11 @@ real archives and performs a headless terrain-rendering test.
 `RelWithDebInfo` enables compiler optimizations while retaining debug symbols;
 use `Debug` instead when debugging without compiler optimizations.
 
+The build produces `velocitor` for normal play and `velocitor_check` for
+testing. Test options, including the test pilot, recording and `--test-mode`,
+are only available in `velocitor_check`. `CMAKE_BUILD_TYPE` controls compiler
+optimization and debug information for both executables.
+
 The build separates the pickup collision and storage mechanism (`photex_pickups`)
 from Terminal Velocity's campaign, pickup rules, weapon behavior, projectile
 model choices and combat orchestration (`tvgame`). The model renderer accepts
@@ -428,10 +433,11 @@ Vulkan rendering. A load/render success is not a full gameplay playthrough.
 
 The separately invoked pilot uses the normal menus, flight and weapon
 simulation, and engages nearby enemy aircraft. It does not run as part of the
-regular test suite:
+regular test suite. It uses the same saved Original/Enhanced texture choice
+and startup consent as the normal game:
 
 ```sh
-./build/velocitor_check --pilot --test-mode --record gameplay.mp4
+./build/velocitor_check --pilot --test-mode --record gameplay.webm
 ```
 
 Omit `--test-mode` to keep normal damage; the pilot stops if shields reach zero.
@@ -441,7 +447,8 @@ earlier levels. `--pilot-frame-limit 120` stops early with a failure status and,
 when recording, saves a partial video. The frame limit includes menu frames and,
 when recording, movie frames.
 
-Recording requires `ffmpeg` with H.264 (`libx264`) and AAC encoders. It writes
+Recording requires `ffmpeg` with VP9 (`libvpx-vp9`) and Opus (`libopus`)
+encoders. It writes WebM files (use the `.webm` extension) with
 1024x768 video at 60 fps with game music and effects, using temporary disk space
 for video and uncompressed audio. Audio is mixed into the recording rather than
 played live. Existing output files are not overwritten. The recording includes
@@ -519,7 +526,7 @@ consuming six fuel units per second; its engine sound currently plays at a fixed
 pitch rather than accelerating.
 There is no full stop or reverse in normal flight.
 
-For damage-free testing, run `./build/velocitor --test-mode`.
+For damage-free testing, run `./build/velocitor_check --test-mode`.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
 enemy damage and combat remain enabled. Test mode starts with 100 afterburner
 fuel units, shows an FPS counter and lets you collect Shield Restore even with

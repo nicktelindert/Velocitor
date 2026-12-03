@@ -3,10 +3,12 @@
 #include "render_readback.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -46,6 +48,35 @@ static int child_status(pid_t pid, const char *label)
     return 1;
 }
 
+static int check_encoder(int video)
+{
+    pid_t pid = fork();
+    if (pid < 0) {
+        fprintf(stderr, "Cannot check recording encoders: %s\n", strerror(errno));
+        return 0;
+    }
+    if (!pid) {
+        int input = open("/dev/null", O_RDONLY);
+        if (input < 0 || (input != STDIN_FILENO && dup2(input, STDIN_FILENO) < 0)) _exit(127);
+        if (input != STDIN_FILENO) close(input);
+        if (video)
+            execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error",
+                   "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "2x2",
+                   "-framerate", "60", "-i", "pipe:0", "-an", "-c:v", "libvpx-vp9",
+                   "-pix_fmt", "yuv420p", "-f", "null", "-", (char *)NULL);
+        else
+            execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error",
+                   "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0",
+                   "-c:a", "libopus", "-f", "null", "-", (char *)NULL);
+        _exit(127);
+    }
+    if (!child_status(pid, video ? "VP9 encoder check" : "Opus encoder check")) {
+        fprintf(stderr, "Recording requires ffmpeg with libvpx-vp9 and libopus encoders\n");
+        return 0;
+    }
+    return 1;
+}
+
 static void discard(TvTestRecording *recording)
 {
     if (recording->signal_saved) sigaction(SIGPIPE, &recording->old_sigpipe, NULL);
@@ -69,12 +100,17 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
     r->pipe_fd = -1;
     r->renderer = renderer;
     r->audio = audio;
+    size_t output_length = strlen(output);
+    if (output_length < 5 || strcasecmp(output + output_length - 5, ".webm")) {
+        fprintf(stderr, "Video output must have a .webm extension: %s\n", output); goto fail;
+    }
     if (lstat(output, &existing) == 0) {
         fprintf(stderr, "Video output already exists: %s\n", output); goto fail;
     }
     if (errno != ENOENT) {
         fprintf(stderr, "Cannot check video output %s: %s\n", output, strerror(errno)); goto fail;
     }
+    if (!check_encoder(1) || !check_encoder(0)) goto fail;
     r->output = strdup(output);
     if (!r->output || !audio || !SDL_GetCurrentRenderOutputSize(renderer, &r->width, &r->height)
         || r->width <= 0 || r->height <= 0 || (r->width & 1) || (r->height & 1)
@@ -93,7 +129,7 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
         fprintf(stderr, "Cannot create video temporary directory: %s\n", strerror(errno));
         r->directory[0] = 0; goto fail;
     }
-    snprintf(r->video_path, sizeof(r->video_path), "%s/video.mkv", r->directory);
+    snprintf(r->video_path, sizeof(r->video_path), "%s/video.webm", r->directory);
     snprintf(r->audio_path, sizeof(r->audio_path), "%s/audio.pcm", r->directory);
     r->audio_file = fopen(r->audio_path, "wb");
     if (!r->audio_file || pipe(fds) < 0) {
@@ -114,8 +150,9 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
         }
         execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error", "-n",
                "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", dimensions,
-               "-framerate", "60", "-i", "pipe:0", "-an", "-c:v", "libx264",
-               "-preset", "veryfast", "-pix_fmt", "yuv420p", r->video_path, (char *)NULL);
+               "-framerate", "60", "-i", "pipe:0", "-an", "-c:v", "libvpx-vp9",
+               "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1",
+               "-crf", "30", "-b:v", "0", "-pix_fmt", "yuv420p", r->video_path, (char *)NULL);
         _exit(127);
     }
     close(fds[0]); fds[0] = -1;
@@ -236,8 +273,8 @@ int tv_test_recording_close(TvTestRecording *r)
         else if (!mux) {
             execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
                    "-i", r->video_path, "-f", "s16le", "-ar", "44100", "-ac", "2",
-                   "-i", r->audio_path, "-c:v", "copy", "-c:a", "aac", "-shortest",
-                   "-movflags", "+faststart", "-f", "mp4", temp, (char *)NULL);
+                   "-i", r->audio_path, "-c:v", "copy", "-c:a", "libopus", "-b:a", "128k",
+                   "-shortest", "-f", "webm", temp, (char *)NULL);
             _exit(127);
         } else if (!child_status(mux, "Video muxer")) ok = 0;
     }

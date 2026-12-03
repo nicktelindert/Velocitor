@@ -143,6 +143,8 @@ set(VELOCITOR_SOURCES
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app)
 target_link_libraries(velocitor PRIVATE tvgame tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
+add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
+    "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
 target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/render/test_recording.c)
 target_include_directories(velocitor_check PRIVATE src/app)
@@ -245,6 +247,14 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME test_recording COMMAND test_recording_test)
         set_tests_properties(test_recording PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+        find_program(TV_FFPROBE ffprobe)
+        if(TV_FFPROBE)
+            add_test(NAME test_recording_format COMMAND "${CMAKE_COMMAND}"
+                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}"
+                "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recording_format.cmake")
+            set_tests_properties(test_recording_format PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+        endif()
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/TVI/LVCR.TVI")
             add_test(NAME test_recording_movie COMMAND test_recording_test --movie)
             set_tests_properties(test_recording_movie PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
@@ -268,6 +278,9 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
            AND EXISTS "${CMAKE_SOURCE_DIR}/TV/RETAIL2.VOX")
             add_test(NAME campaign_real_data COMMAND campaign_test --real-data)
             set_tests_properties(campaign_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            add_test(NAME pilot_texture_preferences COMMAND "${CMAKE_COMMAND}"
+                "-DVIEWER=$<TARGET_FILE:velocitor_check>" "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/pilot_texture_preferences.cmake")
             add_test(NAME campaign_level_compatibility COMMAND "${CMAKE_COMMAND}"
                 "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:velocitor_check>"
                 -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")

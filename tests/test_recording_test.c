@@ -18,6 +18,7 @@ int main(int argc, char **argv)
     TvAudio *audio;
     TvTestRecording *recording;
     char temporary[4096];
+    char temporary_output[4128];
     const char *output;
     int movie_test = argc > 1 && !strcmp(argv[1], "--movie");
     CHECK(argc == 1 || argc == 2 || (movie_test && argc == 3));
@@ -26,10 +27,12 @@ int main(int argc, char **argv)
         if (!directory || !*directory) directory = "/tmp";
         CHECK(snprintf(temporary, sizeof(temporary), "%s/velocitor-recording-test-XXXXXX", directory)
               < (int)sizeof(temporary));
-        int fd = mkstemp(temporary);
-        CHECK(fd >= 0);
-        CHECK(close(fd) == 0);
-        output = temporary;
+        CHECK(mkdtemp(temporary) != NULL);
+        CHECK(snprintf(temporary_output, sizeof(temporary_output), "%s/recording.webm", temporary)
+              < (int)sizeof(temporary_output));
+        FILE *existing = fopen(temporary_output, "wb");
+        CHECK(existing != NULL && fclose(existing) == 0);
+        output = temporary_output;
     } else output = argv[movie_test ? 2 : 1];
     CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO));
     window = SDL_CreateWindow("recording test", 160, 120, SDL_WINDOW_HIDDEN);
@@ -39,7 +42,8 @@ int main(int argc, char **argv)
     audio = tv_audio_load("TV/STARTUP.POD");
     CHECK(audio != NULL);
     CHECK(tv_audio_start_music(audio, "TV/CDROM.POD", "ARTIC.LVL"));
-    if (output == temporary) {
+    CHECK(tv_test_recording_open("unsupported.mp4", renderer, audio) == NULL);
+    if (output == temporary_output) {
         CHECK(tv_test_recording_open(output, renderer, audio) == NULL);
         CHECK(unlink(output) == 0);
     }
@@ -68,7 +72,7 @@ int main(int argc, char **argv)
         tv_movie_free(movie);
     }
     CHECK(tv_test_recording_close(recording));
-    if (output == temporary) CHECK(unlink(output) == 0);
+    if (output == temporary_output) CHECK(unlink(output) == 0 && rmdir(temporary) == 0);
     tv_audio_free(audio);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

@@ -1134,12 +1134,11 @@ int tv_game_run(int argc, char **argv)
     Uint64 last, fps_start;
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
+#ifdef TV_FLIGHT_CHECK
         if (!strcmp(argv[i], "--test-mode")) {
             test_mode = health.invulnerable = 1;
             afterburner.fuel = 100;
         }
-
-#ifdef TV_FLIGHT_CHECK
         else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
         else if (!strcmp(argv[i], "--pilot")) pilot_enabled = 1;
@@ -1191,8 +1190,11 @@ int tv_game_run(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-music")) no_music = 1;
         else if (!strcmp(argv[i], "--pod") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
-#endif
         else { fprintf(stderr, "Usage: %s [--test-mode]\n", argv[0]); goto done; }
+#else
+        fprintf(stderr, "Unknown option: %s\nUsage: %s\n", argv[i], argv[0]);
+        goto done;
+#endif
     }
     if (check_audio && (!check || no_sound || (!fighter_ai && !tank_ai))) {
         fprintf(stderr, "--check-audio requires --check, an AI option and sound enabled\n");
@@ -1327,7 +1329,7 @@ load_level:
         {
             int prepare = 1;
 #ifdef TV_FLIGHT_CHECK
-            prepare = texture_cache != NULL;
+            prepare = pilot_enabled || texture_cache != NULL;
 #endif
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
