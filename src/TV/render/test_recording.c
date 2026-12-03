@@ -1,9 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "test_recording.h"
-#include "render_readback.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { RECORD_FPS = 60, AUDIO_FRAMES = 44100 / RECORD_FPS };
+enum { RECORD_FPS = 60, AUDIO_FRAMES = 44100 / RECORD_FPS, VIDEO_QUEUE_SIZE = 4 };
 
 struct TvTestRecording {
     SDL_Renderer *renderer;
@@ -27,7 +27,61 @@ struct TvTestRecording {
     char directory[4096], video_path[4128], audio_path[4128];
     struct sigaction old_sigpipe;
     int signal_saved;
+    SDL_Thread *writer;
+    SDL_Mutex *mutex;
+    SDL_Condition *condition;
+    SDL_Surface *queue[VIDEO_QUEUE_SIZE];
+    int queue_head, queue_count, writer_done, writer_failed;
 };
+
+static int SDLCALL write_video_frames(void *userdata)
+{
+    TvTestRecording *r = userdata;
+    size_t size = (size_t)r->width * r->height * 4;
+    for (;;) {
+        SDL_LockMutex(r->mutex);
+        while (!r->queue_count && !r->writer_done) SDL_WaitCondition(r->condition, r->mutex);
+        if (!r->queue_count) { SDL_UnlockMutex(r->mutex); return 0; }
+        SDL_Surface *surface = r->queue[r->queue_head];
+        r->queue[r->queue_head] = NULL;
+        r->queue_head = (r->queue_head + 1) % VIDEO_QUEUE_SIZE;
+        --r->queue_count;
+        SDL_BroadcastCondition(r->condition);
+        SDL_UnlockMutex(r->mutex);
+
+        const unsigned char *pixels = surface->pixels;
+        int ok = 1;
+        if (surface->format != SDL_PIXELFORMAT_BGRA32 || surface->pitch != r->width * 4) {
+            ok = SDL_ConvertPixels(surface->w, surface->h, surface->format,
+                                   surface->pixels, surface->pitch,
+                                   SDL_PIXELFORMAT_BGRA32, r->pixels, r->width * 4);
+            pixels = r->pixels;
+        }
+        if (!ok) {
+            fprintf(stderr, "Cannot convert video frame: %s\n", SDL_GetError());
+        } else {
+            size_t offset = 0;
+            while (offset < size) {
+                ssize_t written = write(r->pipe_fd, pixels + offset, size - offset);
+                if (written < 0 && errno == EINTR) continue;
+                if (written <= 0) {
+                    fprintf(stderr, "Cannot write video frame: %s\n", strerror(errno));
+                    ok = 0;
+                    break;
+                }
+                offset += (size_t)written;
+            }
+        }
+        SDL_DestroySurface(surface);
+        if (!ok) {
+            SDL_LockMutex(r->mutex);
+            r->writer_failed = 1;
+            SDL_BroadcastCondition(r->condition);
+            SDL_UnlockMutex(r->mutex);
+            return 1;
+        }
+    }
+}
 
 static int child_status(pid_t pid, const char *label)
 {
@@ -61,7 +115,7 @@ static int check_encoder(int video)
         if (input != STDIN_FILENO) close(input);
         if (video)
             execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error",
-                   "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "2x2",
+                   "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", "2x2",
                    "-framerate", "60", "-i", "pipe:0", "-an", "-c:v", "libvpx-vp9",
                    "-pix_fmt", "yuv420p", "-f", "null", "-", (char *)NULL);
         else
@@ -87,6 +141,9 @@ static void discard(TvTestRecording *recording, int remove_files)
     }
     free(recording->pixels);
     free(recording->output);
+    for (int i = 0; i < VIDEO_QUEUE_SIZE; ++i) SDL_DestroySurface(recording->queue[i]);
+    SDL_DestroyCondition(recording->condition);
+    SDL_DestroyMutex(recording->mutex);
     free(recording);
 }
 
@@ -116,11 +173,17 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
     r->output = strdup(output);
     if (!r->output || !audio || !SDL_GetCurrentRenderOutputSize(renderer, &r->width, &r->height)
         || r->width <= 0 || r->height <= 0 || (r->width & 1) || (r->height & 1)
+        || r->width > INT_MAX / 4
         || (size_t)r->width > SIZE_MAX / 4 / (size_t)r->height) {
         fprintf(stderr, "Cannot initialize video dimensions, audio or output path\n"); goto fail;
     }
     r->pixels = malloc((size_t)r->width * r->height * 4);
     if (!r->pixels) { fprintf(stderr, "Cannot allocate video frame\n"); goto fail; }
+    r->mutex = SDL_CreateMutex();
+    r->condition = SDL_CreateCondition();
+    if (!r->mutex || !r->condition) {
+        fprintf(stderr, "Cannot initialize video frame queue: %s\n", SDL_GetError()); goto fail;
+    }
     if (!temporary || !*temporary) temporary = "/tmp";
     if (snprintf(r->directory, sizeof(r->directory), "%s/velocitor-record-XXXXXX", temporary)
         >= (int)sizeof(r->directory)) {
@@ -151,7 +214,7 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
             close(fds[0]);
         }
         execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error", "-n",
-               "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", dimensions,
+               "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", dimensions,
                "-framerate", "60", "-i", "pipe:0", "-an", "-c:v", "libvpx-vp9",
                "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1",
                "-crf", "30", "-b:v", "0", "-pix_fmt", "yuv420p", r->video_path, (char *)NULL);
@@ -160,6 +223,8 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
     close(fds[0]); fds[0] = -1;
     r->pipe_fd = fds[1]; fds[1] = -1;
     if (!tv_audio_pause(audio, 1)) goto fail;
+    r->writer = SDL_CreateThread(write_video_frames, "recording writer", r);
+    if (!r->writer) { fprintf(stderr, "Cannot start video writer: %s\n", SDL_GetError()); goto fail; }
     printf("Recording temporary video and audio in %s\n", r->directory);
     fflush(stdout);
     return r;
@@ -175,25 +240,36 @@ fail:
 
 static int record_frame(TvTestRecording *r, const Sint16 *samples)
 {
-    size_t size = (size_t)r->width * r->height * 4, offset = 0;
     int width, height;
+    SDL_Surface *surface;
     if (!SDL_GetCurrentRenderOutputSize(r->renderer, &width, &height)
-        || width != r->width || height != r->height
-        || !tv_render_read_rgba(r->renderer, NULL, r->pixels, r->width * 4)) {
+        || width != r->width || height != r->height) {
         fprintf(stderr, "Cannot read video frame or output size changed: %s\n", SDL_GetError());
         return 0;
     }
+    surface = SDL_RenderReadPixels(r->renderer, NULL);
+    if (!surface) {
+        fprintf(stderr, "Cannot read video frame: %s\n", SDL_GetError()); return 0;
+    }
+    if (surface->w != r->width || surface->h != r->height) {
+        fprintf(stderr, "Video frame dimensions changed\n"); SDL_DestroySurface(surface); return 0;
+    }
     if (fwrite(samples, sizeof(*samples), AUDIO_FRAMES * 2, r->audio_file) != AUDIO_FRAMES * 2) {
-        fprintf(stderr, "Cannot write recorded audio\n"); return 0;
+        fprintf(stderr, "Cannot write recorded audio\n"); SDL_DestroySurface(surface); return 0;
     }
-    while (offset < size) {
-        ssize_t written = write(r->pipe_fd, r->pixels + offset, size - offset);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) {
-            fprintf(stderr, "Cannot write video frame: %s\n", strerror(errno)); return 0;
-        }
-        offset += (size_t)written;
+    SDL_LockMutex(r->mutex);
+    while (r->queue_count == VIDEO_QUEUE_SIZE && !r->writer_failed)
+        SDL_WaitCondition(r->condition, r->mutex);
+    if (r->writer_failed) {
+        SDL_UnlockMutex(r->mutex);
+        SDL_DestroySurface(surface);
+        fprintf(stderr, "Video writer failed\n");
+        return 0;
     }
+    r->queue[(r->queue_head + r->queue_count) % VIDEO_QUEUE_SIZE] = surface;
+    ++r->queue_count;
+    SDL_SignalCondition(r->condition);
+    SDL_UnlockMutex(r->mutex);
     ++r->frames;
     return 1;
 }
@@ -253,6 +329,13 @@ int tv_test_recording_close(TvTestRecording *r)
     pid_t mux;
     char *temp;
     if (!r) return 1;
+    SDL_LockMutex(r->mutex);
+    r->writer_done = 1;
+    SDL_SignalCondition(r->condition);
+    SDL_UnlockMutex(r->mutex);
+    int writer_status;
+    SDL_WaitThread(r->writer, &writer_status);
+    if (writer_status) { fprintf(stderr, "Video writer failed\n"); ok = 0; }
     if (close(r->pipe_fd) < 0) {
         fprintf(stderr, "Cannot close video stream: %s\n", strerror(errno)); ok = 0;
     }

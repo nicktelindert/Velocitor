@@ -2314,26 +2314,14 @@ run_loop:
                 running = 0;
                 break;
             }
-            if (!pilot_finishing && ((front.screen == TV_FRONT_MAIN && front.time > 2)
-                || (front.screen == TV_FRONT_PLAY && front.time > 2)
-                || (front.screen == TV_FRONT_DEBRIEF && front.time > 5))) {
-                if (!frontend_check_key(SDLK_RETURN)) goto done;
-            }
-            if ((front.screen == TV_FRONT_EPISODES || front.screen == TV_FRONT_DIFFICULTY
-                || front.screen == TV_FRONT_PILOT)
-                && front.time > (front.screen == TV_FRONT_PILOT ? 2 * (front.selection + 1) : 2)) {
-                if (front.screen == TV_FRONT_EPISODES && (size_t)front.selection != campaign.episode) {
-                    if (!frontend_check_key(SDLK_DOWN)) goto done;
-                } else {
-                    if (front.screen == TV_FRONT_PILOT && front.selection < 2) {
-                        const char *field = front.selection ? front.draft.callsign : front.draft.name;
-                        if (!field[0] && !frontend_check_text(front.selection ? "Velocitor" : "TestPilot")) goto done;
-                    }
-                    if (!frontend_check_key(SDLK_RETURN)) goto done;
+            SDL_Keycode key = tv_test_pilot_frontend_key(&front, campaign.episode, pilot_finishing);
+            if (key != SDLK_UNKNOWN) {
+                if (front.screen == TV_FRONT_PILOT && front.selection < 2) {
+                    const char *field = front.selection ? front.draft.callsign : front.draft.name;
+                    if (!field[0] && !frontend_check_text(front.selection ? "Velocitor" : "TestPilot")) goto done;
                 }
+                if (!frontend_check_key(key)) goto done;
             }
-            if (pilot_finishing && front.screen == TV_FRONT_DEBRIEF && front.time > 5
-                && !frontend_check_key(SDLK_RETURN)) goto done;
         }
 #endif
         if (check_startup) {
@@ -2978,7 +2966,8 @@ run_loop:
                 || !tv_test_pilot_step(&pilot, &mission, &route,
                                        tunnel.active ? &tunnel_objects : &objects,
                                        tunnel.active ? tunnel_targets : weapon_targets,
-                                       tunnel.active ? tunnel_fighters : fighters, terrain,
+                                       tunnel.active ? tunnel_fighters : fighters,
+                                       tunnel.active ? tunnel_tanks : tanks, terrain,
                                        &tunnel, world_space, &camera, &flight_controls, speed, dt, &pilot_input)) goto done;
         }
 #endif
@@ -2995,6 +2984,9 @@ run_loop:
             actual_speed = tv_afterburner_step(&afterburner, speed,
                             (check_afterburner && surface_pickups.count == 1
                              && !surface_pickups.items[0].active)
+#ifdef TV_FLIGHT_CHECK
+                            || (pilot_enabled && pilot_input.afterburner)
+#endif
                             || keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT], health.shields > 0, dt);
             if (audio && was_active != afterburner.active) tv_audio_afterburner(audio, afterburner.active);
             if (was_active && !afterburner.active && !afterburner.unlimited && !afterburner.fuel)

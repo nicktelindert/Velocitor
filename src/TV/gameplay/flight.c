@@ -142,13 +142,13 @@ double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int
         burner->active = 1;
         burner->burn_clock = 0;
     }
-    if (burner->unlimited) return 3.0 * 1.0115;
+    if (burner->unlimited) return TV_FLIGHT_AFTERBURNER_SPEED;
     burner->burn_clock -= fmax(0, dt);
     while (burner->burn_clock <= 0 && burner->fuel > 0) {
         --burner->fuel;
         burner->burn_clock += 1.0 / 6.0;
     }
-    return 3.0 * 1.0115;
+    return TV_FLIGHT_AFTERBURNER_SPEED;
 }
 
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain)

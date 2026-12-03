@@ -88,12 +88,25 @@ the same surface; flat terrain stays flat.
 The experimental pilot navigates and fights but is not a verified campaign
 completion tool. `--pilot-level artic6.lvl` selects a campaign starting level;
 `--pilot-frame-limit 120` bounds a diagnostic run.
+It prioritizes mission objectives, fires at tanks and aircraft encountered along
+the route, and uses the afterburner on clear, aligned surface approaches after
+checking the faster path for obstacles.
+It advances menus and mission screens with Space, using Enter only for pilot
+name fields. Mission movies play normally. If a moving aircraft leaves no
+predicted safe path on the surface, the pilot retries without aircraft that do
+not cause player collisions, while still checking terrain and solid objects.
+In tunnels the equivalent retry still checks the tunnel walls and obstacles.
+If no collision-free tunnel path is predicted, the pilot warns and continues
+with its best evasive maneuver rather than ending the run; contact is still
+possible.
 
 Recording requires FFmpeg with `libvpx-vp9` and `libopus`. It includes startup
-and menus, records at 1024x768/60 fps, and mixes audio into the file rather than
-playing it live. Existing output files are not overwritten. Use a persistent
-`TMPDIR` with ample free space for long runs. The printed temporary directory
-retains `video.webm` and `audio.pcm` if finalization fails; recover with:
+and menus, records the drawable's actual resolution at 60 fps, and mixes audio
+into the file rather than playing it live. Frame encoding runs concurrently with
+rendering using a bounded queue; if the encoder cannot keep up, recording slows
+down instead of dropping frames. Existing output files are not overwritten. Use
+a persistent `TMPDIR` with ample free space for long runs. The printed temporary
+directory retains `video.webm` and `audio.pcm` if finalization fails; recover with:
 
 ```sh
 ffmpeg -n -i /path/to/video.webm -f s16le -ar 44100 -ac 2 \

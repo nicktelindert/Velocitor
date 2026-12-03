@@ -149,7 +149,7 @@ target_link_libraries(velocitor PRIVATE tvgame tvtexture photex_particles PkgCon
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
-target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/render/test_recording.c)
+target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gameplay/test_pilot_frontend.c src/TV/render/test_recording.c)
 target_include_directories(velocitor_check PRIVATE src/app)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
@@ -172,7 +172,7 @@ endif()
 add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
 target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME cinematic_test COMMAND cinematic_test)
-add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/hud.c src/TV/gameplay/route.c)
+add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
 target_link_libraries(frontend_test PRIVATE tvgame PkgConfig::SDL3 PNG::PNG m)
 add_test(NAME frontend_test COMMAND frontend_test)
 add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)
@@ -259,9 +259,15 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         find_program(TV_FFPROBE ffprobe)
         if(TV_FFPROBE)
             add_test(NAME test_recording_format COMMAND "${CMAKE_COMMAND}"
-                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}"
+                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}" "-DFFMPEG=${TV_FFMPEG}"
                 "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recording_format.cmake")
             set_tests_properties(test_recording_format PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+            add_test(NAME test_recording_format_rgba COMMAND "${CMAKE_COMMAND}"
+                "-DRECORDER=$<TARGET_FILE:test_recording_test>" "-DFFPROBE=${TV_FFPROBE}" "-DFFMPEG=${TV_FFMPEG}"
+                "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" -DRGBA_TARGET=ON
+                -P "${CMAKE_SOURCE_DIR}/tests/recording_format.cmake")
+            set_tests_properties(test_recording_format_rgba PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         endif()
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/TVI/LVCR.TVI")
