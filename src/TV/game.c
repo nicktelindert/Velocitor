@@ -1069,6 +1069,7 @@ int tv_game_run(int argc, char **argv)
     TvCampaign campaign = {0};
     TvPilotProfile profile = {0};
     int reload_level = 0, load_reason = 0, check_level = 0, loading_level = 0;
+    int check_startup = 0;
     int check_portals = 0, check_models = 0;
     int saved_sound = 100, saved_music = 100, saved_fullscreen = 1;
     char previous_briefing[64] = "";
@@ -1077,6 +1078,7 @@ int tv_game_run(int argc, char **argv)
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
     int pilot_enabled = 0;
 #ifdef TV_FLIGHT_CHECK
+    int explicit_level = 0;
     const char *pilot_level = NULL;
     TvTestPilot pilot = {0};
     TvPilotInput pilot_input = {0};
@@ -1168,13 +1170,14 @@ int tv_game_run(int argc, char **argv)
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
 #ifdef TV_FLIGHT_CHECK
-        if (!strcmp(argv[i], "--test-mode")) {
+        if (!strcmp(argv[i], "--test-mode") || !strcmp(argv[i], "--testmode")) {
             test_mode = health.invulnerable = 1;
             afterburner.fuel = 100;
             afterburner.unlimited = 1;
         }
         else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
+        else if (!strcmp(argv[i], "--check-startup")) check_startup = 1;
         else if (!strcmp(argv[i], "--pilot")) pilot_enabled = 1;
         else if (!strcmp(argv[i], "--record") && i + 1 < argc) record_path = argv[++i];
         else if (!strcmp(argv[i], "--pilot-level") && i + 1 < argc) pilot_level = argv[++i];
@@ -1193,7 +1196,10 @@ int tv_game_run(int argc, char **argv)
         else if (!strcmp(argv[i], "--check-portals")) check_portals = 1;
         else if (!strcmp(argv[i], "--check-models")) check_models = 1;
         else if (!strcmp(argv[i], "--texture-cache") && i + 1 < argc) texture_cache = argv[++i];
-        else if (!strcmp(argv[i], "--level") && i + 1 < argc) level_name = argv[++i];
+        else if (!strcmp(argv[i], "--level") && i + 1 < argc) {
+            level_name = argv[++i];
+            explicit_level = 1;
+        }
         else if (!strcmp(argv[i], "--check-cinematics")) check_cinematics = 1;
         else if (!strcmp(argv[i], "--check")) {
             check = 1;
@@ -1255,7 +1261,10 @@ int tv_game_run(int argc, char **argv)
 #endif
     afterburner_start_fuel = afterburner.fuel;
 #ifdef TV_FLIGHT_CHECK
-    frontend_enabled = check_frontend || pilot_enabled;
+    frontend_enabled = check_frontend || pilot_enabled
+        || !(explicit_level || output || check || check_audio || check_tunnel || check_afterburner
+             || check_performance || check_widescreen || check_fullscreen || check_cinematics
+             || check_boss || check_level || check_portals || check_models);
 #endif
     if (test_mode) puts("Test mode enabled: player damage disabled, unlimited afterburner.");
     {
@@ -1361,7 +1370,7 @@ load_level:
         if (!app_create_renderer(output_width, output_height,
                                  !check_fullscreen && (check || check_tunnel || check_afterburner
                                  || check_performance || check_widescreen || check_cinematics
-                                 || check_frontend || check_boss || check_level || check_portals || check_models || output),
+                                 || check_startup || check_frontend || check_boss || check_level || check_portals || check_models || output),
                                  software_check, &window, &renderer)) goto done;
         {
             int prepare = 1;
@@ -2032,7 +2041,7 @@ run_loop:
             fps_start = now;
             fps_frames = 0;
         }
-        if (check_tunnel || check_afterburner || check_performance || check_cinematics || check_frontend || check_boss || pilot_enabled)
+        if (check_tunnel || check_afterburner || check_performance || check_cinematics || check_startup || check_frontend || check_boss || pilot_enabled)
             dt = 1.0 / 60.0;
         if (check_boss && ++boss_check_frames > 120) {
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
@@ -2100,6 +2109,21 @@ run_loop:
                 && !frontend_check_key(SDLK_RETURN)) goto done;
         }
 #endif
+        if (check_startup) {
+            if (!frontend_enabled || ++frontend_frames > 600) {
+                fprintf(stderr, "Normal startup did not reach the main menu (frontend %d, screen %d)\n",
+                        frontend_enabled, front.screen);
+                goto done;
+            }
+            if ((front.screen == TV_FRONT_INTRO || front.screen == TV_FRONT_TITLE) && front.time > .1) {
+                if (!frontend_check_key(SDLK_SPACE)) goto done;
+            } else if (front.screen == TV_FRONT_MAIN) {
+                if (front.has_game) { fprintf(stderr, "Normal startup created an active game\n"); goto done; }
+                printf("Normal startup reached the main menu; test mode %s.\n", test_mode ? "enabled" : "disabled");
+                running = 0;
+                break;
+            }
+        }
         if (check_frontend == 2) {
             if (++frontend_frames > 600) {
                 fprintf(stderr, "Ending flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);

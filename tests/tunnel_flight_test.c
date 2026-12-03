@@ -707,13 +707,14 @@ static int inside_rendered_section(const TvTunnelSegment *s, double t, const TvF
     return inside;
 }
 
-static int check_desert_entrances(SDL_Renderer *renderer)
+static int check_level_entrances(SDL_Renderer *renderer, const char *level)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
     TvObjects objects = {0};
     TvTunnelFlight tunnel = {0};
-    CHECK(terrain && tv_terrain_load_level("TV/CDROM.POD", "DESERT.LVL", terrain));
-    CHECK(tv_objects_load("TV/CDROM.POD", "DESERT.LVL", &objects));
+    int desert = !SDL_strcasecmp(level, "DESERT.LVL");
+    CHECK(terrain && tv_terrain_load_level("TV/CDROM.POD", level, terrain));
+    CHECK(tv_objects_load("TV/CDROM.POD", level, &objects));
     TvModelScene *models = tv_model_scene_create("TV/CDROM.POD", renderer, terrain, &objects);
     TvWeaponTarget *targets = calloc(objects.object_count, sizeof(*targets));
     CHECK(models && targets);
@@ -729,11 +730,11 @@ static int check_desert_entrances(SDL_Renderer *renderer)
             + def->offset_y / 1048576.0;
         targets[i].yaw = object->yaw * (6.283185307179586 / 65536.0);
     }
-    CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "DESERT.LVL", 0, renderer, terrain));
+    CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", level, 0, renderer, terrain));
     size_t count = tunnel.portals.count;
     tv_tunnel_flight_free(&tunnel);
     for (size_t i = 0; i < count; ++i) {
-        CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", "DESERT.LVL", i, renderer, terrain));
+        CHECK(tv_tunnel_flight_load_level(&tunnel, "TV/CDROM.POD", level, i, renderer, terrain));
         TvTransitionVector origin, right, up, forward;
         tv_transition_frame(terrain, tunnel.portals.portals[i].entrance, 1, &origin, &right, &up, &forward);
         TvPlayerOpening opening;
@@ -747,8 +748,8 @@ static int check_desert_entrances(SDL_Renderer *renderer)
                     .y = (s->y0 * (1 - t) + s->y1 * t) / 4096.0 + y * .5, .z = section + t};
                 tv_tunnel_constrain_position(&tunnel, &p);
                 if (!inside_rendered_section(s, t, &p)) {
-                    fprintf(stderr, "DESERT portal %zu section %zu: constrained point %.6f %.6f lies outside rendered walls\n",
-                            i, section, p.x, p.y);
+                    fprintf(stderr, "%s portal %zu section %zu: constrained point %.6f %.6f lies outside rendered walls\n",
+                            level, i, section, p.x, p.y);
                     CHECK(0);
                 }
                 TvFlightCamera eye = tv_flight_chase_camera(&p);
@@ -758,7 +759,7 @@ static int check_desert_entrances(SDL_Renderer *renderer)
                 CHECK(inside_rendered_section(&tunnel.tunnel.segments[eye_section], eye.z - eye_section, &eye));
             }
         }
-        if (i == 0) {
+        if (desert && i == 0) {
             TvFlightCamera from = {.x = origin.x, .y = origin.y + .25, .z = origin.z + .8};
             TvFlightCamera to = {.x = origin.x, .y = origin.y + .0625, .z = origin.z + .3};
             TvFlightCamera portal = {.x = origin.x, .y = origin.y, .z = origin.z};
@@ -784,7 +785,7 @@ static int check_desert_entrances(SDL_Renderer *renderer)
                 .z = origin.z - forward.z * 2 + right.z * offset,
                 .yaw = atan2(forward.x, forward.z), .pitch = atan2(forward.y, hypot(forward.x, forward.z))};
             if (trial >= 4) {
-                if (i != 0) continue;
+                if (!desert || i != 0) continue;
                 camera = (TvFlightCamera){.x = origin.x, .y = origin.y + .25, .z = origin.z + .8,
                     .yaw = 3.141592653589793, .pitch = atan2(-.30, .8)};
             }
@@ -809,8 +810,8 @@ static int check_desert_entrances(SDL_Renderer *renderer)
                 double clearance = tv_transition_clearance(&tunnel, terrain, &camera, TV_PLAYER_COLLISION_RADIUS);
                 if (tv_player_collide_world(terrain, 0, clearance, &opening, &objects, targets,
                                             &previous, &camera, &health, speed)) {
-                    fprintf(stderr, "DESERT portal %zu trial %zu collision at %.6f %.6f %.6f, clearance %.3f\n",
-                            i, trial, previous.x, previous.y, previous.z, clearance);
+                    fprintf(stderr, "%s portal %zu trial %zu collision at %.6f %.6f %.6f, clearance %.3f\n",
+                            level, i, trial, previous.x, previous.y, previous.z, clearance);
                     CHECK(0);
                 }
             }
@@ -821,6 +822,7 @@ static int check_desert_entrances(SDL_Renderer *renderer)
         }
         tv_tunnel_flight_free(&tunnel);
     }
+    printf("%s: verified %zu tunnel entrances, including test-pilot approaches\n", level, count);
     free(targets);
     tv_model_scene_free(models);
     tv_objects_free(&objects);
@@ -1766,7 +1768,9 @@ int main(int argc, char **argv)
         CHECK(real_data(renderer) == 0);
         CHECK(check_level_portals(renderer) == 0);
         CHECK(check_pilot_real_tunnel(renderer) == 0);
-        CHECK(check_desert_entrances(renderer) == 0);
+        const char *entrance_levels[] = {"DESERT.LVL", "LAVA.LVL", "LAVA3.LVL", "LAVA6.LVL"};
+        for (size_t i = 0; i < SDL_arraysize(entrance_levels); ++i)
+            CHECK(check_level_entrances(renderer, entrance_levels[i]) == 0);
     }
     SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);

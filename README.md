@@ -595,6 +595,8 @@ pitch rather than accelerating.
 There is no full stop or reverse in normal flight.
 
 For damage-free testing, run `./build/velocitor_check --test-mode`.
+This opens the normal intro/title/menu flow; `--testmode` is also accepted.
+Standalone checks, screenshot captures and an explicit `--level` bypass that flow.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
 enemy damage and combat remain enabled. Test mode has unlimited afterburner
 (the HUD shows `INF`), shows an FPS counter and lets you collect Shield Restore
@@ -974,7 +976,8 @@ This follows the independent
 [sound analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md#9t-enemy-shots);
 the timing, hit-sound selection and stereo panning are approximations.
 The level's original tracker music is loaded from its `.LVL` descriptor and
-looped with libopenmpt.
+looped with libopenmpt. At 100% music volume, decoded samples are mixed at unity
+gain, without extra attenuation relative to sound effects.
 
 The object loader also preserves the numeric definition records, including
 movement and weapon parameters, attack/retreat parameters, hit data, firing

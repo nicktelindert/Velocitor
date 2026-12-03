@@ -118,6 +118,22 @@ int main(int argc, char **argv)
             CHECK(tv_audio_start_music(real, "TV/CDROM.POD", "ARTIC.LVL"));
             SDL_LockAudioStream(real->stream);
             CHECK(real->music != NULL && openmpt_module_get_repeat_count(real->music) == -1);
+            {
+                Sint16 reference[44100 * 2];
+                double reference_energy = 0, mixed_energy = 0;
+                CHECK(openmpt_module_set_position_seconds(real->music, 0) >= 0);
+                CHECK(openmpt_module_read_interleaved_stereo(real->music, SAMPLE_RATE, 44100, reference) == 44100);
+                CHECK(openmpt_module_set_position_seconds(real->music, 0) >= 0);
+                mix_audio(real, (Uint8 *)music_buffer, sizeof(music_buffer));
+                for (sample = 0; sample < SDL_arraysize(reference); ++sample) {
+                    reference_energy += (double)reference[sample] * reference[sample];
+                    mixed_energy += (double)music_buffer[sample] * music_buffer[sample];
+                }
+                CHECK(reference_energy > 0);
+                double gain = sqrt(mixed_energy / reference_energy);
+                printf("Music mixer gain at full volume: %.4f\n", gain);
+                CHECK(gain > .98 && gain < 1.02);
+            }
             position = openmpt_module_get_position_seconds(real->music);
             real->voices[2] = (Voice){&real->sounds[7], 0, 32, 32, 0};
             mix_audio(real, (Uint8 *)music_buffer, sizeof(music_buffer));

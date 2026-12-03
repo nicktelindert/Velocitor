@@ -303,6 +303,12 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
         add_test(NAME flight_menu COMMAND velocitor_check --check-menu --test-mode)
+        add_test(NAME flight_startup COMMAND velocitor_check --check-startup --no-sound --no-music)
+        add_test(NAME flight_test_mode_startup COMMAND velocitor_check --test-mode --check-startup --no-sound --no-music)
+        add_test(NAME flight_testmode_alias_startup COMMAND velocitor_check --testmode --check-startup --no-sound --no-music)
+        set_tests_properties(flight_startup flight_test_mode_startup flight_testmode_alias_startup PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+            ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         add_test(NAME flight_boss COMMAND velocitor_check --check-boss)
         set_tests_properties(flight_boss PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
@@ -352,6 +358,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         add_test(NAME flight_default_render COMMAND velocitor_check --check-defaults)
         add_test(NAME flight_test_mode_default_render COMMAND velocitor_check --check-defaults --test-mode)
         add_test(NAME flight_tunnel_entry COMMAND velocitor_check --check-tunnel)
+        add_test(NAME flight_lava_tunnel_entry COMMAND velocitor_check --check-tunnel --level lava.lvl)
+        set_tests_properties(flight_lava_tunnel_entry PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+            ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         add_test(NAME flight_desert_tunnel_entry COMMAND velocitor_check --check-tunnel --level desert.lvl)
         add_test(NAME flight_desert_tunnel_entry_chase COMMAND velocitor_check --check-tunnel --level desert.lvl --third-person)
         set_tests_properties(flight_desert_tunnel_entry flight_desert_tunnel_entry_chase PROPERTIES
@@ -398,6 +408,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
                 --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-vulkan.bmp")
             add_test(NAME flight_vulkan_render COMMAND velocitor_check --check-defaults --test-mode)
             add_test(NAME flight_vulkan_tunnel_pickups COMMAND velocitor_check --check-pickups --test-mode)
+            add_test(NAME flight_vulkan_lava_tunnel_entry COMMAND velocitor_check --check-tunnel --level lava.lvl)
+            set_tests_properties(flight_vulkan_lava_tunnel_entry PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             add_test(NAME flight_vulkan_desert_tunnel_entry COMMAND velocitor_check --check-tunnel --level desert.lvl)
             add_test(NAME flight_vulkan_desert_tunnel_entry_chase COMMAND velocitor_check --check-tunnel --level desert.lvl --third-person)
             set_tests_properties(flight_vulkan_desert_tunnel_entry flight_vulkan_desert_tunnel_entry_chase PROPERTIES

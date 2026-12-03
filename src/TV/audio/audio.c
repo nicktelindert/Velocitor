@@ -50,8 +50,8 @@ static void mix_audio(void *userdata, Uint8 *stream, int length)
             }
         }
         for (j = 0; j < count; ++j) {
-            int left = (size_t)j < decoded ? music[j * 2] * audio->music_volume / 200 : 0;
-            int right = (size_t)j < decoded ? music[j * 2 + 1] * audio->music_volume / 200 : 0;
+            int left = (size_t)j < decoded ? music[j * 2] * audio->music_volume / 100 : 0;
+            int right = (size_t)j < decoded ? music[j * 2 + 1] * audio->music_volume / 100 : 0;
             for (ch = 0; ch < AUDIO_CHANNELS; ++ch) {
                 Voice *voice = &audio->voices[ch];
                 const Sint16 *samples;
