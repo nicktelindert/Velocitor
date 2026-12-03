@@ -1,4 +1,4 @@
-#include "pickup.h"
+#include "game_pickup.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +22,7 @@ int main(int argc, char **argv)
     CHECK(health.shields == 65535 && !items[0].active);
     player.x = 2;
     CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 3);
-    CHECK(weapon.ion_ammo == 100 && !weapon.selected_ion && !items[1].active);
+    CHECK(weapon.ion_ammo == 100 && weapon.selected == TV_GUN_PAC && !items[1].active);
     CHECK(tv_pickups_collect(&pickups, &player, &health, &weapon, &burner) == 0);
     {
         TvPickup shield = {.x = 2, .y = 2, .z = 3, .radius = 0.1, .type = 6, .active = 1};
@@ -45,6 +45,35 @@ int main(int argc, char **argv)
         CHECK(health.shields == 65535);
     }
     {
+        TvPickup item = {.x = 2, .y = 2, .z = 3, .radius = 0.1, .active = 1};
+        TvPickups single = {&item, 1};
+        TvPlayerWeapon arsenal = {0};
+        const int types[] = {0, 0, 1, 3, 4, 5, 7, 8, 9};
+        for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+            item.type = types[i]; item.active = 1;
+            CHECK(tv_pickups_collect(&single, &player, &health, &arsenal, &burner) == types[i] + 1);
+        }
+        CHECK(arsenal.rtl_mode == 2 && arsenal.rtl_ammo == 99);
+        CHECK(arsenal.pac_mode == 2 && arsenal.pac_ammo == 99);
+        CHECK(arsenal.mam_ammo == 40 && arsenal.sad_ammo == 20 && arsenal.swt_ammo == 20);
+        CHECK(health.invisibility_time == 30 * TV_GAME_SECOND
+              && health.invincibility_time == 30 * TV_GAME_SECOND && arsenal.dam_ammo == 1);
+        item.type = 9; item.active = 1;
+        CHECK(tv_pickups_collect(&single, &player, &health, &arsenal, &burner) == 0 && item.active);
+        item.type = 5; arsenal.swt_ammo = INT32_MAX - 10;
+        CHECK(tv_pickups_collect(&single, &player, &health, &arsenal, &burner) == 6);
+        CHECK(arsenal.swt_ammo == INT32_MAX);
+        tv_weapon_select(&arsenal, TV_GUN_SWT);
+        CHECK(tv_weapon_fire(&arsenal, &player, 0, 1, 1, 0.1));
+        CHECK(arsenal.shots[0].gun == TV_GUN_SWT && arsenal.swt_ammo == INT32_MAX - 1);
+        tv_weapon_clear_projectiles(&arsenal);
+        tv_weapon_select(&arsenal, TV_GUN_DAM);
+        CHECK(tv_weapon_fire(&arsenal, &player, 0, 1, 1, 0.1));
+        CHECK(arsenal.bomb_pending && !arsenal.dam_ammo);
+        item.type = 9; item.active = 1;
+        CHECK(tv_pickups_collect(&single, &player, &health, &arsenal, &burner) == 10);
+    }
+    {
         TvPickup fuel = {.x = 0, .y = 2, .z = 3, .radius = 0.1, .type = 10, .active = 1};
         TvPickups dropped = {&fuel, 1};
         TvFlightCamera start = {.x = 255.8, .y = 2, .z = 3};
@@ -56,12 +85,18 @@ int main(int argc, char **argv)
         TvPickups dropped = {0};
         TvTerrain terrain = {0};
         TvObjectDefinition def = {.attributes = {0, 0, 100, 10}};
-        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, 0.2, 1, &terrain, 32767));
+        double radii[TV_PICKUP_TYPES] = {[0] = 0.1, [10] = 0.2, [11] = 0.3};
+        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, radii, 1, &terrain, 32767, 0));
         CHECK(dropped.count == 1 && dropped.items[0].type == 10);
         CHECK(fabs(dropped.items[0].y - 0.5) < 1e-10);
         def.attributes[2] = 20;
-        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, 0.2, 1, &terrain, 32767));
+        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, radii, 1, &terrain, 32767, 0));
         CHECK(dropped.count == 1);
+        def.attributes[2] = 100; def.attributes[3] = -1;
+        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, radii, 1, &terrain, 0, 32767));
+        CHECK(dropped.count == 2 && dropped.items[1].type == 11 && dropped.items[1].radius == 0.3);
+        CHECK(tv_pickups_drop(&dropped, &def, 1, 0, 2, radii, 1, &terrain, 0, 0));
+        CHECK(dropped.count == 3 && dropped.items[2].type == 0 && dropped.items[2].radius == 0.1);
         tv_pickups_free(&dropped);
     }
     {
@@ -70,18 +105,19 @@ int main(int argc, char **argv)
         TvObjectDefinition def = {.attributes = {0, 0, 100, 10}};
         TvFlightCamera start = {.x = 5.5, .z = 5.0}, end = {.x = 5.5, .z = 6.0};
         TvAfterburner fuel = {0};
+        double radii[TV_PICKUP_TYPES] = {[10] = 0.162495};
         double ground;
         terrain.heights[6 * TV_MAP_SIZE + 5] = 1;
         terrain.heights[6 * TV_MAP_SIZE + 6] = 1;
         ground = tv_terrain_height(&terrain, 5.5, 5.5);
-        CHECK(tv_pickups_drop(&dropped, &def, 5.5, ground, 5.5, 0.162495, 1, &terrain, 0));
+        CHECK(tv_pickups_drop(&dropped, &def, 5.5, ground, 5.5, radii, 1, &terrain, 0, 0));
         CHECK(fabs(dropped.items[0].y - ground
                    - (TV_FLIGHT_SURFACE_CLEARANCE + 0.162495 * 0.5)) < 1e-10);
         start.y = tv_terrain_height(&terrain, start.x, start.z) + 0.5;
         end.y = tv_terrain_height(&terrain, end.x, end.z) + 0.5;
         CHECK(tv_pickups_collect_path(&dropped, &start, &end, 1, &health, &weapon, &fuel) == 11);
         CHECK(fuel.fuel == 120 && !dropped.items[0].active);
-        CHECK(tv_pickups_drop(&dropped, &def, 5.5, ground + 2, 5.5, 0.162495, 1, &terrain, 0));
+        CHECK(tv_pickups_drop(&dropped, &def, 5.5, ground + 2, 5.5, radii, 1, &terrain, 0, 0));
         CHECK(dropped.items[0].y == ground + 2);
         tv_pickups_free(&dropped);
     }

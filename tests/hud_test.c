@@ -1,6 +1,6 @@
 #include <SDL3/SDL_main.h>
 #include "render_readback.h"
-#include "../src/hud.c"
+#include "../src/TV/ui/hud.c"
 #include <stdlib.h>
 
 #define CHECK(c) do { if (!(c)) { \
@@ -100,7 +100,7 @@ static int check_size(int width, int height, int real_data)
     CHECK(differences(a, b, width, layout.vitals, layout.scale) > 20);
     fighter.z = 1; player.yaw = 1.5707963267948966;
     health.shields = 24000; boost.active = 1;
-    weapon.selected_ion = 1; weapon.ion_ammo = 100;
+    weapon.selected = TV_GUN_ION; weapon.ion_ammo = 100;
     CHECK(snapshot(renderer, &state, b, width));
     CHECK(differences(a, b, width, layout.vitals, layout.scale) > 100);
     CHECK(differences(a, b, width, layout.weapon, layout.scale) > 30);
@@ -176,6 +176,20 @@ static int check_size(int width, int height, int real_data)
         CHECK(changed > 5);
     }
     CHECK(differences(a, b, width, layout.navigation, layout.scale) == 0);
+    {
+        SDL_FRect gauge = {layout.width / 2 - 162, layout.height - 78, 324, 42};
+        waypoint.type = 5; waypoint.target_count = 0; waypoint.boss_id = 0;
+        object.initial_strength = object.strength = 100;
+        CHECK(snapshot(renderer, &state, a, width));
+        object.strength = 50;
+        CHECK(snapshot(renderer, &state, b, width));
+        CHECK(differences(a, b, width, gauge, layout.scale) > 20);
+        state.tunnel_active = 1;
+        CHECK(snapshot(renderer, &state, a, width));
+        CHECK(differences(a, b, width, gauge, layout.scale) > 20);
+        state.tunnel_active = 0; waypoint.type = 0; waypoint.target_count = 1;
+        object.initial_strength = 0; object.strength = 1;
+    }
     CHECK(SDL_SetRenderScale(renderer, 1.25f, 1.5f));
     CHECK(tv_hud_draw(renderer, &state));
     SDL_GetRenderScale(renderer, &sx, &sy);

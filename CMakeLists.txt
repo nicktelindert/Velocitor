@@ -17,6 +17,7 @@ find_program(GLSLANG_VALIDATOR glslangValidator)
 if(NOT GLSLANG_VALIDATOR)
     message(FATAL_ERROR "glslangValidator is required to build the Vulkan 3D shaders")
 endif()
+
 foreach(stage vert frag)
     if(stage STREQUAL "vert")
         set(shader_name vertex)
@@ -39,36 +40,45 @@ foreach(shader ao.vert ao.frag ao_composite.frag fog.frag)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
-add_library(tvgpu src/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
-target_include_directories(tvgpu PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+set(PHOTEX_INCLUDE_DIRS
+    src/photex/resources src/photex/world src/photex/render src/photex/video)
+set(TV_INCLUDE_DIRS
+    src/TV src/TV/gameplay src/TV/campaign src/TV/ui src/TV/audio src/TV/render)
+add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
+target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
 foreach(artwork velocitor-title.png velocitor-menu.png)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/${artwork}"
                    "${CMAKE_CURRENT_BINARY_DIR}/assets/${artwork}" COPYONLY)
 endforeach()
-add_library(tvtexture src/texture.c)
-target_include_directories(tvtexture PUBLIC src)
+add_library(tvtexture src/photex/render/texture.c)
+target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 Vulkan::Vulkan PNG::PNG tvgpu)
 
 add_library(tvdata
-    src/pod.c
-    src/mission.c
-    src/model.c
-    src/objects.c
-    src/terrain.c
-    src/text_resource.c
-    src/tunnel.c
-    src/vox.c
-    src/campaign.c
+    src/photex/resources/pod.c
+    src/photex/world/mission.c
+    src/photex/resources/model.c
+    src/photex/world/objects.c
+    src/photex/world/terrain.c
+    src/photex/resources/text_resource.c
+    src/photex/world/tunnel.c
+    src/photex/resources/vox.c
 )
 
-target_include_directories(tvdata PUBLIC src)
+target_include_directories(tvdata PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(tvdata PUBLIC m)
+add_library(photex_pickups src/photex/world/pickup.c)
+target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
+target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 m)
+add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c src/TV/gameplay/weapon.c)
+target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
+target_link_libraries(tvgame PUBLIC photex_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
 add_executable(texture_test tests/texture_test.c)
 target_link_libraries(texture_test PRIVATE tvtexture)
 add_executable(terrain_texture_test tests/terrain_texture_test.c)
-target_link_libraries(terrain_texture_test PRIVATE tvtexture)
+target_link_libraries(terrain_texture_test PRIVATE tvtexture tvgame)
 add_test(NAME terrain_procedural COMMAND terrain_texture_test)
 add_executable(texture_ai_fixture tests/texture_ai_fixture.c)
 target_link_libraries(texture_ai_fixture PRIVATE PNG::PNG)
@@ -94,7 +104,7 @@ add_executable(model_test tests/model_test.c)
 target_link_libraries(model_test PRIVATE tvdata)
 add_test(NAME model_test COMMAND model_test)
 add_executable(campaign_test tests/campaign_test.c)
-target_link_libraries(campaign_test PRIVATE tvdata)
+target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
 if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD" AND EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD"
    AND EXISTS "${CMAKE_SOURCE_DIR}/TV/SHARE.VOX")
@@ -107,30 +117,50 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD" AND EXISTS "${CMAKE_SOURCE_DIR}/TV/
 endif()
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
-add_executable(terrain_viewer src/terrain_viewer.c src/model_render.c src/flight.c)
+add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c src/TV/gameplay/flight.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
-set(FLIGHT_VIEWER_SOURCES src/flight_viewer.c src/frontend.c src/movie.c src/model_render.c src/flight.c src/cinematic.c src/fighter.c src/tank.c src/hud.c src/audio.c src/weapon.c src/effects.c src/route.c src/notice.c src/tunnel_flight.c src/pickup.c)
-add_executable(flight_viewer ${FLIGHT_VIEWER_SOURCES})
-target_link_libraries(flight_viewer PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
-add_executable(flight_viewer_check ${FLIGHT_VIEWER_SOURCES})
-target_compile_definitions(flight_viewer_check PRIVATE TV_FLIGHT_CHECK)
-target_link_libraries(flight_viewer_check PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
-add_executable(flight_test tests/flight_test.c src/flight.c)
+set(VELOCITOR_SOURCES
+    src/main.c
+    src/app/app.c
+    src/TV/game.c
+    src/TV/audio/audio.c
+    src/TV/gameplay/enemy_shots.c
+    src/TV/gameplay/fighter.c
+    src/TV/gameplay/flight.c
+    src/TV/gameplay/route.c
+    src/TV/gameplay/tank.c
+    src/TV/gameplay/tunnel_flight.c
+    src/TV/render/cinematic.c
+    src/TV/render/effects.c
+    src/TV/render/model_render.c
+    src/TV/render/player_weapon.c
+    src/TV/ui/frontend.c
+    src/TV/ui/hud.c
+    src/TV/ui/notice.c
+    src/photex/video/movie.c)
+add_executable(velocitor ${VELOCITOR_SOURCES})
+target_include_directories(velocitor PRIVATE src/app)
+target_link_libraries(velocitor PRIVATE tvgame tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
+add_executable(velocitor_check ${VELOCITOR_SOURCES})
+target_include_directories(velocitor_check PRIVATE src/app)
+target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
+target_link_libraries(velocitor_check PRIVATE tvgame tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
+add_executable(flight_test tests/flight_test.c src/TV/gameplay/flight.c)
 target_link_libraries(flight_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME flight_test COMMAND flight_test)
-add_executable(gpu_scene_test tests/gpu_scene_test.c src/flight.c)
+add_executable(gpu_scene_test tests/gpu_scene_test.c src/TV/gameplay/flight.c)
 target_link_libraries(gpu_scene_test PRIVATE tvdata tvtexture)
 if(TV_ENABLE_VULKAN_TESTS)
     add_test(NAME flight_gpu_depth COMMAND gpu_scene_test)
     set_tests_properties(flight_gpu_depth PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
 endif()
-add_executable(cinematic_test tests/cinematic_test.c src/cinematic.c src/flight.c src/model_render.c)
+add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
 target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME cinematic_test COMMAND cinematic_test)
-add_executable(frontend_test tests/frontend_test.c src/frontend.c src/hud.c src/route.c)
-target_link_libraries(frontend_test PRIVATE tvdata PkgConfig::SDL3 PNG::PNG m)
+add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/hud.c src/TV/gameplay/route.c)
+target_link_libraries(frontend_test PRIVATE tvgame PkgConfig::SDL3 PNG::PNG m)
 add_test(NAME frontend_test COMMAND frontend_test)
-add_executable(movie_test tests/movie_test.c src/movie.c)
+add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)
 target_link_libraries(movie_test PRIVATE tvdata PkgConfig::SDL3 m)
 add_test(NAME movie_test COMMAND movie_test)
 set_tests_properties(movie_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
@@ -147,31 +177,37 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/TV/TVI/ENDG.TVI")
     endif()
 endif()
 set_tests_properties(flight_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
-add_executable(fighter_test tests/fighter_test.c src/fighter.c)
+add_executable(fighter_test tests/fighter_test.c src/TV/gameplay/fighter.c)
 target_link_libraries(fighter_test PRIVATE tvdata PkgConfig::SDL3 m)
 add_test(NAME fighter_test COMMAND fighter_test)
-add_executable(tank_test tests/tank_test.c src/tank.c src/fighter.c)
+add_executable(tank_test tests/tank_test.c src/TV/gameplay/tank.c src/TV/gameplay/fighter.c)
 target_link_libraries(tank_test PRIVATE tvdata PkgConfig::SDL3 m)
 add_test(NAME tank_test COMMAND tank_test)
-add_executable(weapon_test tests/weapon_test.c src/weapon.c)
-target_link_libraries(weapon_test PRIVATE tvdata PkgConfig::SDL3 m)
+add_executable(weapon_test tests/weapon_test.c)
+target_link_libraries(weapon_test PRIVATE tvgame PkgConfig::SDL3 m)
 add_test(NAME weapon_test COMMAND weapon_test)
-add_executable(pickup_test tests/pickup_test.c src/pickup.c)
-target_link_libraries(pickup_test PRIVATE tvdata PkgConfig::SDL3 m)
+add_executable(pickup_test tests/pickup_test.c)
+target_link_libraries(pickup_test PRIVATE tvgame PkgConfig::SDL3 m)
 add_test(NAME pickup_test COMMAND pickup_test)
-add_executable(effects_test tests/effects_test.c src/flight.c)
+add_executable(photex_pickup_test tests/photex_pickup_test.c)
+target_link_libraries(photex_pickup_test PRIVATE photex_pickups)
+add_test(NAME photex_pickup_test COMMAND photex_pickup_test)
+add_executable(game_combat_test tests/game_combat_test.c)
+target_link_libraries(game_combat_test PRIVATE tvgame)
+add_test(NAME game_combat_test COMMAND game_combat_test)
+add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c)
 target_link_libraries(effects_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME effects_test COMMAND effects_test)
 set_tests_properties(effects_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
-add_executable(route_test tests/route_test.c src/route.c)
+add_executable(route_test tests/route_test.c src/TV/gameplay/route.c)
 target_link_libraries(route_test PRIVATE tvdata PkgConfig::SDL3 m)
 add_test(NAME route_test COMMAND route_test)
-add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/tunnel_flight.c src/flight.c src/route.c src/fighter.c src/weapon.c src/model_render.c)
-target_link_libraries(tunnel_flight_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
+add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/flight.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
+target_link_libraries(tunnel_flight_test PRIVATE tvgame tvtexture PkgConfig::SDL3 m)
 add_test(NAME tunnel_flight_test COMMAND tunnel_flight_test)
 set_tests_properties(tunnel_flight_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
-add_executable(hud_test tests/hud_test.c src/route.c)
-target_link_libraries(hud_test PRIVATE tvdata PkgConfig::SDL3 m)
+add_executable(hud_test tests/hud_test.c src/TV/gameplay/route.c)
+target_link_libraries(hud_test PRIVATE tvgame PkgConfig::SDL3 m)
 add_test(NAME hud_test COMMAND hud_test)
 set_tests_properties(hud_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(notice_test tests/notice_test.c)
@@ -211,34 +247,44 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             add_test(NAME campaign_real_data COMMAND campaign_test --real-data)
             set_tests_properties(campaign_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
             add_test(NAME campaign_level_compatibility COMMAND "${CMAKE_COMMAND}"
-                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:flight_viewer_check>"
+                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:velocitor_check>"
                 -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")
             set_tests_properties(campaign_level_compatibility PROPERTIES
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
             if(TV_ENABLE_VULKAN_TESTS)
                 add_test(NAME campaign_vulkan_compatibility COMMAND "${CMAKE_COMMAND}"
-                    "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:flight_viewer_check>"
+                    "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:velocitor_check>"
                     -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")
                 set_tests_properties(campaign_vulkan_compatibility PROPERTIES
                     ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             endif()
         endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
-        add_test(NAME flight_menu COMMAND flight_viewer_check --check-menu --test-mode)
+        add_test(NAME flight_menu COMMAND velocitor_check --check-menu --test-mode)
+        add_test(NAME flight_boss COMMAND velocitor_check --check-boss)
+        set_tests_properties(flight_boss PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+            ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+        if(TV_ENABLE_VULKAN_TESTS)
+            add_test(NAME flight_vulkan_boss COMMAND velocitor_check --check-boss)
+            set_tests_properties(flight_vulkan_boss PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
+        endif()
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/TVI/ENDG.TVI")
-            add_test(NAME flight_ending COMMAND flight_viewer_check --check-ending)
+            add_test(NAME flight_ending COMMAND velocitor_check --check-ending)
             set_tests_properties(flight_ending PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
             if(TV_ENABLE_VULKAN_TESTS)
-                add_test(NAME flight_vulkan_ending COMMAND flight_viewer_check --check-ending)
+                add_test(NAME flight_vulkan_ending COMMAND velocitor_check --check-ending)
                 set_tests_properties(flight_vulkan_ending PROPERTIES
                     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
                     ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             endif()
         endif()
-        add_test(NAME flight_portal_occlusion COMMAND flight_viewer_check --check-portals --no-sound)
-        add_test(NAME flight_model_occlusion COMMAND flight_viewer_check --check-models --no-sound)
+        add_test(NAME flight_portal_occlusion COMMAND velocitor_check --check-portals --no-sound)
+        add_test(NAME flight_model_occlusion COMMAND velocitor_check --check-models --no-sound)
         set_tests_properties(flight_portal_occlusion flight_model_occlusion PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
         set_tests_properties(frontend_real_data flight_menu PROPERTIES
@@ -252,42 +298,42 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
     endif()
     add_test(NAME terrain_render COMMAND terrain_viewer --check)
     add_test(NAME terrain_render_objects COMMAND terrain_viewer --check --show-objects)
-    add_test(NAME flight_render COMMAND flight_viewer_check --check)
-    add_test(NAME flight_render_no_fog COMMAND flight_viewer_check --check --no-fog)
-    add_test(NAME fighter_render COMMAND flight_viewer_check --check --fighter-ai)
-    add_test(NAME fighter_test_mode_render COMMAND flight_viewer_check --check --fighter-ai --test-mode)
-    add_test(NAME tank_render COMMAND flight_viewer_check --check --tank-ai)
+    add_test(NAME flight_render COMMAND velocitor_check --check)
+    add_test(NAME flight_render_no_fog COMMAND velocitor_check --check --no-fog)
+    add_test(NAME fighter_render COMMAND velocitor_check --check --fighter-ai)
+    add_test(NAME fighter_test_mode_render COMMAND velocitor_check --check --fighter-ai --test-mode)
+    add_test(NAME tank_render COMMAND velocitor_check --check --tank-ai)
     if(EXISTS "${CMAKE_SOURCE_DIR}/TV/STARTUP.POD")
-        add_test(NAME chase_render COMMAND flight_viewer_check --check --third-person)
-        add_test(NAME hud_render COMMAND flight_viewer_check --check --fighter-ai --third-person --hud)
-        add_test(NAME tank_audio_render COMMAND flight_viewer_check --check --check-audio --tank-ai)
-        add_test(NAME flight_default_render COMMAND flight_viewer_check --check-defaults)
-        add_test(NAME flight_test_mode_default_render COMMAND flight_viewer_check --check-defaults --test-mode)
-        add_test(NAME flight_tunnel_entry COMMAND flight_viewer_check --check-tunnel)
-        add_test(NAME flight_tunnel_entry_chase COMMAND flight_viewer_check --check-tunnel --third-person --test-mode)
-        add_test(NAME flight_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
-        add_test(NAME flight_tunnel_pickups_chase COMMAND flight_viewer_check --check-pickups --third-person --test-mode)
-        add_test(NAME flight_afterburner COMMAND flight_viewer_check --check-afterburner --test-mode)
-        add_test(NAME flight_afterburner_empty COMMAND flight_viewer_check --check-afterburner)
-        add_test(NAME flight_afterburner_chase COMMAND flight_viewer_check --check-afterburner --third-person --test-mode)
-        add_test(NAME flight_fullhd_render COMMAND flight_viewer_check --check-widescreen --test-mode
+        add_test(NAME chase_render COMMAND velocitor_check --check --third-person)
+        add_test(NAME hud_render COMMAND velocitor_check --check --fighter-ai --third-person --hud)
+        add_test(NAME tank_audio_render COMMAND velocitor_check --check --check-audio --tank-ai)
+        add_test(NAME flight_default_render COMMAND velocitor_check --check-defaults)
+        add_test(NAME flight_test_mode_default_render COMMAND velocitor_check --check-defaults --test-mode)
+        add_test(NAME flight_tunnel_entry COMMAND velocitor_check --check-tunnel)
+        add_test(NAME flight_tunnel_entry_chase COMMAND velocitor_check --check-tunnel --third-person --test-mode)
+        add_test(NAME flight_tunnel_pickups COMMAND velocitor_check --check-pickups --test-mode)
+        add_test(NAME flight_tunnel_pickups_chase COMMAND velocitor_check --check-pickups --third-person --test-mode)
+        add_test(NAME flight_afterburner COMMAND velocitor_check --check-afterburner --test-mode)
+        add_test(NAME flight_afterburner_empty COMMAND velocitor_check --check-afterburner)
+        add_test(NAME flight_afterburner_chase COMMAND velocitor_check --check-afterburner --third-person --test-mode)
+        add_test(NAME flight_fullhd_render COMMAND velocitor_check --check-widescreen --test-mode
             --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-software.bmp")
-        add_test(NAME flight_fullscreen_render COMMAND flight_viewer_check --check-fullscreen --test-mode)
+        add_test(NAME flight_fullscreen_render COMMAND velocitor_check --check-fullscreen --test-mode)
         set_tests_properties(flight_fullhd_render flight_fullscreen_render PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         if(TV_ENABLE_VULKAN_TESTS)
             add_test(NAME flight_vulkan_enhanced_textures
-                COMMAND "${CMAKE_COMMAND}" "-DVIEWER=$<TARGET_FILE:flight_viewer_check>"
+                COMMAND "${CMAKE_COMMAND}" "-DVIEWER=$<TARGET_FILE:velocitor_check>"
                     "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
                     -P "${CMAKE_SOURCE_DIR}/tests/enhanced_textures.cmake")
             set_tests_properties(flight_vulkan_enhanced_textures PROPERTIES
                 ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy"
                 SKIP_REGULAR_EXPRESSION "AI runtime not configured" TIMEOUT 1000)
             add_test(NAME frontend_vulkan COMMAND frontend_test --vulkan "${CMAKE_CURRENT_BINARY_DIR}/menu-vulkan.bmp")
-            add_test(NAME flight_vulkan_menu COMMAND flight_viewer_check --check-menu --test-mode)
-            add_test(NAME flight_vulkan_portal_occlusion COMMAND flight_viewer_check --check-portals --no-sound)
-            add_test(NAME flight_vulkan_model_occlusion COMMAND flight_viewer_check --check-models --no-sound)
+            add_test(NAME flight_vulkan_menu COMMAND velocitor_check --check-menu --test-mode)
+            add_test(NAME flight_vulkan_portal_occlusion COMMAND velocitor_check --check-portals --no-sound)
+            add_test(NAME flight_vulkan_model_occlusion COMMAND velocitor_check --check-models --no-sound)
             set_tests_properties(flight_vulkan_portal_occlusion flight_vulkan_model_occlusion PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
             set_tests_properties(frontend_vulkan flight_vulkan_menu PROPERTIES
@@ -295,22 +341,22 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             add_test(NAME cinematic_vulkan_models COMMAND cinematic_test --vulkan)
             set_tests_properties(cinematic_vulkan_models PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
-            add_test(NAME flight_vulkan_cinematics COMMAND flight_viewer_check --check-cinematics --test-mode --no-sound)
+            add_test(NAME flight_vulkan_cinematics COMMAND velocitor_check --check-cinematics --test-mode --no-sound)
             set_tests_properties(flight_vulkan_cinematics PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
             add_test(NAME tunnel_vulkan_occlusion COMMAND tunnel_flight_test --vulkan-occlusion)
             set_tests_properties(tunnel_vulkan_occlusion PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
-            add_test(NAME flight_vulkan_fullhd_render COMMAND flight_viewer_check --check-widescreen --test-mode
+            add_test(NAME flight_vulkan_fullhd_render COMMAND velocitor_check --check-widescreen --test-mode
                 --output "${CMAKE_CURRENT_BINARY_DIR}/fullhd-vulkan.bmp")
-            add_test(NAME flight_vulkan_render COMMAND flight_viewer_check --check-defaults --test-mode)
-            add_test(NAME flight_vulkan_tunnel_pickups COMMAND flight_viewer_check --check-pickups --test-mode)
-            add_test(NAME flight_vulkan_afterburner COMMAND flight_viewer_check --check-afterburner --test-mode)
+            add_test(NAME flight_vulkan_render COMMAND velocitor_check --check-defaults --test-mode)
+            add_test(NAME flight_vulkan_tunnel_pickups COMMAND velocitor_check --check-pickups --test-mode)
+            add_test(NAME flight_vulkan_afterburner COMMAND velocitor_check --check-afterburner --test-mode)
             set_tests_properties(flight_vulkan_render flight_vulkan_tunnel_pickups flight_vulkan_afterburner flight_vulkan_fullhd_render PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy")
         endif()
-        add_test(NAME flight_cinematics COMMAND flight_viewer_check --check-cinematics --test-mode --no-sound)
+        add_test(NAME flight_cinematics COMMAND velocitor_check --check-cinematics --test-mode --no-sound)
         set_tests_properties(flight_cinematics PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         set_tests_properties(flight_tunnel_entry flight_tunnel_entry_chase flight_tunnel_pickups flight_tunnel_pickups_chase flight_afterburner flight_afterburner_empty flight_afterburner_chase PROPERTIES
@@ -343,3 +389,8 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 endif()
+
+foreach(target terrain_viewer flight_test gpu_scene_test cinematic_test fighter_test tank_test
+               effects_test route_test notice_test audio_test)
+    target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
+endforeach()

@@ -213,6 +213,37 @@ int main(void)
     mission.waypoints[1].target_ids[0] = 0;
     mission.waypoints[1].target_ids[1] = 1;
     CHECK(tv_objects_validate_targets(&objects, &mission));
+    {
+        static const unsigned char boss_nav[] =
+            "3\n5\n1,2,3\nboss\n0\nboss.mod\n;place4\n!NewH\n1\n1\n"
+            "5\n4,5,6\nsecond\n1\nhit.mod\n;place4\n"
+            "3\n7,8,9\ngoal\n";
+        static const unsigned char invalid_boss_nav[] =
+            "1\n5\n0,0,0\nboss\n0\nboss.mod\n;place4\n!NewH\n2\n1\n";
+        mission_resources[2].data = boss_nav;
+        mission_resources[2].size = sizeof(boss_nav) - 1;
+        CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(*mission_resources)));
+        TvMission boss_mission = {0};
+        CHECK(tv_mission_load(path, "ARTIC.LVL", &boss_mission));
+        CHECK(boss_mission.waypoint_count == 3 && boss_mission.waypoints[0].boss_id == 0);
+        CHECK(!strcmp(boss_mission.waypoints[0].boss_music, "boss.mod"));
+        CHECK(boss_mission.waypoints[0].target_count == 1 && boss_mission.waypoints[0].target_ids[0] == 1);
+        CHECK(boss_mission.waypoints[1].type == 5 && boss_mission.waypoints[1].target_count == 0);
+        CHECK(boss_mission.waypoints[2].type == 3);
+        CHECK(tv_objects_validate_targets(&objects, &boss_mission));
+        boss_mission.waypoints[0].boss_id = 2;
+        CHECK(!tv_objects_validate_targets(&objects, &boss_mission));
+        boss_mission.waypoints[0].boss_id = 0;
+        boss_mission.waypoints[0].target_ids[0] = 2;
+        CHECK(!tv_objects_validate_targets(&objects, &boss_mission));
+        tv_mission_free(&boss_mission);
+        mission_resources[2].data = invalid_boss_nav;
+        mission_resources[2].size = sizeof(invalid_boss_nav) - 1;
+        CHECK(write_pod(path, mission_resources, sizeof(mission_resources) / sizeof(*mission_resources)));
+        CHECK(!tv_mission_load(path, "ARTIC.LVL", &boss_mission));
+        mission_resources[2].data = nav;
+        mission_resources[2].size = sizeof(nav) - 1;
+    }
     tv_objects_free(&objects);
     {
         static const unsigned char legacy[] = "1\n7,0,100,10,-20,30,base.bin,broke.bin\n"

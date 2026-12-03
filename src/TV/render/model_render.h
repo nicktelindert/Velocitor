@@ -1,0 +1,52 @@
+#ifndef TV_MODEL_RENDER_H
+#define TV_MODEL_RENDER_H
+
+#include "objects.h"
+#include "terrain.h"
+#include "flight.h"
+#include "fighter.h"
+#include "model.h"
+#include <SDL3/SDL.h>
+
+typedef struct TvModelScene TvModelScene;
+
+TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
+                                    const TvTerrain *terrain, const TvObjects *objects);
+int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
+                        const TvTerrain *terrain, const TvObjects *objects,
+                        float zoom, float pan_x, float pan_y);
+void tv_model_scene_free(TvModelScene *scene);
+const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
+const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
+double tv_model_scene_object_radius(const TvModelScene *scene, const TvObject *object);
+double tv_model_scene_player_radius(const TvModelScene *scene);
+double tv_model_scene_departure_radius(const TvModelScene *scene);
+int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                               const TvTerrain *terrain);
+int tv_model_scene_load_departure(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                                  const TvTerrain *terrain);
+int tv_model_scene_draw_departure(TvModelScene *scene, SDL_Renderer *renderer,
+                                  const TvTerrain *terrain, const TvWaypoint *point,
+                                  const TvFlightCamera *camera);
+int tv_model_scene_load_projectiles(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
+                                    const TvTerrain *terrain, const char *const *names, size_t count);
+int tv_model_scene_draw_projectile(TvModelScene *scene, SDL_Renderer *renderer,
+                                   const TvTerrain *terrain, const TvFlightCamera *camera,
+                                   size_t index, double x, double y, double z,
+                                   double yaw, double pitch, double roll);
+int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
+                               const TvTerrain *terrain, const TvFlightCamera *player,
+                               const TvFlightCamera *camera);
+int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const char *texture_path, SDL_Renderer *renderer,
+                                 const TvTerrain *terrain, const char *model, const char *texture);
+int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,
+                                 const TvTerrain *terrain, int width, int height, double time);
+int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *renderer,
+                                      const TvTerrain *terrain, const TvObjects *objects,
+                                      size_t object_index, const TvFlightCamera *camera,
+                                      const TvFighter *fighter);
+int tv_model_scene_flight_object_visible(const TvModelScene *scene, const TvTerrain *terrain,
+                                         const TvObjects *objects, size_t object_index,
+                                         const TvFlightCamera *camera, const TvFighter *fighter);
+
+#endif

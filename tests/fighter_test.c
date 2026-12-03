@@ -155,6 +155,21 @@ int main(void)
             shot = (TvFighterShot){0, 4, 0.1, 0, 0, -1, 0, 6, 8192, 1, 0, 0};
             CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
             CHECK(!shot.active && health.shields == 57343);
+            health.grace = 0;
+            health.invisibility_time = 2;
+            health.invincibility_time = 3;
+            shot = (TvFighterShot){.x = player.x, .y = player.y, .z = player.z,
+                                   .active = 1, .damage = 8192};
+            CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
+            CHECK(health.shields == 57343);
+            tv_player_health_step(&health, 2);
+            CHECK(health.invisibility_time == 0 && health.invincibility_time == 1);
+            tv_player_health_step(&health, 1);
+            CHECK(!tv_player_health_protected(&health));
+            shot = (TvFighterShot){.x = player.x, .y = player.y, .z = player.z,
+                                   .active = 1, .damage = 8192};
+            CHECK(tv_fighter_shot_step_player(&shot, terrain, &player, &health, 0.1));
+            CHECK(health.shields == 49151);
         }
         {
             TvPlayerHealth health = {.shields = 65535};

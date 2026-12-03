@@ -1,6 +1,6 @@
 #include <SDL3/SDL_main.h>
 #include "render_readback.h"
-#include "../src/effects.c"
+#include "../src/TV/render/effects.c"
 
 #include <stdio.h>
 

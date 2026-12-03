@@ -49,6 +49,17 @@ real archives and performs a headless terrain-rendering test.
 `RelWithDebInfo` enables compiler optimizations while retaining debug symbols;
 use `Debug` instead when debugging without compiler optimizations.
 
+The build separates the pickup collision and storage mechanism (`photex_pickups`)
+from Terminal Velocity's campaign, pickup rules, weapon behavior, projectile
+model choices and combat orchestration (`tvgame`). The model renderer accepts
+the projectile model list from the game. The format readers remain in `tvdata`.
+Source files are grouped under `src/photex/` for resource readers, world data,
+rendering and video; `src/TV/` for Terminal Velocity gameplay, UI, audio and
+rendering; and `src/app/` for application startup and window setup. `src/main.c`
+is the entry point. The TV game loop and some data formats still contain mixed
+responsibilities, so this is an initial boundary rather than a complete engine
+separation.
+
 The flight viewer uses SDL3's GPU renderer with Vulkan and reports
 the renderer at startup. It reports an error instead of falling back to OpenGL
 or software if Vulkan is unavailable. Headless rendering tests use SDL's dummy
@@ -125,10 +136,8 @@ interpretation is informed by the independent
 the model format was also researched using the independent
 [model format reader](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/src/bin.js).
 The viewer is an exploratory approximation.
-The mission parser currently supports navigation types 0, 1, 2, 3, 4, and 6;
-other types, including boss objectives, are reported as unsupported. The
-object parser supports the definition record layout observed in Arctic and
-rejects other layouts. The viewer currently loads Arctic only.
+The mission parser supports navigation types 0 through 6, including boss
+objectives. Unknown types and malformed records are rejected.
 
 Arctic's `.tdf` references the tunnel level `artic-t1.lvl`, with entrance and
 exit coordinates and textures. The referenced `.tnl` contains 32 segments,
@@ -147,7 +156,7 @@ for the independent analysis of tunnel geometry and entry/exit behavior.
 
 ## Menu and campaign flow
 
-Run `./build/flight_viewer` inside Distrobox. Startup shows a short Velocitor
+Run `./build/velocitor` inside Distrobox. Startup shows a short Velocitor
 wordmark intro (two game seconds), then Velocitor aircraft action artwork
 (four game seconds), followed by the main menu. A key/click advances one screen;
 holding it does not skip multiple screens. The original publisher/developer
@@ -398,7 +407,7 @@ not offered as a resumable game.
 
 `frontend_test` covers screen transitions, held-key gating, keyboard/mouse input
 and original artwork/modern controls at 4:3, 16:10 and 1920×1080.
-The check-only `flight_viewer_check --check-menu --test-mode` exercises the full
+The check-only `velocitor_check --check-menu --test-mode` exercises the full
 intro/menu/Arctic loop, including F1 controls pause/resume, F6 texture comparison
 when a texture cache is enabled, departure into Arctic's second
 stage, inventory/settings transfer, an explicit stop at the unsupported third
@@ -413,21 +422,24 @@ the same flow and asset checks.
 All 26 entries in the three original VOX files have been tested. Their terrain,
 portal and object tables, including the referenced tunnel object tables, load.
 The complete flight-resource/render probe currently succeeds for
-**`artic.lvl`, `artic3.lvl`, `canyon.lvl`, `alien.lvl` and `astroid3.lvl`**.
-The second stage adds the original Power Core pickup (`POWERCAN.BIN`, type 11):
-it restores up to 16384 shield units, stays available at full shields, and has
-its own notification. A load/render success is not a full gameplay playthrough.
+**`artic`, `artic3`, `canyon`, `canyon6`, `alien`, `desert3`, `desert6`,
+`lava`, `lava6`, `bughunt`, `bughunt3`, `bughunt6`, `astroid3` and `core`**.
+A load/render success is not a full gameplay playthrough.
 
 | Levels | First blocking issue in the full flight loader |
 | --- | --- |
-| `artic6`, `canyon6`, `alien6`, `desert6`, `lava6`, `mine6`, `bughunt6`, `astroid6`, `mcore` | Boss navigation (type 5) |
-| `canyon3`, `desert3`, `lava`, `bughunt` | R.T.L. pickup (type 0) not yet supported |
-| `bughunt3` | Rapid-fire pickup (type 9) not yet supported |
-| `core` | S.U.P. pickup (type 5) not yet supported |
-| `desert`, `lava3`, `alien3`, `mine`, `mine3`, `astroid` | Cave transitions not yet supported |
+| `canyon3`, `mcore`, `desert`, `lava3`, `alien3`, `mine`, `mine3`, `astroid`, `artic6`, `alien6`, `mine6`, `astroid6` | Cave transitions not yet supported |
 
 These are the **first** failures, not an exhaustive list of remaining work.
-No boss behavior, additional weapons or cave gameplay is claimed as implemented.
+Type 5 boss objectives validate the boss and part slots, follow the last living
+part, protect the boss while parts survive, and advance after its destruction.
+They show a boss health gauge, warning and destruction notices, play boss music,
+and hide/block tunnel entrances until the objective is cleared. Boss-specific
+enemy AI and cave gameplay are not yet fully implemented;
+loading a boss level is not proof that the original boss fight is complete.
+The check-only `velocitor_check --check-boss` exercises weapon hits,
+temporary part protection, boss music and route progression on Canyon's real
+boss, using a synthetic part and shortened boss health. It is not a full playthrough.
 Compatibility work targets shared formats and missing subsystems, not per-level
 exceptions. Existing Arctic gameplay remains the regression baseline.
 
@@ -456,7 +468,7 @@ geometry and textures from both archives on software and Vulkan.
 Run a single full-resource probe without entering the menus:
 
 ```sh
-SDL_VIDEO_DRIVER=dummy ./build/flight_viewer_check --check-level --level artic3.lvl --no-sound
+SDL_VIDEO_DRIVER=dummy ./build/velocitor_check --check-level --level artic3.lvl --no-sound
 ```
 
 ## Experimental flight view
@@ -486,7 +498,7 @@ consuming six fuel units per second; its engine sound currently plays at a fixed
 pitch rather than accelerating.
 There is no full stop or reverse in normal flight.
 
-For damage-free testing, run `./build/flight_viewer --test-mode`.
+For damage-free testing, run `./build/velocitor --test-mode`.
 Enemy shots still hit and disappear, but they do not reduce the player's shields;
 enemy damage and combat remain enabled. Test mode starts with 100 afterburner
 fuel units, shows an FPS counter and lets you collect Shield Restore even with
@@ -499,7 +511,7 @@ Omit the option for normal damage and no FPS counter.
 - Left or right Alt: use afterburner while fuel is available.
 - C: switch between cockpit and third-person view.
 - Space: fire the default Plasma weapon (unlimited ammunition).
-- 1/2: select Plasma or ION when ION ammunition has been collected.
+- 1-7: select an available weapon.
 - X: toggle the original flight sight.
 - N: select the next navigation point (experimental).
 - Escape: confirm returning to the menu; Q: quit immediately during flight.
@@ -561,7 +573,7 @@ history, avoiding added noise flicker and history ghosting.
 As with other screen-space techniques, offscreen and hidden geometry cannot
 contribute; very thin details can be missed at half resolution.
 
-For an exact same-frame A/B capture, the check-only `flight_viewer_check`
+For an exact same-frame A/B capture, the check-only `velocitor_check`
 accepts `--no-sunlight` to retain only hemispheric lighting, or `--no-skylight`
 to disable both, alongside `--output FILE.bmp`. Add `--no-ao` to bypass the AO
 postprocess independently. The normal executable uses AO for outdoor flight.
@@ -598,7 +610,7 @@ multiple-scattering simulation. Obstacles do not yet shadow the volume, so there
 are no occluded sun shafts. Tunnel-mouth imagery and interiors remain unchanged;
 SDL-composited billboard effects and HUD still draw afterwards and are not fogged.
 The software test renderer retains its original palette fog.
-The check-only `flight_viewer_check --no-fog --output FILE.bmp` bypasses fog
+The check-only `velocitor_check --no-fog --output FILE.bmp` bypasses fog
 independently of AO and lighting.
 
 GPU tests compare homogeneous extinction/scattering against Beer-Lambert's law
@@ -619,7 +631,7 @@ and orange accents, with an unobstructed center:
 - Top right: a circular heading-up radar with nearby Arctic fighters and tanks;
   a bright red dot on its rim points toward the active navigation target, including
   static targets outside radar contact range. Ordinary contacts cannot cover this dot.
-- Bottom left: Plasma (`P.A.C.`) or `I.O.N.` and its remaining ammunition;
+- Bottom left: selected weapon and its remaining ammunition;
   Plasma shows `AMMO INF`.
 - Bottom right: the original navigation type code (`TGT`, `TUN`, `CHK`, `DUN`,
   `XIT`, `BOS`, `STR`) and distance. `DUN` is the mission goal, not a tunnel;
@@ -674,7 +686,7 @@ Existing render/benchmark checks bypass the menu and story/briefing. The check-o
 `--output FILE.bmp` captures the fly-out. The unit tests cover camera timing,
 visibility, skip transitions and DUN boundary/wraparound behavior.
 The check-only `--check-ending` exercises the final frontend sequence using
-`MCORE.LVL` metadata without loading its still-unsupported boss gameplay.
+`MCORE.LVL` metadata without loading its still-unsupported full gameplay.
 Movie tests fully decode both ending films; software/Vulkan checks cover
 playback, audio and skipping.
 
@@ -740,15 +752,17 @@ placement, random-number sequence, wall collision, lighting and exact visual
 timing still require comparison with the running original. Beam-alias drawing
 remains unverified rather than inventing geometry.
 
-The two placed Arctic tunnel pickups restore shields or add ION ammunition;
-their original models, pickup sound and notifications are used. Shield Restore
-is not collected when shields are already at least 60000, except in test mode.
-Collecting ION adds 100 rounds; press 2 to select it (1 selects Plasma). ION fires its
-original projectile with limited ammunition and reverts to Plasma when empty.
-Objects can also drop ION, shields or afterburner fuel according to their original
-drop chances and types. Surface drops are raised slightly above the original
-minimum to remain reachable with this viewer's higher terrain clearance.
-Other drop types are not implemented. Outside-world combat is paused inside the tunnel. Third-person view
+All twelve pickup types use their original models, pickup sound and notifications.
+Keys 1-7 select P.A.C., I.O.N., R.T.L., M.A.M., S.A.D., S.W.T. and D.A.M.
+The R.T.L. and P.A.C. pickups upgrade their firing modes; missile pickups add
+ammunition, and D.A.M. damages nearby targets and restores shields. Invisibility
+and invincibility protect the ship for 30 game seconds. Shield Restore is not
+collected when shields are already at least 60000, except in test mode; a second
+D.A.M. and a Power Core at full shields also remain available. Objects can drop
+these pickups according to their drop chances and types. Surface drops are raised
+slightly to remain reachable with this viewer's higher terrain clearance.
+Missile targeting and weapon behavior have not been compared against a full
+original-game playthrough. Outside-world combat is paused inside the tunnel. Third-person view
 remains available, and N is disabled inside so navigation stays on the exit.
 
 The original level's sky texture and palette are used for an approximate

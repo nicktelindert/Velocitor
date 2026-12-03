@@ -42,6 +42,26 @@ int main(int argc, char **argv)
     CHECK(model.faces[0].corners[2].v == 131072);
     tv_model_free(&model);
     {
+        unsigned char colored[116] = {0};
+        u32(colored, 0x14); u32(colored + 4, 65536); u32(colored + 8, 2);
+        u32(colored + 12, 4); u32(colored + 16, 3);
+        u32(colored + 56, 0x1f); u32(colored + 60, 4); u32(colored + 64, 3);
+        u32(colored + 68, 42); u32(colored + 72, 43); u32(colored + 76, 44);
+        u32(colored + 80, 0x06); u32(colored + 84, 3);
+        u32(colored + 104, 5); u32(colored + 108, 6); u32(colored + 112, 4);
+        CHECK(tv_model_parse(colored, sizeof(colored), &model) == 0);
+        {
+            unsigned char complete[120] = {0};
+            memcpy(complete, colored, sizeof(colored));
+            CHECK(tv_model_parse(complete, sizeof(complete), &model));
+            CHECK(model.face_count == 1 && !model.faces[0].textured
+                  && model.faces[0].color == -299);
+            tv_model_free(&model);
+            u32(complete + 64, 4);
+            CHECK(!tv_model_parse(complete, sizeof(complete), &model));
+        }
+    }
+    {
         unsigned char inherited[sizeof(data)];
         memcpy(inherited, data, sizeof(data));
         memmove(inherited + 56, inherited + 80, sizeof(data) - 80);

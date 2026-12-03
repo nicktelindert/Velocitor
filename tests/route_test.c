@@ -94,6 +94,35 @@ int main(int argc, char **argv)
         CHECK(!route.finished);
         tv_route_free(&route);
     }
+    {
+        int32_t parts[] = {1, 2};
+        TvWaypoint boss_points[] = {{.type = 5, .boss_id = 0, .target_count = 2, .target_ids = parts},
+                                    {.type = 3}};
+        TvMission boss_mission = {.waypoints = boss_points, .waypoint_count = 2};
+        TvObject bosses[] = {{.strength = 20000, .initial_strength = 20000, .x = 1048576},
+                             {.strength = 1, .x = 2097152}, {.strength = 1, .x = 3145728}};
+        TvObjects boss_objects = {.definitions = defs, .definition_count = 1,
+                                  .objects = bosses, .object_count = 3};
+        CHECK(tv_route_init(&route, &boss_mission));
+        CHECK(tv_route_boss_protected(&boss_points[0], &boss_objects));
+        CHECK(tv_route_target_object(&boss_points[0], &boss_objects) == 2);
+        CHECK(tv_route_target_position(&boss_points[0], &boss_objects, NULL, NULL, &x, &y, &z));
+        CHECK(x == 3.5);
+        bosses[2].strength = 0;
+        CHECK(tv_route_target_object(&boss_points[0], &boss_objects) == 1);
+        tv_route_step(&route, &boss_mission, &boss_objects, &player, .1);
+        CHECK(route.waypoint == 0 && !route.finished);
+        bosses[1].strength = 0;
+        CHECK(!tv_route_boss_protected(&boss_points[0], &boss_objects));
+        CHECK(tv_route_target_object(&boss_points[0], &boss_objects) == 0);
+        bosses[0].strength = 0;
+        tv_route_step(&route, &boss_mission, &boss_objects, &player, .1);
+        CHECK(route.waypoint == 1 && !route.finished && route.notice == TV_ROUTE_BOSS_DESTROYED);
+        player.x = 0; player.z = 0;
+        tv_route_step(&route, &boss_mission, &boss_objects, &player, .1);
+        CHECK(route.finished);
+        tv_route_free(&route);
+    }
     if (argc > 1 && strcmp(argv[1], "--real-data") == 0) {
         TvMission real = {0};
         TvObjects real_objects = {0};
@@ -130,6 +159,33 @@ int main(int argc, char **argv)
         tv_route_free(&route);
         tv_objects_free(&real_objects);
         tv_mission_free(&real);
+        {
+            static const char *levels[] = {"ARTIC6.LVL", "CANYON6.LVL", "ALIEN6.LVL",
+                "DESERT6.LVL", "LAVA6.LVL", "MINE6.LVL", "BUGHUNT6.LVL", "ASTROID6.LVL", "MCORE.LVL"};
+            const size_t counts[] = {4, 0, 4, 0, 0, 4, 0, 4, 8};
+            for (size_t n = 0; n < sizeof(levels) / sizeof(*levels); ++n) {
+                CHECK(tv_mission_load("TV/CDROM.POD", levels[n], &real));
+                CHECK(tv_objects_load("TV/CDROM.POD", levels[n], &real_objects));
+                CHECK(tv_objects_validate_targets(&real_objects, &real));
+                size_t boss = 0;
+                while (boss < real.waypoint_count && real.waypoints[boss].type != 5) ++boss;
+                CHECK(boss < real.waypoint_count && real.waypoints[boss].target_count == counts[n]);
+                CHECK(real_objects.objects[real.waypoints[boss].boss_id].initial_strength > 0);
+                CHECK(tv_route_init(&route, &real));
+                route.waypoint = boss;
+                CHECK(tv_route_target_position(&real.waypoints[boss], &real_objects, NULL, NULL, &x, &y, &z));
+                for (i = 0; i < real.waypoints[boss].target_count; ++i)
+                    real_objects.objects[real.waypoints[boss].target_ids[i]].strength = 0;
+                CHECK(!tv_route_boss_protected(&real.waypoints[boss], &real_objects));
+                CHECK(tv_route_target_object(&real.waypoints[boss], &real_objects) == real.waypoints[boss].boss_id);
+                real_objects.objects[real.waypoints[boss].boss_id].strength = 0;
+                tv_route_step(&route, &real, &real_objects, &player, 1.0 / 60);
+                CHECK(route.waypoint == boss + 1 && route.notice == TV_ROUTE_BOSS_DESTROYED);
+                tv_route_free(&route);
+                tv_objects_free(&real_objects);
+                tv_mission_free(&real);
+            }
+        }
     }
     return 0;
 }

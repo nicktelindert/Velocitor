@@ -29,7 +29,7 @@ int main(void)
     CHECK(tv_weapon_impact_type(9) == TV_IMPACT_GROUND);
     CHECK(tv_weapon_impact_type(4) == TV_IMPACT_AIR);
     {
-        TvPlayerWeapon ion_weapon = {.ion_ammo = 2, .selected_ion = 1};
+        TvPlayerWeapon ion_weapon = {.ion_ammo = 2, .selected = TV_GUN_ION};
         TvFlightCamera ion_player = {0};
         TvObject enemy = {.strength = 8192};
         TvObjects enemy_list = {.definitions = &definition, .objects = &enemy, .object_count = 1};
@@ -41,9 +41,77 @@ int main(void)
         CHECK(tv_weapon_step(&ion_weapon, &enemy_list, NULL, NULL, &box, NULL, 0.5) == 1);
         CHECK(enemy.strength == 0);
         tv_weapon_clear_projectiles(&ion_weapon);
-        CHECK(ion_weapon.ion_ammo == 1 && ion_weapon.selected_ion);
+        CHECK(ion_weapon.ion_ammo == 1 && ion_weapon.selected == TV_GUN_ION);
         CHECK(tv_weapon_fire(&ion_weapon, &ion_player, 0.5, 1, 1, 0.2));
-        CHECK(ion_weapon.ion_ammo == 0 && !ion_weapon.selected_ion);
+        CHECK(ion_weapon.ion_ammo == 0 && ion_weapon.selected == TV_GUN_PAC);
+    }
+    {
+        TvPlayerWeapon arsenal = {.rtl_mode = 2, .rtl_ammo = 1, .pac_mode = 4, .pac_ammo = 1,
+                                  .mam_ammo = 1, .sad_ammo = 1, .swt_ammo = 1, .dam_ammo = 1};
+        TvFlightCamera origin = {0};
+        tv_weapon_select(&arsenal, TV_GUN_RTL);
+        CHECK(tv_weapon_fire(&arsenal, &origin, 0, 1, 1, 0.1));
+        CHECK(arsenal.shots[0].gun == TV_GUN_RTL && arsenal.shots[1].gun == TV_GUN_RTL);
+        CHECK(arsenal.rtl_mode == 1 && arsenal.rtl_ammo == -1 && arsenal.selected == TV_GUN_RTL);
+        tv_weapon_clear_projectiles(&arsenal);
+        tv_weapon_select(&arsenal, TV_GUN_PAC);
+        CHECK(tv_weapon_fire(&arsenal, &origin, 0, 1, 1, 0.1));
+        CHECK(arsenal.shots[3].active && arsenal.pac_mode == 1 && tv_weapon_ammo(&arsenal, TV_GUN_PAC) == -1);
+        for (TvGun gun = TV_GUN_MAM; gun <= TV_GUN_SWT; ++gun) {
+            TvObject enemy = {.strength = 0x10000};
+            TvObjects group = {.definitions = &definition, .objects = &enemy, .object_count = 1};
+            TvWeaponTarget box = {.z = 1, .half_x = 1, .half_y = 1, .half_z = 0.1};
+            int damage = gun == TV_GUN_MAM ? 0x4000 : gun == TV_GUN_SAD ? 0x8000 : 0x10000;
+            tv_weapon_clear_projectiles(&arsenal);
+            tv_weapon_select(&arsenal, gun);
+            CHECK(arsenal.selected == gun);
+            CHECK(tv_weapon_fire(&arsenal, &origin, 0.5, 1, 1, 0.1));
+            CHECK(arsenal.selected == TV_GUN_PAC && tv_weapon_ammo(&arsenal, gun) == 0);
+            CHECK(tv_weapon_step(&arsenal, &group, NULL, NULL, &box, NULL, 0.7) == 1);
+            CHECK(enemy.strength == 0x10000 - damage);
+        }
+        tv_weapon_clear_projectiles(&arsenal);
+        tv_weapon_select(&arsenal, TV_GUN_DAM);
+        CHECK(tv_weapon_fire(&arsenal, &origin, 0, 1, 1, 0.1));
+        CHECK(arsenal.bomb_pending && !arsenal.dam_ammo && arsenal.selected == TV_GUN_PAC);
+    }
+    {
+        TvPlayerWeapon bomb = {0};
+        TvObject victims[130] = {0};
+        TvWeaponTarget boxes[130] = {0};
+        TvObjects group = {.definitions = &definition, .objects = victims, .object_count = 130};
+        TvFlightCamera origin = {0};
+        TvPlayerHealth shields = {.shields = 123};
+        for (int j = 0; j < 130; ++j) victims[j].strength = 0x10000;
+        boxes[1].invulnerable = 1;
+        boxes[2].x = 6;
+        CHECK(tv_weapon_bomb(&bomb, &shields, &group, NULL, NULL, boxes, NULL, &origin, 0) == 129);
+        CHECK(shields.shields == 65535);
+        CHECK(bomb.impact_count == 128 && victims[0].strength == 0 && victims[1].strength == 0x10000
+              && victims[2].strength == 0x10000 && victims[129].strength == 0x10000);
+        CHECK(tv_weapon_bomb(&bomb, &shields, &group, NULL, NULL, boxes, NULL, &origin, 129) == 130);
+        CHECK(bomb.impact_count == 1 && victims[129].strength == 0);
+    }
+    {
+        TvPlayerWeapon guided = {.sad_ammo = 1, .selected = TV_GUN_SAD};
+        TvFlightCamera origin = {0};
+        TvObject enemy = {.strength = 0x10000};
+        TvObjects group = {.definitions = &definition, .objects = &enemy, .object_count = 1};
+        TvWeaponTarget box = {.x = 1, .z = 3, .half_x = 0.1, .half_y = 0.1, .half_z = 0.1};
+        CHECK(tv_weapon_fire(&guided, &origin, 0, 1, 1, 1.0 / 60));
+        for (int j = 0; j < 180 && guided.shots[0].active; ++j)
+            tv_weapon_step(&guided, &group, NULL, NULL, &box, NULL, 1.0 / 60);
+        CHECK(enemy.strength == 0x8000);
+    }
+    {
+        TvPlayerWeapon tunnel_weapon = {0};
+        TvObject enemy = {.strength = 0x10000};
+        TvObjects group = {.definitions = &definition, .objects = &enemy, .object_count = 1};
+        TvWeaponTarget box = {.x = 0.1, .half_x = 0.05, .half_y = 0.1, .half_z = 0.1};
+        tunnel_weapon.shots[0] = (TvPlayerShot){.x = 255.9, .vx = 1, .active = 1,
+                                                .gun = TV_GUN_MAM};
+        CHECK(tv_weapon_step(&tunnel_weapon, &group, NULL, NULL, &box, NULL, 0.3) == 0);
+        CHECK(enemy.strength == 0x10000 && tunnel_weapon.shots[0].active);
     }
     tv_weapon_target_bounds(&bounds, &model, 0);
     CHECK(fabs(bounds.half_x - 1.0 / 16) < 1e-10);
@@ -56,6 +124,11 @@ int main(void)
     CHECK(tv_weapon_step(&weapon, &objects, &fighter, &tank, &target, terrain, 0.5) == 1);
     CHECK(object.strength == 4096 && fighter.enabled && tank.pose.enabled && !weapon.shots[0].active);
     CHECK(weapon.impacts[0].type == TV_IMPACT_HIT && fabs(weapon.impacts[0].z - 0.9) < 1e-10);
+    target.invulnerable = 1;
+    weapon.shots[0] = (TvPlayerShot){.x = target.x, .y = target.y, .z = target.z, .active = 1};
+    CHECK(tv_weapon_step(&weapon, &objects, &fighter, &tank, &target, NULL, 0.1) == 1);
+    CHECK(object.strength == 4096 && !weapon.impacts[0].destroyed && fighter.enabled);
+    target.invulnerable = 0;
     CHECK(!tv_weapon_fire(&weapon, &player, 0.5, 1, 1, 1.0 / 60));
     CHECK(!tv_weapon_fire(&weapon, &player, 0.5, 0, 1, 1.0 / 60));
     CHECK(tv_weapon_fire(&weapon, &player, 0.5, 1, 1, 1.0 / 60));

@@ -1,5 +1,5 @@
 #include <SDL3/SDL_main.h>
-#include "../src/audio.c"
+#include "../src/TV/audio/audio.c"
 
 #include <string.h>
 
@@ -98,6 +98,10 @@ int main(int argc, char **argv)
         SDL_LockAudioStream(real->stream);
         CHECK(real->voices[3].sound == &real->sounds[15] && !real->voices[3].loop);
         SDL_UnlockAudioStream(real->stream);
+        tv_audio_play_warning(real);
+        SDL_LockAudioStream(real->stream);
+        CHECK(real->voices[3].sound == &real->sounds[16]);
+        SDL_UnlockAudioStream(real->stream);
         tv_audio_stop_effects(real);
         SDL_LockAudioStream(real->stream);
         for (i = 0; i < AUDIO_CHANNELS; ++i) CHECK(!real->voices[i].sound);
@@ -106,6 +110,11 @@ int main(int argc, char **argv)
             double position;
             Sint16 music_buffer[44100 * 2];
             size_t nonzero = 0, sample;
+            CHECK(tv_audio_start_music(real, "TV/CDROM.POD", "ARTIC.LVL"));
+            int changed = 0;
+            CHECK(tv_audio_start_boss_music(real, "TV/CDROM.POD", "creep.mod", &changed) && changed);
+            CHECK(tv_audio_start_boss_music(real, "TV/CDROM.POD", "creep.mod", &changed) && !changed);
+            CHECK(!tv_audio_start_boss_music(real, "TV/CDROM.POD", "missing.mod", &changed));
             CHECK(tv_audio_start_music(real, "TV/CDROM.POD", "ARTIC.LVL"));
             SDL_LockAudioStream(real->stream);
             CHECK(real->music != NULL && openmpt_module_get_repeat_count(real->music) == -1);

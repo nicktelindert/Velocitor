@@ -1,6 +1,6 @@
 #include <SDL3/SDL_main.h>
 #include "render_readback.h"
-#include "../src/notice.c"
+#include "../src/TV/ui/notice.c"
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
@@ -67,7 +67,12 @@ int main(int argc, char **argv)
         unsigned char real_palette[768];
         CHECK(real != NULL && real->target_width == 194 && real->checkpoint_width == 121);
         CHECK(real->complete && real->complete_width > 100 && real->complete_width < 320);
+        CHECK(real->boss && real->boss_ahead);
+        CHECK(tv_notice_draw(real, renderer, TV_ROUTE_BOSS_DESTROYED));
+        CHECK(tv_notice_draw(real, renderer, TV_ROUTE_BOSS_AHEAD));
         CHECK(tv_notice_draw(real, renderer, TV_ROUTE_MISSION_COMPLETE));
+        for (int message = TV_ROUTE_RTL; message <= TV_ROUTE_DAM; ++message)
+            CHECK(tv_notice_draw(real, renderer, (TvRouteNotice)message));
         CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
         entry = tv_pod_find(&pod, "ART\\VGA.ACT");
         CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, real_palette, sizeof(real_palette)));
