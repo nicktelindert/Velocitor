@@ -3,6 +3,7 @@
 #include "tunnel_flight.h"
 #include "cave.h"
 #include "transition.h"
+#include "test_pilot.h"
 #include "route.h"
 #include "weapon.h"
 #include "model_render.h"
@@ -1150,7 +1151,7 @@ static int real_data(SDL_Renderer *renderer)
     }
     CHECK(tunnel.active && i < 200);
     CHECK(tunnel.active && camera.z > 0 && camera.z < 1);
-    CHECK(tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[0].level));
+    tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[0].level);
     CHECK(route.waypoint == 4 && mission.waypoints[4].type == 4);
     CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
     pixels = malloc(1024 * 768 * 4);
@@ -1198,6 +1199,87 @@ static int real_data(SDL_Renderer *renderer)
     return 0;
 }
 
+static int check_test_pilot(void)
+{
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    TvObjectDefinition definition = {0};
+    TvObject object = {.strength = 1};
+    TvObjects objects = {.objects = &object, .object_count = 1,
+                          .definitions = &definition, .definition_count = 1};
+    int32_t target_id = 0;
+    TvWaypoint waypoint = {.type = 0, .target_count = 1, .target_ids = &target_id};
+    TvMission mission = {.waypoints = &waypoint, .waypoint_count = 1};
+    TvRoute route = {0};
+    TvWeaponTarget target = {.x = 255, .y = 1, .z = 0};
+    TvTunnelSegment segment = {.x0 = 0, .x1 = 0, .y0 = 0, .y1 = 0};
+    TvTunnelFlight tunnel = {.tunnel = {&segment, 1}};
+    TvFlightCamera camera = {.x = 1, .y = 1, .yaw = -1.5707963267948966};
+    TvTestPilot pilot = {0};
+    TvPilotInput input;
+    CHECK(terrain != NULL);
+    CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, NULL,
+                             terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+    CHECK(input.fire && fabs(input.turn) < 1e-9);
+    camera.yaw = 0;
+    CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, NULL,
+                             terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+    CHECK(!input.fire && input.turn < 0);
+    target.x = .9;
+    target.half_x = target.half_y = target.half_z = .5;
+    CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, NULL,
+                             terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+    CHECK(input.fire);
+    tunnel.active = 1;
+    camera = (TvFlightCamera){.z = .2};
+    CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, NULL,
+                             terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+    CHECK(input.fire && input.throttle > 0 && fabs(input.turn) < 1e-9);
+    {
+        TvFighter fighter = {.enabled = 1, .x = .2, .z = .7};
+        target = (TvWeaponTarget){.x = .2, .z = .7};
+        CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, &fighter,
+                                 terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+        CHECK(input.fire && input.turn > 0);
+    }
+    {
+        TvTunnelPortal portals[] = {{.cave_flag = 1}, {.level = "BAD.LVL"}, {.level = "OK.LVL"}};
+        TvWaypoint points[] = {{.type = 3}, {.type = 1, .destination = "BAD.LVL"}};
+        tunnel.active = 0;
+        tunnel.portals.portals = portals;
+        tunnel.portals.count = 3;
+        mission.waypoints = points;
+        mission.waypoint_count = 2;
+        camera = (TvFlightCamera){.x = 1, .y = 1};
+        CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, NULL,
+                                 terrain, &tunnel, TV_SPACE_CAVE, &camera, .02, &input));
+        CHECK(pilot.portal_index == 2 && input.turn < 0 && !input.fire);
+    }
+    {
+        TvFighter fighter = {.enabled = 1, .x = 1, .y = 1, .z = 2};
+        waypoint.type = 2;
+        mission.waypoints = &waypoint;
+        mission.waypoint_count = 1;
+        target = (TvWeaponTarget){.x = 1, .y = 1, .z = 2};
+        camera = (TvFlightCamera){.x = 1, .y = 1};
+        pilot = (TvTestPilot){0};
+        CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, &fighter,
+                                 terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+        CHECK(pilot.fighter_target == 0 && input.fire && route.waypoint == 0);
+        fighter.enabled = 0;
+        CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, &fighter,
+                                 terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+        CHECK(pilot.fighter_target == -1 && !input.fire && route.waypoint == 0);
+        waypoint.type = 3;
+        fighter.enabled = 1;
+        pilot = (TvTestPilot){0};
+        CHECK(tv_test_pilot_step(&pilot, &mission, &route, &objects, &target, &fighter,
+                                 terrain, &tunnel, TV_SPACE_SURFACE, &camera, .02, &input));
+        CHECK(pilot.fighter_target == -1 && !input.fire);
+    }
+    free(terrain);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
@@ -1213,6 +1295,7 @@ int main(int argc, char **argv)
     SDL_Window *window = NULL;
     int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan-occlusion");
     CHECK(terrain != NULL);
+    CHECK(check_test_pilot() == 0);
     CHECK(check_obstacle_rules() == 0);
     CHECK(check_obstacle_combat() == 0);
     CHECK(check_obstacle_paths() == 0);

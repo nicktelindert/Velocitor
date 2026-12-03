@@ -180,6 +180,16 @@ int tv_movie_frame(TvMovie *movie, size_t frame, unsigned char rgba[320 * 200 * 
     return 1;
 }
 
+int tv_movie_draw(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    int width, height;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) return 0;
+    float scale = (float)fmin(width / 4.0, height / 3.0);
+    SDL_FRect destination = {(width - scale * 4) / 2, (height - scale * 3) / 2, scale * 4, scale * 3};
+    return SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
+        && SDL_RenderTexture(renderer, texture, NULL, &destination);
+}
+
 int tv_movie_play(TvMovie *movie, SDL_Renderer *renderer, int sound, int volume)
 {
     SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
@@ -216,13 +226,7 @@ int tv_movie_play(TvMovie *movie, SDL_Renderer *renderer, int sound, int volume)
                 || !SDL_UpdateTexture(texture, NULL, rgba, 320 * 4)) goto done;
             shown = frame;
         }
-        int width, height;
-        if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto done;
-        float scale = (float)fmin(width / 4.0, height / 3.0);
-        SDL_FRect destination = {(width - scale * 4) / 2, (height - scale * 3) / 2, scale * 4, scale * 3};
-        if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
-            || !SDL_RenderTexture(renderer, texture, NULL, &destination)
-            || !SDL_RenderPresent(renderer)) goto done;
+        if (!tv_movie_draw(renderer, texture) || !SDL_RenderPresent(renderer)) goto done;
         SDL_Delay(1);
     }
 done:

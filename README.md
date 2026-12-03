@@ -423,6 +423,35 @@ All 26 entries in the three original VOX files have been tested. Their terrain,
 portal and object tables, including the referenced tunnel object tables, load.
 The flight-resource/render probe succeeds for all 26 levels with software and
 Vulkan rendering. A load/render success is not a full gameplay playthrough.
+
+### Experimental test pilot and recording
+
+The separately invoked pilot uses the normal menus, flight and weapon
+simulation, and engages nearby enemy aircraft. It does not run as part of the
+regular test suite:
+
+```sh
+./build/velocitor_check --pilot --test-mode --record gameplay.mp4
+```
+
+Omit `--test-mode` to keep normal damage; the pilot stops if shields reach zero.
+The game does not yet have a complete game-over sequence. `--pilot-level
+artic6.lvl` starts at a specific campaign level for diagnosis and does not test
+earlier levels. `--pilot-frame-limit 120` stops early with a failure status and,
+when recording, saves a partial video. The frame limit includes menu frames and,
+when recording, movie frames.
+
+Recording requires `ffmpeg` with H.264 (`libx264`) and AAC encoders. It writes
+1024x768 video at 60 fps with game music and effects, using temporary disk space
+for video and uncompressed audio. Audio is mixed into the recording rather than
+played live. Existing output files are not overwritten. The recording includes
+the startup screens, menus, briefings, gameplay, debriefings and original movie
+clips encountered during the run.
+
+The pilot is experimental: it reports a stall or failed resource explicitly, and
+neither skips objectives nor claims success when it stops early. A complete
+campaign run has not yet been verified. In a normal-damage trial the pilot lost
+its shields in the first level, so it cannot yet reliably finish that mode.
 Type 5 boss objectives validate the boss and part slots, follow the last living
 part, protect the boss while parts survive, and advance after its destruction.
 They show a boss health gauge, warning and destruction notices, play boss music,

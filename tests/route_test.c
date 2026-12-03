@@ -141,10 +141,12 @@ int main(int argc, char **argv)
         CHECK(route.waypoint == 3 && real.waypoints[3].type == 1);
         tv_route_step(&route, &real, &real_objects, &player, 1);
         CHECK(route.waypoint == 3);
-        CHECK(tv_route_enter_tunnel(&route, &real, "ARTIC-T1.LVL"));
+        tv_route_enter_tunnel(&route, &real, "ARTIC-T1.LVL");
         CHECK(route.waypoint == 4 && real.waypoints[4].type == 4);
         tv_route_exit_tunnel(&route, &real);
         CHECK(route.waypoint == 5 && real.waypoints[5].target_ids[0] == 7);
+        tv_route_enter_tunnel(&route, &real, "OPTIONAL.LVL");
+        CHECK(route.waypoint == 5);
         tv_route_exit_tunnel(&route, &real);
         CHECK(route.waypoint == 5);
         for (i = 5; i < 8; ++i) {
@@ -181,6 +183,13 @@ int main(int argc, char **argv)
                 real_objects.objects[real.waypoints[boss].boss_id].strength = 0;
                 tv_route_step(&route, &real, &real_objects, &player, 1.0 / 60);
                 CHECK(route.waypoint == boss + 1 && route.notice == TV_ROUTE_BOSS_DESTROYED);
+                if (n == 0) {
+                    CHECK(real.waypoints[route.waypoint].type == 3);
+                    tv_route_enter_tunnel(&route, &real, "ARTIC-T2.LVL");
+                    CHECK(route.waypoint == boss + 1);
+                    tv_route_exit_tunnel(&route, &real);
+                    CHECK(route.waypoint == boss + 1);
+                }
                 tv_route_free(&route);
                 tv_objects_free(&real_objects);
                 tv_mission_free(&real);

@@ -43,7 +43,7 @@ int tv_route_target_position(const TvWaypoint *waypoint, const TvObjects *object
 void tv_route_step(TvRoute *route, const TvMission *mission, const TvObjects *objects,
                    const TvFlightCamera *player, double dt);
 void tv_route_next(TvRoute *route, const TvMission *mission);
-int tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char *level);
+void tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char *level);
 void tv_route_exit_tunnel(TvRoute *route, const TvMission *mission);
 
 #endif

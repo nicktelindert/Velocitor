@@ -11,6 +11,7 @@ int tv_audio_start_boss_music(TvAudio *audio, const char *path, const char *musi
 int tv_audio_start_menu_music(TvAudio *audio, const char *path);
 int tv_audio_set_volume(TvAudio *audio, int sound, int music);
 int tv_audio_pause(TvAudio *audio, int paused);
+int tv_audio_render_samples(TvAudio *audio, Sint16 *samples, size_t frames);
 void tv_audio_pause_effects(TvAudio *audio, int paused);
 void tv_audio_stop_effects(TvAudio *audio);
 void tv_audio_play_projectile(TvAudio *audio, int type, double x, double z,

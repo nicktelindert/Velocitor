@@ -141,18 +141,17 @@ void tv_route_next(TvRoute *route, const TvMission *mission)
     }
 }
 
-int tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char *level)
+void tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char *level)
 {
     size_t i;
     for (i = 0; i < mission->waypoint_count; ++i) {
         if (mission->waypoints[i].type == 1
             && strcasecmp(mission->waypoints[i].destination, level) == 0) {
             route->waypoint = i + 1;
-            return 1;
+            return;
         }
     }
-    fprintf(stderr, "No navigation entrance for tunnel %s\n", level);
-    return 0;
+    /* Unlisted tunnels leave the current mission waypoint unchanged. */
 }
 
 void tv_route_exit_tunnel(TvRoute *route, const TvMission *mission)

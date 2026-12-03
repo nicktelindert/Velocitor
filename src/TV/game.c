@@ -16,6 +16,10 @@
 #include "effects.h"
 #include "enemy_shots.h"
 #include "cave.h"
+#ifdef TV_FLIGHT_CHECK
+#include "test_pilot.h"
+#include "test_recording.h"
+#endif
 #include "tunnel_flight.h"
 #include "transition.h"
 #include "game_pickup.h"
@@ -27,6 +31,7 @@
 #include "movie.h"
 
 #include <SDL3/SDL.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +42,11 @@ enum { WIDTH = 1024, HEIGHT = 768, RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
 static int ambient_occlusion = 1;
 
-static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Renderer *renderer, int sound)
+static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Renderer *renderer, int sound
+#ifdef TV_FLIGHT_CHECK
+                               , TvTestRecording *recording, long *frames, long frame_limit
+#endif
+                               )
 {
     const char *name = front->screen == TV_FRONT_END_MOVIE ? "ENDG.TVI" : front->leave_movie;
     const char *slash = strrchr(archive, '/');
@@ -59,7 +68,17 @@ static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Rende
         *p = (char)SDL_toupper((unsigned char)*p);
     }
     TvMovie *movie = tv_movie_load(path, front->movie_palette);
-    int result = movie ? tv_movie_play(movie, renderer, sound, front->sound_volume) : 0;
+    int result = 0;
+    if (movie) {
+#ifdef TV_FLIGHT_CHECK
+        if (recording) {
+            result = tv_test_recording_movie(recording, movie, front->sound_volume, frames, frame_limit);
+            if (result == 2) result = 4;
+            else if (result == 3) result = 2;
+        } else
+#endif
+            result = tv_movie_play(movie, renderer, sound, front->sound_volume);
+    }
     tv_movie_free(movie);
     free(path);
     return result;
@@ -1024,6 +1043,16 @@ int tv_game_run(int argc, char **argv)
     char *startup_path = NULL;
     int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
+    int pilot_enabled = 0;
+#ifdef TV_FLIGHT_CHECK
+    const char *pilot_level = NULL;
+    TvTestPilot pilot = {0};
+    TvPilotInput pilot_input = {0};
+    TvTestRecording *recording = NULL;
+    const char *record_path = NULL;
+    int pilot_complete = 0, pilot_finishing = 0;
+    long pilot_frame_limit = 0, pilot_frames = 0;
+#endif
     int afterburner_start_fuel = 0;
     int pickup_check_stage = 0;
     int check_performance = 0, performance_frames = 0;
@@ -1113,6 +1142,18 @@ int tv_game_run(int argc, char **argv)
 #ifdef TV_FLIGHT_CHECK
         else if (!strcmp(argv[i], "--no-ao")) ambient_occlusion = 0;
         else if (!strcmp(argv[i], "--check-menu")) check_frontend = 1;
+        else if (!strcmp(argv[i], "--pilot")) pilot_enabled = 1;
+        else if (!strcmp(argv[i], "--record") && i + 1 < argc) record_path = argv[++i];
+        else if (!strcmp(argv[i], "--pilot-level") && i + 1 < argc) pilot_level = argv[++i];
+        else if (!strcmp(argv[i], "--pilot-frame-limit") && i + 1 < argc) {
+            char *end;
+            const char *value = argv[++i];
+            errno = 0;
+            pilot_frame_limit = strtol(value, &end, 10);
+            if (errno || end == value || *end || pilot_frame_limit <= 0) {
+                fprintf(stderr, "Invalid pilot frame limit\n"); goto done;
+            }
+        }
         else if (!strcmp(argv[i], "--check-boss")) { check_boss = 1; level_name = "canyon6.lvl"; }
         else if (!strcmp(argv[i], "--check-ending")) check_frontend = 2;
         else if (!strcmp(argv[i], "--check-level")) check_level = 1;
@@ -1162,9 +1203,23 @@ int tv_game_run(int argc, char **argv)
         fprintf(stderr, "--check-widescreen requires --output and cannot be combined with other checks\n");
         goto done;
     }
+#ifdef TV_FLIGHT_CHECK
+    if (record_path && (!pilot_enabled || no_sound)) {
+        fprintf(stderr, "--record requires --pilot and enabled audio\n"); goto done;
+    }
+    if ((pilot_frame_limit || pilot_level) && !pilot_enabled) {
+        fprintf(stderr, "--pilot-level and --pilot-frame-limit require --pilot\n"); goto done;
+    }
+    if (pilot_enabled && (output || check || check_audio || check_tunnel || check_afterburner
+                          || check_performance || check_widescreen || check_fullscreen
+                          || check_cinematics || check_frontend || check_boss || check_level
+                          || check_portals || check_models)) {
+        fprintf(stderr, "--pilot cannot be combined with standalone checks or --output\n"); goto done;
+    }
+#endif
     afterburner_start_fuel = afterburner.fuel;
 #ifdef TV_FLIGHT_CHECK
-    frontend_enabled = check_frontend;
+    frontend_enabled = check_frontend || pilot_enabled;
 #endif
     if (health.invulnerable) puts("Test mode enabled: player damage disabled, 100 afterburner fuel.");
     {
@@ -1175,7 +1230,7 @@ int tv_game_run(int argc, char **argv)
         memcpy(startup_path, path, directory);
         memcpy(startup_path + directory, "STARTUP.POD", sizeof("STARTUP.POD"));
     }
-    if (frontend_enabled || check_level) {
+    if (frontend_enabled || check_level || pilot_enabled) {
         char *directory = SDL_strdup(startup_path);
         char *slash;
         if (!directory) { fprintf(stderr, "Cannot allocate campaign directory\n"); goto done; }
@@ -1185,9 +1240,28 @@ int tv_game_run(int argc, char **argv)
         i = tv_campaign_load(directory, &campaign);
         SDL_free(directory);
         if (!i) goto done;
-        if (frontend_enabled) level_name = tv_campaign_current(&campaign)->level_name;
+#ifdef TV_FLIGHT_CHECK
+        if (pilot_level) {
+            int found = 0;
+            for (size_t episode = 0; episode < 3 && !found; ++episode)
+                for (size_t stage = 0; stage < campaign.episodes[episode].entry_count; ++stage)
+                    if (!SDL_strcasecmp(pilot_level, campaign.episodes[episode].entries[stage].level_name)) {
+                        campaign.episode = episode;
+                        campaign.level = stage;
+                        found = 1;
+                        break;
+                    }
+            if (!found) { fprintf(stderr, "Pilot level is not in the campaign: %s\n", pilot_level); goto done; }
+            printf("Test pilot starts at %s; earlier levels are not tested.\n", pilot_level);
+        }
+#endif
+        if (frontend_enabled || pilot_enabled) level_name = tv_campaign_current(&campaign)->level_name;
     }
 load_level:
+#ifdef TV_FLIGHT_CHECK
+    pilot = (TvTestPilot){0};
+    pilot_input = (TvPilotInput){0};
+#endif
     loading_level = 1;
     reload_level = 0;
     boss_waypoint = SIZE_MAX;
@@ -1887,6 +1961,12 @@ load_level:
         health.invulnerable = 1;
     }
 run_loop:
+#ifdef TV_FLIGHT_CHECK
+    if (record_path && !recording) {
+        recording = tv_test_recording_open(record_path, renderer, audio);
+        if (!recording) goto done;
+    }
+#endif
     chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
@@ -1902,7 +1982,7 @@ run_loop:
             fps_start = now;
             fps_frames = 0;
         }
-        if (check_tunnel || check_afterburner || check_performance || check_cinematics || check_frontend || check_boss)
+        if (check_tunnel || check_afterburner || check_performance || check_cinematics || check_frontend || check_boss || pilot_enabled)
             dt = 1.0 / 60.0;
         if (check_boss && ++boss_check_frames > 120) {
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
@@ -1914,7 +1994,30 @@ run_loop:
             debrief_objects(&stats, &tunnel_objects);
             for (size_t n = 0; n < tunnel_count; ++n) debrief_objects(&stats, &other_tunnels[n].objects);
             tv_frontend_complete(&front, stats);
+#ifdef TV_FLIGHT_CHECK
+            if (pilot_enabled) {
+                printf("Test pilot completed level: %s\n", level_name);
+                if (!tv_campaign_has_next(&campaign)) pilot_finishing = 1;
+            }
+#endif
         }
+#ifdef TV_FLIGHT_CHECK
+        if (pilot_enabled) {
+            if (pilot_finishing && front.screen == TV_FRONT_MAIN && front.time > 2) {
+                pilot_complete = 1;
+                puts(pilot_level ? "Test pilot completed the remaining campaign." : "Test pilot completed the campaign.");
+                running = 0;
+                break;
+            }
+            if (!pilot_finishing && ((front.screen == TV_FRONT_MAIN && front.time > 2)
+                || (front.screen == TV_FRONT_PLAY && front.time > 2)
+                || (front.screen == TV_FRONT_DEBRIEF && front.time > 5))) {
+                if (!frontend_check_key(SDLK_RETURN)) goto done;
+            }
+            if (pilot_finishing && front.screen == TV_FRONT_DEBRIEF && front.time > 5
+                && !frontend_check_key(SDLK_RETURN)) goto done;
+        }
+#endif
         if (check_frontend == 2) {
             if (++frontend_frames > 600) {
                 fprintf(stderr, "Ending flow timed out at stage %d, screen %d\n", frontend_stage, front.screen);
@@ -2213,7 +2316,12 @@ run_loop:
         if (frontend_new_game) {
             load_reason = frontend_new_game;
             frontend_new_game = 0;
-            if (load_reason == 1) tv_campaign_restart(&campaign);
+            if (load_reason == 1) {
+#ifdef TV_FLIGHT_CHECK
+                if (!pilot_enabled || !pilot_level)
+#endif
+                    tv_campaign_restart(&campaign);
+            }
             else if (!tv_campaign_next(&campaign)) {
                 fprintf(stderr, "Cannot advance past the final campaign level\n"); goto done;
             }
@@ -2254,7 +2362,11 @@ run_loop:
                 FrontendPreview preview = {terrain, textures, sky, models, &objects};
                 TvFrontendAction action = tv_frontend_step(&front, dt);
                 if (action == TV_FRONT_PLAY_MOVIE) {
-                    if (audio && !tv_audio_pause(audio, 1)) goto done;
+                    if (audio
+#ifdef TV_FLIGHT_CHECK
+                        && !recording
+#endif
+                        && !tv_audio_pause(audio, 1)) goto done;
                     SDL_TimerID timer = 0;
                     if (check_frontend == 2) {
                         if (!((frontend_stage == 0 && front.screen == TV_FRONT_OUTRO)
@@ -2265,11 +2377,23 @@ run_loop:
                         timer = SDL_AddTimer(250, frontend_movie_check_skip, NULL);
                         if (!timer) { fprintf(stderr, "Cannot schedule movie skip: %s\n", SDL_GetError()); goto done; }
                     }
-                    int result = play_frontend_movie(&front, path, renderer, !no_sound);
+                    int result = play_frontend_movie(&front, path, renderer, !no_sound
+#ifdef TV_FLIGHT_CHECK
+                                                     , recording, &pilot_frames, pilot_frame_limit
+#endif
+                                                     );
                     if (timer) SDL_RemoveTimer(timer);
-                    if (audio && !tv_audio_pause(audio, 0)) goto done;
+                    if (audio
+#ifdef TV_FLIGHT_CHECK
+                        && !recording
+#endif
+                        && !tv_audio_pause(audio, 0)) goto done;
                     if (!result) goto done;
                     if (result == 2) { running = 0; continue; }
+                    if (result == 4) {
+                        fprintf(stderr, "Test pilot stopped at its frame limit in a movie in %s\n", level_name);
+                        goto done;
+                    }
                     front.held_key = SDLK_UNKNOWN;
                     front.held_mouse = 0;
                     action = tv_frontend_movie_done(&front);
@@ -2284,6 +2408,14 @@ run_loop:
                     accumulator = 0;
                 } else {
                     if (!tv_frontend_draw(&front, renderer, draw_frontend_preview, &preview)) goto done;
+#ifdef TV_FLIGHT_CHECK
+                    if (recording && !tv_test_recording_frame(recording)) goto done;
+                    if (pilot_enabled && pilot_frame_limit && ++pilot_frames >= pilot_frame_limit) {
+                        fprintf(stderr, "Test pilot stopped at its frame limit in %s, frontend screen %d\n",
+                                level_name, front.screen);
+                        goto done;
+                    }
+#endif
                     SDL_RenderPresent(renderer);
                     SDL_Delay(1);
                     continue;
@@ -2353,8 +2485,29 @@ run_loop:
             }
         }
         if (cinema.phase == TV_CINEMATIC_FLIGHT) {
+#ifdef TV_FLIGHT_CHECK
+        if (pilot_enabled) {
+            if (health.shields <= 0) {
+                fprintf(stderr, "Test pilot lost all shields in %s at waypoint %zu\n", level_name, route.waypoint);
+                goto done;
+            }
+            if (!update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
+                                       cave_boss_id(&mission, &route, world_space))
+                || !tv_test_pilot_step(&pilot, &mission, &route,
+                                       tunnel.active ? &tunnel_objects : &objects,
+                                       tunnel.active ? tunnel_targets : weapon_targets,
+                                       tunnel.active ? tunnel_fighters : fighters, terrain,
+                                       &tunnel, world_space, &camera, dt, &pilot_input)) goto done;
+        }
+#endif
         speed = tv_flight_adjust_speed(speed,
-                (int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S], dt);
+                pilot_enabled
+#ifdef TV_FLIGHT_CHECK
+                ? pilot_input.throttle
+#else
+                ? 0
+#endif
+                : (int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S], dt);
         {
             int was_active = afterburner.active;
             actual_speed = tv_afterburner_step(&afterburner, speed,
@@ -2369,6 +2522,9 @@ run_loop:
             int was_tunnel = tunnel.active;
             double turn = (int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT];
             double pitch = (int)keys[SDL_SCANCODE_DOWN] - (int)keys[SDL_SCANCODE_UP];
+#ifdef TV_FLIGHT_CHECK
+            if (pilot_enabled) { turn = pilot_input.turn; pitch = pilot_input.pitch; }
+#endif
             if (tunnel.active) {
                 if (tv_tunnel_advance(&tunnel, &camera, &flight_controls, dt, turn, pitch, actual_speed)) {
                     world_space = tv_transition_exit(&tunnel, terrain, &camera);
@@ -2411,7 +2567,7 @@ run_loop:
                         found_tunnels[current_tunnel] = 1;
                         ++tunnels_found;
                     }
-                    if (!tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[current_tunnel].level)) goto done;
+                    tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[current_tunnel].level);
                     tv_weapon_clear_projectiles(&weapon);
                     shots.count = 0;
                     tv_effects_clear(effects);
@@ -2448,7 +2604,11 @@ run_loop:
                 size_t n;
                 tv_player_health_step(&health, 1.0 / 60.0);
                 tv_game_fire_weapon(&weapon, &camera, actual_speed, !afterburner.active
-                                    && (check_tunnel || (cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE])),
+                                    && (check_tunnel
+#ifdef TV_FLIGHT_CHECK
+                                        || (pilot_enabled && pilot_input.fire)
+#endif
+                                        || (cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE])),
                                     health.shields > 0, 1.0 / 60.0, audio);
                 for (n = 0; n < tunnel_objects.object_count; ++n) {
                     TvFighter *fighter = &tunnel_fighters[n];
@@ -2494,7 +2654,11 @@ run_loop:
                 continue;
             }
             tv_game_fire_weapon(&weapon, &camera, actual_speed, !afterburner.active
-                                && cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE],
+                                && ((cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE])
+#ifdef TV_FLIGHT_CHECK
+                                    || (pilot_enabled && pilot_input.fire)
+#endif
+                                   ),
                                 health.shields > 0, 1.0 / 60.0, audio);
             if (check_boss && boss_check_stage == 1) {
                 const TvWaypoint *point = &mission.waypoints[route.waypoint];
@@ -2757,11 +2921,20 @@ run_loop:
         }
         {
         Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
+#ifdef TV_FLIGHT_CHECK
+        if (recording && !tv_test_recording_frame(recording)) goto done;
+#endif
         SDL_RenderPresent(renderer);
         if (check_performance && performance_frames >= 10)
             performance_present += SDL_GetPerformanceCounter() - phase;
         }
         ++fps_frames;
+#ifdef TV_FLIGHT_CHECK
+        if (pilot_enabled && pilot_frame_limit && ++pilot_frames >= pilot_frame_limit) {
+            fprintf(stderr, "Test pilot stopped at its frame limit in %s, waypoint %zu\n", level_name, route.waypoint);
+            goto done;
+        }
+#endif
         if (check_afterburner && afterburner.active) {
             if (afterburner.fuel != afterburner_start_fuel + 119 || actual_speed < 3.0
                 || surface_pickups.items[0].active || route.notice != TV_ROUTE_AFTERBURNER) {
@@ -2805,9 +2978,19 @@ run_loop:
         }
         SDL_Delay(1);
     }
-    ok = 1;
+    ok = !pilot_enabled;
+#ifdef TV_FLIGHT_CHECK
+    if (pilot_complete) ok = 1;
+#endif
 done:
-    if (!ok && load_reason && loading_level && !reload_level && renderer) {
+#ifdef TV_FLIGHT_CHECK
+    if (recording) {
+        if (!pilot_complete) fprintf(stderr, "Saving partial video; the pilot did not complete the campaign.\n");
+        if (!tv_test_recording_close(recording)) ok = 0;
+        recording = NULL;
+    }
+#endif
+    if (!ok && !pilot_enabled && load_reason && loading_level && !reload_level && renderer) {
         fprintf(stderr, "Cannot load level %s. No levels have been skipped.\n", level_name);
         reload_level = -1;
     }

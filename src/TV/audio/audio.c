@@ -197,6 +197,18 @@ int tv_audio_pause(TvAudio *audio, int paused)
     return 1;
 }
 
+int tv_audio_render_samples(TvAudio *audio, Sint16 *samples, size_t frames)
+{
+    if (!audio || !samples || frames > INT_MAX / (2 * sizeof(*samples))) {
+        fprintf(stderr, "Invalid offline audio buffer\n");
+        return 0;
+    }
+    SDL_LockAudioStream(audio->stream);
+    mix_audio(audio, (Uint8 *)samples, (int)(frames * 2 * sizeof(*samples)));
+    SDL_UnlockAudioStream(audio->stream);
+    return !audio->music_failed && !audio->stream_failed;
+}
+
 void tv_audio_pause_effects(TvAudio *audio, int paused)
 {
     SDL_LockAudioStream(audio->stream);
