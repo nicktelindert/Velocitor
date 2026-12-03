@@ -13,14 +13,8 @@ void tv_transition_frame(const TvTerrain *terrain, const int32_t position[3], in
                          Vec *origin, Vec *right, Vec *up, Vec *forward)
 {
     double x = tv_world_to_map(position[0]), z = tv_world_to_map(position[2]);
-    double fx = x - floor(x), fz = z - floor(z);
-    int ix = (int)floor(x), iz = (int)floor(z);
-    double a = terrain->heights[(iz & 255) * 256 + (ix & 255)] / 32.0;
-    double b = terrain->heights[(iz & 255) * 256 + ((ix + 1) & 255)] / 32.0;
-    double c = terrain->heights[((iz + 1) & 255) * 256 + (ix & 255)] / 32.0;
-    double d = terrain->heights[((iz + 1) & 255) * 256 + ((ix + 1) & 255)] / 32.0;
-    double dx = fx + fz <= 1 ? b - a : d - c;
-    double dz = fx + fz <= 1 ? c - a : d - b;
+    double dx, dz;
+    tv_terrain_gradient(terrain, x, z, &dx, &dz);
     double len = sqrt(dx * dx + dz * dz + 1), nx = -dx / len, ny = 1 / len, nz = -dz / len;
     double yaw = atan2(entering ? -nx : nx, entering ? -nz : nz);
     double pitch = asin(entering ? -ny : ny);

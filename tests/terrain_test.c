@@ -4,6 +4,7 @@
 #include "tunnel.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -161,6 +162,42 @@ int main(void)
     }
     tv_terrain_free(terrain);
     CHECK(!terrain->texture_sources[1] && !terrain->textures && !terrain->texture_count);
+    {
+        double dx, dz, x = .375, z = .3125, epsilon = 1e-5;
+        terrain->heights[TV_MAP_SIZE + 1] = 128;
+        double old_center = tv_terrain_height(terrain, .5, .5);
+        CHECK(tv_terrain_smooth(terrain));
+        CHECK(tv_terrain_height(terrain, 1, 1) == 4);
+        CHECK(tv_terrain_height(terrain, .5, .5) > old_center);
+        {
+            double rounded = tv_terrain_height(terrain, .5, .5);
+            float *cache = terrain->smooth_heights;
+            terrain->smooth_enabled = 0;
+            CHECK(tv_terrain_height(terrain, .5, .5) == old_center);
+            terrain->smooth_enabled = 1;
+            CHECK(terrain->smooth_heights == cache);
+            CHECK(tv_terrain_height(terrain, .5, .5) == rounded);
+        }
+        for (int j = 0; j <= 4; ++j) for (int i = 0; i <= 4; ++i) {
+            double height = tv_terrain_height(terrain, i / 4.0, j / 4.0);
+            CHECK(height >= 0 && height <= 4);
+        }
+        CHECK(fabs(tv_terrain_height(terrain, x, z)
+                   - tv_terrain_height(terrain, x + TV_MAP_SIZE, z - TV_MAP_SIZE)) < 1e-8);
+        {
+            size_t stride = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
+            double a = terrain->smooth_heights[stride + 1];
+            double b = terrain->smooth_heights[stride + 2];
+            double c = terrain->smooth_heights[2 * stride + 1];
+            CHECK(fabs(tv_terrain_height(terrain, x, z) - (a + .5 * (b - a) + .25 * (c - a))) < 1e-8);
+        }
+        tv_terrain_gradient(terrain, x, z, &dx, &dz);
+        CHECK(fabs(dx - (tv_terrain_height(terrain, x + epsilon, z)
+                         - tv_terrain_height(terrain, x - epsilon, z)) / (2 * epsilon)) < 1e-6);
+        CHECK(fabs(dz - (tv_terrain_height(terrain, x, z + epsilon)
+                         - tv_terrain_height(terrain, x, z - epsilon)) / (2 * epsilon)) < 1e-6);
+        tv_terrain_free(terrain);
+    }
 
     fog[256 + 42] = 123;
     CHECK(write_pod(path, fog_resources, sizeof(fog_resources) / sizeof(fog_resources[0])));

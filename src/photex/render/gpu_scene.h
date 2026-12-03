@@ -14,6 +14,15 @@ typedef struct {
 } TvGpuVertex;
 
 typedef struct {
+    float position[3], uv[2];
+    Uint8 color[4];
+} TvGpuTerrainVertex;
+
+typedef struct {
+    float eye_near[4], yaw_pitch[4], roll_projection[4], dimensions[4];
+} TvGpuTerrainCamera;
+
+typedef struct {
     /* XYZ camera/basis vectors; W carries each associated atmosphere parameter. */
     float camera_density[4];
     float right_height[4];
@@ -34,6 +43,12 @@ int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal);
 int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *fog);
 int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
+int tv_gpu_scene_terrain_upload(TvGpuScene *scene, const TvGpuTerrainVertex *vertices, size_t count);
+void tv_gpu_scene_terrain_clear(TvGpuScene *scene);
+int tv_gpu_scene_has_terrain(const TvGpuScene *scene);
+int tv_gpu_scene_terrain_was_drawn(const TvGpuScene *scene);
+int tv_gpu_scene_terrain_camera(TvGpuScene *scene, const TvGpuTerrainCamera *camera);
+int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile);
 int tv_gpu_scene_end(TvGpuScene *scene);
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface);
 

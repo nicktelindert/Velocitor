@@ -1010,7 +1010,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     tv_transition_frame(terrain, exit ? portal->exit : portal->entrance, 1, &origin, &right, &up, &forward);
     origin.x = camera->x + wrap_delta(origin.x - camera->x);
     origin.z = camera->z + wrap_delta(origin.z - camera->z);
-    if (hypot(origin.x - camera->x, origin.z - camera->z) > 5) return 1;
+    if (hypot(origin.x - camera->x, origin.z - camera->z) > TV_FLIGHT_TERRAIN_RADIUS) return 1;
     for (i = 0; i < 4; ++i) {
         double x = corners[i][0] * rx, y = corners[i][1] * ry;
         quad[i] = (TvFlightVertex){origin.x + right.x * x + up.x * y - forward.x * 0.01,

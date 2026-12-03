@@ -14,6 +14,8 @@
 #include "ao_frag.h"
 #include "ao_composite_frag.h"
 #include "fog_frag.h"
+#include "terrain_vert.h"
+#include "terrain_frag.h"
 
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
@@ -21,16 +23,22 @@
 typedef struct {
     SDL_Texture *texture;
     Uint32 first, count;
+    int terrain;
 } Draw;
 
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
     SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
+    SDL_GPUGraphicsPipeline *terrain_pipeline;
     SDL_GPUSampler *sampler;
     SDL_GPUTexture *depth, *normal, *ao;
     SDL_Texture *color, *composite, *fogged, *white;
     SDL_GPUBuffer *buffer;
+    SDL_GPUBuffer *terrain_buffer;
+    Uint32 terrain_vertex_count;
+    TvGpuTerrainCamera terrain_camera;
+    int terrain_camera_set, terrain_drawn;
     SDL_GPUTransferBuffer *transfer;
     TvGpuVertex *vertices;
     Draw *draws;
@@ -226,6 +234,33 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
+    shader.code = (const Uint8 *)tv_terrain_vert_shader;
+    shader.code_size = sizeof(tv_terrain_vert_shader);
+    shader.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    shader.num_samplers = 0;
+    shader.num_uniform_buffers = 1;
+    vertex = SDL_CreateGPUShader(scene->device, &shader);
+    shader.code = (const Uint8 *)tv_terrain_frag_shader;
+    shader.code_size = sizeof(tv_terrain_frag_shader);
+    shader.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    shader.num_samplers = 1;
+    shader.num_uniform_buffers = 0;
+    fragment = SDL_CreateGPUShader(scene->device, &shader);
+    if (!vertex || !fragment) goto fail;
+    SDL_GPUVertexBufferDescription terrain_buffer = {
+        .slot = 0, .pitch = sizeof(TvGpuTerrainVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
+    };
+    SDL_GPUVertexAttribute terrain_attributes[] = {
+        {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuTerrainVertex, position)},
+        {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = offsetof(TvGpuTerrainVertex, uv)},
+        {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = offsetof(TvGpuTerrainVertex, color)}
+    };
+    pipeline.vertex_shader = vertex;
+    pipeline.fragment_shader = fragment;
+    pipeline.vertex_input_state = (SDL_GPUVertexInputState){&terrain_buffer, 1, terrain_attributes, SDL_arraysize(terrain_attributes)};
+    scene->terrain_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
+    SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
     SDL_GPUSamplerCreateInfo sampler = {
         .min_filter = SDL_GPU_FILTER_NEAREST, .mag_filter = SDL_GPU_FILTER_NEAREST,
         .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
@@ -240,7 +275,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
         sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    if (!scene->pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
+    if (!scene->pipeline || !scene->terrain_pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -272,9 +307,11 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
     if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
     if (scene->buffer) SDL_ReleaseGPUBuffer(scene->device, scene->buffer);
+    tv_gpu_scene_terrain_clear(scene);
     if (scene->transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->transfer);
     if (scene->sampler) SDL_ReleaseGPUSampler(scene->device, scene->sampler);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
+    if (scene->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_pipeline);
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
     if (scene->fog_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->fog_pipeline);
@@ -341,6 +378,8 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
         scene->width = width; scene->height = height;
     }
     scene->vertex_count = scene->draw_count = 0;
+    scene->terrain_camera_set = 0;
+    scene->terrain_drawn = 0;
     scene->ao_focal = 0;
     scene->fog_focal = 0;
     scene->active = 1;
@@ -409,9 +448,9 @@ int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
         scene->draws = grown; scene->draw_capacity = capacity;
     }
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
-    if (!draw || draw->texture != texture) {
+    if (!draw || draw->terrain || draw->texture != texture) {
         draw = &scene->draws[scene->draw_count++];
-        *draw = (Draw){texture, (Uint32)scene->vertex_count, 0};
+        *draw = (Draw){texture, (Uint32)scene->vertex_count, 0, 0};
     }
     for (size_t i = 1; i + 1 < count; ++i) {
         scene->vertices[scene->vertex_count++] = vertices[0];
@@ -419,6 +458,103 @@ int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
         scene->vertices[scene->vertex_count++] = vertices[i + 1];
     }
     draw->count += (Uint32)needed;
+    return 1;
+}
+
+void tv_gpu_scene_terrain_clear(TvGpuScene *scene)
+{
+    if (scene && scene->terrain_buffer) {
+        SDL_ReleaseGPUBuffer(scene->device, scene->terrain_buffer);
+        scene->terrain_buffer = NULL;
+        scene->terrain_vertex_count = 0;
+    }
+}
+
+int tv_gpu_scene_has_terrain(const TvGpuScene *scene)
+{
+    return scene && scene->terrain_buffer;
+}
+
+int tv_gpu_scene_terrain_was_drawn(const TvGpuScene *scene)
+{
+    return scene && scene->terrain_drawn;
+}
+
+int tv_gpu_scene_terrain_upload(TvGpuScene *scene, const TvGpuTerrainVertex *vertices, size_t count)
+{
+    SDL_GPUBuffer *buffer = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    int ok = 0;
+    if (!scene || !vertices || !count || count > UINT32_MAX / sizeof(*vertices) || scene->active) {
+        SDL_SetError("Invalid terrain buffer upload");
+        return gpu_error("Cannot upload terrain");
+    }
+    Uint32 bytes = (Uint32)(count * sizeof(*vertices));
+    SDL_GPUBufferCreateInfo info = {.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = bytes};
+    SDL_GPUTransferBufferCreateInfo staging = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = bytes};
+    buffer = SDL_CreateGPUBuffer(scene->device, &info);
+    transfer = SDL_CreateGPUTransferBuffer(scene->device, &staging);
+    if (!buffer || !transfer) goto done;
+    void *mapped = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+    if (!mapped) goto done;
+    memcpy(mapped, vertices, bytes);
+    SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    if (!copy) goto done;
+    SDL_GPUTransferBufferLocation source = {.transfer_buffer = transfer};
+    SDL_GPUBufferRegion destination = {.buffer = buffer, .size = bytes};
+    SDL_UploadToGPUBuffer(copy, &source, &destination, false);
+    SDL_EndGPUCopyPass(copy);
+    ok = SDL_SubmitGPUCommandBuffer(commands);
+    commands = NULL;
+    if (!ok) goto done;
+    tv_gpu_scene_terrain_clear(scene);
+    scene->terrain_buffer = buffer;
+    scene->terrain_vertex_count = (Uint32)count;
+    buffer = NULL;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (buffer) SDL_ReleaseGPUBuffer(scene->device, buffer);
+    if (!ok) gpu_error("Cannot upload terrain");
+    return ok;
+}
+
+int tv_gpu_scene_terrain_camera(TvGpuScene *scene, const TvGpuTerrainCamera *camera)
+{
+    if (!scene || !scene->active || !scene->terrain_buffer || !camera) {
+        SDL_SetError("Terrain requires an active scene, buffer and camera");
+        return gpu_error("Cannot configure terrain");
+    }
+    scene->terrain_camera = *camera;
+    scene->terrain_camera_set = 1;
+    return 1;
+}
+
+int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile)
+{
+    size_t first = (size_t)tile * vertices_per_tile;
+    if (!scene || !scene->active || !scene->terrain_camera_set || !texture
+        || !native_texture(texture) || !vertices_per_tile
+        || first + vertices_per_tile > scene->terrain_vertex_count) {
+        SDL_SetError("Invalid terrain tile draw");
+        return gpu_error("Cannot queue terrain");
+    }
+    if (scene->draw_count == scene->draw_capacity) {
+        size_t capacity = scene->draw_capacity ? scene->draw_capacity * 2 : 128;
+        Draw *grown = realloc(scene->draws, capacity * sizeof(*grown));
+        if (!grown) { SDL_SetError("Out of 3D draw memory"); return gpu_error("Cannot grow 3D scene"); }
+        scene->draws = grown;
+        scene->draw_capacity = capacity;
+    }
+    Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
+    if (draw && draw->terrain && draw->texture == texture && draw->first + draw->count == first)
+        draw->count += vertices_per_tile;
+    else scene->draws[scene->draw_count++] = (Draw){texture, (Uint32)first, vertices_per_tile, 1};
+    scene->terrain_drawn = 1;
     return 1;
 }
 
@@ -473,16 +609,20 @@ int tv_gpu_scene_end(TvGpuScene *scene)
     };
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, colors, SDL_arraysize(colors), &depth);
     if (!pass) goto done;
-    SDL_BindGPUGraphicsPipeline(pass, scene->pipeline);
-    if (bytes) {
-        SDL_GPUBufferBinding binding = {.buffer = scene->buffer};
-        SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-        for (size_t i = 0; i < scene->draw_count; ++i) {
-            const Draw *draw = &scene->draws[i];
-            SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
-            SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
-            SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
+    if (scene->terrain_camera_set)
+        SDL_PushGPUVertexUniformData(commands, 0, &scene->terrain_camera, sizeof(scene->terrain_camera));
+    int terrain_bound = -1;
+    for (size_t i = 0; i < scene->draw_count; ++i) {
+        const Draw *draw = &scene->draws[i];
+        if (terrain_bound != draw->terrain) {
+            SDL_GPUBufferBinding binding = {.buffer = draw->terrain ? scene->terrain_buffer : scene->buffer};
+            SDL_BindGPUGraphicsPipeline(pass, draw->terrain ? scene->terrain_pipeline : scene->pipeline);
+            SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+            terrain_bound = draw->terrain;
         }
+        SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
+        SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+        SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
     }
     SDL_EndGPURenderPass(pass);
     if (scene->ao_focal > 0) {

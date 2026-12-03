@@ -43,6 +43,7 @@ Your aircraft moves forward automatically.
 | X | Toggle the flight sight |
 | F1 | Open controls and pause flight |
 | F6 | Switch Original / Enhanced textures, when available |
+| F7 | Switch rounded / original terrain |
 | Esc | Open the return-to-menu confirmation |
 | Q | Quit immediately during flight |
 

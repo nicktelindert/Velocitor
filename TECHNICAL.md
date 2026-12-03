@@ -39,6 +39,14 @@ Successful resource/render checks do not prove a full campaign playthrough.
 
 This separation is still evolving. Normal rendering requires Vulkan; software
 rendering is for automated checks. Music uses libopenmpt and the SDL3 audio mixer.
+GPU object models are submitted once per object within the terrain window;
+the depth buffer handles terrain occlusion. The software path retains tile slicing.
+Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
+only tiles in the terrain window are submitted. Original terrain, caves and the
+software renderer use the existing dynamic path. The dynamic path also preserves
+near-plane clipping when terrain is very close to the camera.
+The outdoor terrain and object window extends ten tiles from the camera in each
+horizontal direction; cave and tunnel draw ranges are unchanged.
 Format and behavior research references:
 [independent engine analysis](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/docs/original-engine.md)
 and [model-format reader](https://github.com/AdmiralLordM/tv/blob/1db605c2afeeae2f8cd3715e6297e10f1172f7e4/src/bin.js).
@@ -63,6 +71,12 @@ afterburner, shows FPS and enables **Play Game > Level Selection**. Collision
 still applies. `--check-menu` checks menu/game transitions; `--check-startup`
 checks default startup. `--check-tunnel --output tunnel.bmp` captures entry and
 a later tunnel frame; add `--third-person` for the chase camera.
+`--check-terrain-buffer` compares the cached and dynamic GPU paths;
+`--no-terrain-buffer` disables the cache for diagnostics and benchmarks.
+
+Rounded terrain is enabled by default on all surface levels. F7 toggles it for
+the current session. Rendering, collision, objects and portal orientation use
+the same surface; flat terrain stays flat.
 
 The experimental pilot navigates and fights but is not a verified campaign
 completion tool. `--pilot-level artic6.lvl` selects a campaign starting level;

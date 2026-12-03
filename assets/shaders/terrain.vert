@@ -1,0 +1,33 @@
+#version 450
+
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec2 texcoord;
+layout(location = 2) in vec4 color;
+
+layout(set = 1, binding = 0) uniform Camera {
+    vec4 eye_near;
+    vec4 yaw_pitch;
+    vec4 roll_projection;
+    vec4 dimensions;
+} camera;
+
+layout(location = 0) out vec2 uv;
+layout(location = 1) out vec4 tint;
+layout(location = 2) out vec3 view;
+
+void main()
+{
+    vec3 delta = position - camera.eye_near.xyz;
+    delta.xz -= floor((delta.xz + 128.0) / 256.0) * 256.0;
+    float forward = delta.x * camera.yaw_pitch.x + delta.z * camera.yaw_pitch.y;
+    float right = delta.x * camera.yaw_pitch.y - delta.z * camera.yaw_pitch.x;
+    float up = delta.y * camera.yaw_pitch.w - forward * camera.yaw_pitch.z;
+    view = vec3(right * camera.roll_projection.y + up * camera.roll_projection.x,
+                up * camera.roll_projection.y - right * camera.roll_projection.x,
+                delta.y * camera.yaw_pitch.z + forward * camera.yaw_pitch.w);
+    gl_Position = vec4(2.0 * camera.roll_projection.z * view.x / camera.dimensions.x,
+                       2.0 * camera.roll_projection.z * view.y / camera.dimensions.y,
+                       view.z - camera.eye_near.w, view.z);
+    uv = texcoord;
+    tint = color;
+}
