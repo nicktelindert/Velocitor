@@ -70,6 +70,7 @@ Standalone rendering checks prepare AI textures only with `--texture-cache`.
 ```sh
 ./build/velocitor_check --test-mode
 ./build/velocitor_check --level lava.lvl --check-tunnel
+./build/velocitor_check --record gameplay.webm
 ./build/velocitor_check --pilot --test-mode --record gameplay.webm
 ```
 
@@ -102,9 +103,14 @@ possible.
 
 Recording requires FFmpeg with `libvpx-vp9` and `libopus`. It includes startup
 and menus, records the drawable's actual resolution at 60 fps, and mixes audio
-into the file rather than playing it live. Frame encoding runs concurrently with
-rendering using a bounded queue; if the encoder cannot keep up, recording slows
-down instead of dropping frames. Existing output files are not overwritten. Use
+into the file. Without `--pilot`, play normally and quit to finish the recording;
+audio also plays live and the game is paced to 60 frames per second.
+With `--pilot`, recording runs without live audio or real-time pacing.
+Frame encoding runs concurrently with rendering using a bounded queue; if the
+encoder cannot keep up, recording slows down instead of dropping frames.
+VP9 uses a fast real-time preset to reduce the impact on gameplay, at some
+cost to compression efficiency and image quality.
+Existing output files are not overwritten. Use
 a persistent `TMPDIR` with ample free space for long runs. The printed temporary
 directory retains `video.webm` and `audio.pcm` if finalization fails; recover with:
 

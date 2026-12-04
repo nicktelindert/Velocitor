@@ -153,6 +153,8 @@ target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gamep
 target_include_directories(velocitor_check PRIVATE src/app)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
+add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
+    "-DVELOCITOR=$<TARGET_FILE:velocitor_check>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/recording_cli.cmake")
 add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
@@ -273,6 +275,9 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/TVI/LVCR.TVI")
             add_test(NAME test_recording_movie COMMAND test_recording_test --movie)
             set_tests_properties(test_recording_movie PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+            add_test(NAME test_recording_interactive COMMAND test_recording_test --interactive-movie)
+            set_tests_properties(test_recording_interactive PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         endif()
     endif()

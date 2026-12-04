@@ -19,6 +19,8 @@ enum { RECORD_FPS = 60, AUDIO_FRAMES = 44100 / RECORD_FPS, VIDEO_QUEUE_SIZE = 4 
 struct TvTestRecording {
     SDL_Renderer *renderer;
     TvAudio *audio;
+    SDL_AudioStream *playback;
+    Uint64 next_frame;
     int width, height, pipe_fd, frames;
     pid_t encoder;
     FILE *audio_file;
@@ -141,13 +143,15 @@ static void discard(TvTestRecording *recording, int remove_files)
     }
     free(recording->pixels);
     free(recording->output);
+    SDL_DestroyAudioStream(recording->playback);
     for (int i = 0; i < VIDEO_QUEUE_SIZE; ++i) SDL_DestroySurface(recording->queue[i]);
     SDL_DestroyCondition(recording->condition);
     SDL_DestroyMutex(recording->mutex);
     free(recording);
 }
 
-TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *renderer, TvAudio *audio)
+TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *renderer, TvAudio *audio,
+                                        int interactive)
 {
     TvTestRecording *r = calloc(1, sizeof(*r));
     int fds[2] = {-1, -1};
@@ -216,13 +220,20 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
         execlp("ffmpeg", "ffmpeg", "-nostdin", "-loglevel", "error", "-n",
                "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", dimensions,
                "-framerate", "60", "-i", "pipe:0", "-an", "-c:v", "libvpx-vp9",
-               "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1",
+               "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1",
                "-crf", "30", "-b:v", "0", "-pix_fmt", "yuv420p", r->video_path, (char *)NULL);
         _exit(127);
     }
     close(fds[0]); fds[0] = -1;
     r->pipe_fd = fds[1]; fds[1] = -1;
     if (!tv_audio_pause(audio, 1)) goto fail;
+    if (interactive) {
+        const SDL_AudioSpec spec = {.freq = 44100, .format = SDL_AUDIO_S16, .channels = 2};
+        r->playback = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+        if (!r->playback || !SDL_ResumeAudioStreamDevice(r->playback)) {
+            fprintf(stderr, "Cannot start recording audio playback: %s\n", SDL_GetError()); goto fail;
+        }
+    }
     r->writer = SDL_CreateThread(write_video_frames, "recording writer", r);
     if (!r->writer) { fprintf(stderr, "Cannot start video writer: %s\n", SDL_GetError()); goto fail; }
     printf("Recording temporary video and audio in %s\n", r->directory);
@@ -257,6 +268,10 @@ static int record_frame(TvTestRecording *r, const Sint16 *samples)
     if (fwrite(samples, sizeof(*samples), AUDIO_FRAMES * 2, r->audio_file) != AUDIO_FRAMES * 2) {
         fprintf(stderr, "Cannot write recorded audio\n"); SDL_DestroySurface(surface); return 0;
     }
+    if (r->playback && !SDL_PutAudioStreamData(r->playback, samples, AUDIO_FRAMES * 2 * sizeof(*samples))) {
+        fprintf(stderr, "Cannot play recorded audio: %s\n", SDL_GetError());
+        SDL_DestroySurface(surface); return 0;
+    }
     SDL_LockMutex(r->mutex);
     while (r->queue_count == VIDEO_QUEUE_SIZE && !r->writer_failed)
         SDL_WaitCondition(r->condition, r->mutex);
@@ -278,6 +293,17 @@ int tv_test_recording_frame(TvTestRecording *r)
 {
     Sint16 samples[AUDIO_FRAMES * 2];
     return tv_audio_render_samples(r->audio, samples, AUDIO_FRAMES) && record_frame(r, samples);
+}
+
+void tv_test_recording_wait(TvTestRecording *r)
+{
+    if (r->playback) {
+        const Uint64 interval = SDL_NS_PER_SECOND / RECORD_FPS;
+        Uint64 now = SDL_GetTicksNS();
+        if (!r->next_frame || now > r->next_frame + interval) r->next_frame = now;
+        r->next_frame += interval;
+        if (r->next_frame > now) SDL_DelayPrecise(r->next_frame - now);
+    }
 }
 
 int tv_test_recording_movie(TvTestRecording *r, TvMovie *movie, int volume,
@@ -313,6 +339,7 @@ int tv_test_recording_movie(TvTestRecording *r, TvMovie *movie, int volume,
         }
         if (!tv_movie_draw(r->renderer, texture)
             || !record_frame(r, samples) || !SDL_RenderPresent(r->renderer)) goto done;
+        tv_test_recording_wait(r);
         if (frame_limit && ++*frames >= frame_limit) { result = 2; goto done; }
     }
     result = 1;

@@ -1483,8 +1483,8 @@ int tv_game_run(int argc, char **argv)
         goto done;
     }
 #ifdef TV_FLIGHT_CHECK
-    if (record_path && (!pilot_enabled || no_sound)) {
-        fprintf(stderr, "--record requires --pilot and enabled audio\n"); goto done;
+    if (record_path && no_sound) {
+        fprintf(stderr, "--record requires enabled audio\n"); goto done;
     }
     if ((pilot_frame_limit || pilot_level) && !pilot_enabled) {
         fprintf(stderr, "--pilot-level and --pilot-frame-limit require --pilot\n"); goto done;
@@ -1501,6 +1501,9 @@ int tv_game_run(int argc, char **argv)
     standalone_check = output || check || check_audio || check_tunnel || check_afterburner
         || check_performance || check_widescreen || check_fullscreen || check_cinematics
         || check_frontend || check_boss || check_level || check_portals || check_models || check_terrain_buffer;
+    if (record_path && (standalone_check || check_startup)) {
+        fprintf(stderr, "--record cannot be combined with standalone checks or --output\n"); goto done;
+    }
     frontend_enabled = check_frontend || pilot_enabled || !(explicit_level || standalone_check);
 #endif
     if (test_mode) puts("Test mode enabled: player damage disabled, unlimited afterburner.");
@@ -2249,7 +2252,7 @@ load_level:
 run_loop:
 #ifdef TV_FLIGHT_CHECK
     if (record_path && !recording) {
-        recording = tv_test_recording_open(record_path, renderer, audio);
+        recording = tv_test_recording_open(record_path, renderer, audio, !pilot_enabled);
         if (!recording) goto done;
     }
 #endif
@@ -2270,6 +2273,9 @@ run_loop:
         }
         if (check_tunnel || check_afterburner || check_performance || check_cinematics || check_startup || check_frontend || check_boss || pilot_enabled)
             dt = 1.0 / 60.0;
+#ifdef TV_FLIGHT_CHECK
+        if (recording) dt = 1.0 / 60.0;
+#endif
         if (check_boss && ++boss_check_frames > 120) {
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
         }
@@ -2891,6 +2897,9 @@ run_loop:
                     }
 #endif
                     SDL_RenderPresent(renderer);
+#ifdef TV_FLIGHT_CHECK
+                    if (recording) tv_test_recording_wait(recording);
+#endif
                     SDL_Delay(1);
                     continue;
                 }
@@ -3424,6 +3433,9 @@ run_loop:
         if (recording && !tv_test_recording_frame(recording)) goto done;
 #endif
         SDL_RenderPresent(renderer);
+#ifdef TV_FLIGHT_CHECK
+        if (recording) tv_test_recording_wait(recording);
+#endif
         if (check_performance && performance_frames >= 10)
             performance_present += SDL_GetPerformanceCounter() - phase;
         }
@@ -3484,7 +3496,8 @@ run_loop:
 done:
 #ifdef TV_FLIGHT_CHECK
     if (recording) {
-        if (!pilot_complete) fprintf(stderr, "Saving partial video; the pilot did not complete the campaign.\n");
+        if (pilot_enabled && !pilot_complete)
+            fprintf(stderr, "Saving partial video; the pilot did not complete the campaign.\n");
         if (!tv_test_recording_close(recording)) ok = 0;
         recording = NULL;
     }
