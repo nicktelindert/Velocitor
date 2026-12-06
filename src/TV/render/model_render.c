@@ -544,7 +544,9 @@ int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,
 {
     double radius = model_radius(&scene->briefing);
     double yaw = time * 6.283185307179586 / 16;
-    TvFlightCamera eye = {.x = -2.5 * radius * sin(yaw), .z = -2.5 * radius * cos(yaw),
+    /* Fill more of the BRIEF.RAW upper monitor, matching the large rotating
+       planet in the original mission briefing screen. */
+    TvFlightCamera eye = {.x = -1.7 * radius * sin(yaw), .z = -1.7 * radius * cos(yaw),
         .yaw = yaw, .width = width, .height = height, .near_clip = .002};
     if (!scene->briefing.vertex_count) {
         fprintf(stderr, "Briefing model has not been loaded\n");

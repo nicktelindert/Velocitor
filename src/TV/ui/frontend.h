@@ -71,6 +71,7 @@ typedef struct {
     TvFrontendLine lines[TV_FRONT_LINE_CACHE];
     size_t line_count, line_next;
     SDL_Texture *pictures[11];
+    SDL_Texture *pixel_text_layer;
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;
@@ -97,4 +98,3 @@ int tv_frontend_draw(TvFrontend *front, SDL_Renderer *renderer,
 SDL_FRect tv_frontend_button(int width, int height, int index, int count);
 
 #endif
-

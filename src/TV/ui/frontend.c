@@ -658,7 +658,7 @@ static SDL_Texture *menu_line(TvFrontend *f, SDL_Renderer *renderer, const char 
     return texture;
 }
 
-static char *read_body(TextFile *text, const char *callsign)
+static char *read_body(TextFile *text, const char *callsign, int uppercase)
 {
     char line[522];
     size_t length = 0, capacity = text->size + 1;
@@ -690,7 +690,7 @@ static char *read_body(TextFile *text, const char *callsign)
                 free(body);
                 return NULL;
             }
-            body[length++] = (char)toupper(c);
+            body[length++] = (char)(uppercase ? toupper(c) : c);
         }
         body[length++] = '\n';
     }
@@ -753,7 +753,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
             || !tv_read_text(path, &data, name, &text)
             || !tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
             || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) goto done;
-        f->briefing = read_body(&text, f->profile.callsign[0] ? f->profile.callsign : "Ice Man");
+        f->briefing = read_body(&text, f->profile.callsign[0] ? f->profile.callsign : "Ice Man", 1);
         free(text.data);
         text = (TextFile){0};
     }
@@ -763,7 +763,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     } else {
         if (!tv_resource_name(name, "DATA\\", story)
             || !tv_read_text(path, &data, name, &text)) goto done;
-        f->story = read_body(&text, NULL);
+        f->story = read_body(&text, NULL, 0);
     }
     if (!f->story) goto done;
     free(text.data);
@@ -773,7 +773,7 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     } else {
         if (!tv_resource_name(name, "DATA\\", closing)
             || !tv_read_text(path, &data, name, &text)) goto done;
-        f->closing = read_body(&text, NULL);
+        f->closing = read_body(&text, NULL, 0);
     }
     if (!f->closing) goto done;
     ok = 1;
@@ -793,6 +793,7 @@ void tv_frontend_free(TvFrontend *f)
 {
     int i;
     for (i = 0; i < 11; ++i) SDL_DestroyTexture(f->pictures[i]);
+    SDL_DestroyTexture(f->pixel_text_layer);
     for (i = 0; i < (int)f->line_count; ++i) SDL_DestroyTexture(f->lines[i].texture);
     free(f->font_data);
     free(f->story);
@@ -817,7 +818,7 @@ static int body(SDL_Renderer *r, const char *text, float x, float y,
         size_t n = 0, last_space = 0, start = pos;
         while (text[pos] && text[pos] != '\n' && n < (size_t)columns && pos < limit) {
             if (text[pos] == ' ') last_space = n + 1;
-            line[n++] = (char)toupper((unsigned char)text[pos++]);
+            line[n++] = text[pos++];
         }
         if (n == (size_t)columns && text[pos] && text[pos] != '\n' && last_space) {
             n = last_space;
@@ -831,40 +832,82 @@ static int body(SDL_Renderer *r, const char *text, float x, float y,
     return 1;
 }
 
-/* Multi-line body text using the original 23px menu font, for the cockpit
-   text screens (transmission / briefing / tactical / debrief). */
-static int menu_body(TvFrontend *f, SDL_Renderer *r, const char *text,
-                     float x, float y, float width, float bottom, float scale,
-                     size_t limit, SDL_Color color)
+/* Render original-style fixed-width VGA text into a 640x360 16:9 overlay.
+   The overlay is scaled as a texture afterwards, so the native 8x8 glyphs
+   retain their DOS pixel proportions at every output resolution. */
+static int pixel_body(SDL_Renderer *r, const char *text, float x, float y,
+                      float width, float bottom, size_t limit, SDL_Color color)
 {
-    char line[128];
+    char line[256];
     size_t pos = 0;
-    int columns = (int)(width / (13 * scale));
-    if (columns > 150) columns = 150;
+    int columns = (int)(width / SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE);
+    if (columns > (int)sizeof(line) - 1) columns = (int)sizeof(line) - 1;
     if (columns < 1) columns = 1;
-    while (text[pos] && pos < limit && y < bottom) {
+    if (!SDL_SetRenderDrawColor(r, color.r, color.g, color.b, color.a)) return 0;
+    while (pos < limit && text[pos] && y + 8 <= bottom) {
         size_t n = 0, last_space = 0, start = pos;
-        while (text[pos] && text[pos] != '\n' && n < (size_t)columns && pos < limit) {
+        while (pos < limit && text[pos] && text[pos] != '\n' && n < (size_t)columns) {
             if (text[pos] == ' ') last_space = n + 1;
-            line[n++] = (char)toupper((unsigned char)text[pos++]);
+            line[n++] = text[pos++];
         }
-        if (n == (size_t)columns && text[pos] && text[pos] != '\n' && last_space) {
+        if (n == (size_t)columns && pos < limit && text[pos] && text[pos] != '\n' && last_space) {
             n = last_space;
             pos = start + n;
         }
-        line[n] = 0;
-        if (!line[0]) SDL_strlcpy(line, " ", sizeof(line));
-        if (y >= 0) {
-            int line_width = 0;
-            SDL_Texture *tex = menu_line(f, r, line, 0, color, &line_width);
-            if (!tex) return 0;
-            SDL_FRect dst = {x, y, line_width * scale, (FONT_HEIGHT + 2) * scale};
-            if (!SDL_RenderTexture(r, tex, NULL, &dst)) return 0;
-        }
+        line[n] = '\0';
+        if (n && !SDL_RenderDebugText(r, x, y, line)) return 0;
         if (text[pos] == '\n') ++pos;
-        y += scale * (FONT_HEIGHT + 2);
+        y += 11;
     }
     return 1;
+}
+
+static int draw_pixel_text_layer(TvFrontend *f, SDL_Renderer *r, int width, int height,
+                                 const char *text, size_t limit, int transmission,
+                                 float scroll)
+{
+    int ok = 0, target_active = 0;
+    SDL_FRect destination = {0, 0, (float)width, (float)height};
+    if (!f->pixel_text_layer) {
+        f->pixel_text_layer = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32,
+                                                SDL_TEXTUREACCESS_TARGET, 640, 360);
+        if (!f->pixel_text_layer
+            || !SDL_SetTextureBlendMode(f->pixel_text_layer, SDL_BLENDMODE_BLEND)) {
+            fprintf(stderr, "Cannot create original text overlay: %s\n", SDL_GetError());
+            return 0;
+        }
+    }
+    if (!SDL_SetRenderTarget(r, f->pixel_text_layer)) goto done;
+    target_active = 1;
+    if (!SDL_SetRenderViewport(r, NULL) || !SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)
+        || !SDL_SetRenderDrawColor(r, 0, 0, 0, 0) || !SDL_RenderClear(r)) goto done;
+    if (transmission) {
+        if (!pixel_body(r, text, 16, 13, 470, 350, limit,
+                        (SDL_Color){205, 216, 240, 255})) goto done;
+    } else {
+        /* BRIEF.RAW's lower text aperture in the 640x360 composition. Keep
+           scrolling lines clipped to this black display, never the bezel. */
+        SDL_Rect text_panel = {122, 266, 398, 58};
+        if (!SDL_SetRenderClipRect(r, &text_panel)
+            || !pixel_body(r, text, 128, 268 - scroll * .5f, 392, 324,
+                           limit, green)
+            || !SDL_SetRenderClipRect(r, NULL)) goto done;
+    }
+    if (!SDL_SetRenderTarget(r, NULL)) goto done;
+    target_active = 0;
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
+        || !SDL_RenderTexture(r, f->pixel_text_layer, NULL, &destination)) goto done;
+    ok = 1;
+done:
+    if (target_active && !SDL_SetRenderTarget(r, NULL)) ok = 0;
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderViewport(r, NULL)
+        || !SDL_SetRenderClipRect(r, NULL)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    if (!ok) fprintf(stderr, "Cannot draw original pixel text: %s\n", SDL_GetError());
+    return ok;
 }
 
 static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width, int height,
@@ -1150,11 +1193,10 @@ done:
    VEL2 planet/ship artwork as its full background. */
 static int cockpit_text_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
                                TvFrontendPreview preview, void *context,
-                               const char *title, const char *text, size_t limit,
+                               const char *text, size_t limit,
                                int transmission, float scroll)
 {
     const double aspect = 16.0 / 9;
-    const float text_scale = transmission ? 0.5f : 0.3f;
     float img_h = (float)fmin(width / aspect, height);
     float img_w = (float)(aspect * img_h);
     float img_x = (width - img_w) / 2, img_y = (height - img_h) / 2;
@@ -1163,6 +1205,10 @@ static int cockpit_text_screen(TvFrontend *f, SDL_Renderer *r, int width, int he
     if (!SDL_SetRenderScale(r, 1, 1)) return 0;
     if (transmission) {
         if (!background(f, r, STORY, width, height, 1, aspect)) return 0;
+        /* Original full-screen VEL2 transmission with native 8x8 text. */
+        if (!draw_pixel_text_layer(f, r, width, height, text, limit, 1, 0)) goto done;
+        ok = 1;
+        goto done;
     } else {
         SDL_Rect monitor = {
             (int)(img_x + 83 * scale_x), (int)(img_y + 24 * scale_y),
@@ -1171,39 +1217,7 @@ static int cockpit_text_screen(TvFrontend *f, SDL_Renderer *r, int width, int he
         if (!background(f, r, BRIEF, width, height, 1, aspect)) return 0;
         if (preview && !preview(context, r, f, monitor)) return 0;
     }
-    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
-    {
-        int title_width = 0;
-        SDL_Texture *title_tex = menu_line(f, r, title, 0, orange, &title_width);
-        if (title_tex) {
-            float ty = transmission ? 150 : 148;
-            SDL_FRect dst = {img_x + 64 * scale_x, img_y + ty * scale_y,
-                             title_width * text_scale * scale_x,
-                             (FONT_HEIGHT + 2) * text_scale * scale_y};
-            if (!SDL_RenderTexture(r, title_tex, NULL, &dst)) goto done;
-        }
-    }
-    {
-        SDL_Rect clip;
-        float tx, ty, tw, tb;
-        if (transmission) {
-            tx = img_x + 40 * scale_x;
-            ty = img_y + 160 * scale_y;
-            tw = (320 - 80) * scale_x;
-            tb = img_y + 200 * scale_y;
-            clip = (SDL_Rect){(int)tx, (int)ty, (int)tw, (int)(tb - ty)};
-        } else {
-            tx = img_x + 64 * scale_x;
-            ty = img_y + (156 - scroll) * scale_y;
-            tw = (260 - 64) * scale_x;
-            tb = img_y + 180 * scale_y;
-            clip = (SDL_Rect){(int)(img_x + 61 * scale_x), (int)(img_y + 148 * scale_y),
-                              (int)((260 - 61) * scale_x), (int)((180 - 148) * scale_y)};
-        }
-        if (!SDL_SetRenderClipRect(r, &clip)) goto done;
-        if (!menu_body(f, r, text, tx, ty, tw, tb, text_scale, limit, green)) goto done;
-        if (!SDL_SetRenderClipRect(r, NULL)) goto done;
-    }
+    if (!draw_pixel_text_layer(f, r, width, height, text, limit, 0, scroll)) goto done;
     ok = 1;
 done:
     if (!SDL_SetRenderClipRect(r, NULL) || !SDL_SetRenderScale(r, 1, 1)
@@ -1246,15 +1260,13 @@ int tv_frontend_draw(TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, 
     }
     if (f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CLOSING)
         return cockpit_text_screen(f, r, width, height, preview, context,
-                                   "TRANSMISSION",
                                    f->screen == TV_FRONT_CLOSING ? f->closing : f->story,
                                    (size_t)(f->time * 70), 1, 0);
     if (f->screen == TV_FRONT_BRIEFING)
         return cockpit_text_screen(f, r, width, height, preview, context,
-                                   "MISSION BRIEFING", f->briefing, SIZE_MAX, 0, f->scroll);
+                                   f->briefing, SIZE_MAX, 0, f->scroll);
     if (f->screen == TV_FRONT_TACTICAL)
         return cockpit_text_screen(f, r, width, height, preview, context,
-                                   "TACTICAL REPORT",
                                    f->objects->definitions[f->objects->objects[f->report_object].definition].description,
                                    (size_t)(f->time * 24), 0, 0);
     if (f->screen == TV_FRONT_DEBRIEF) {
@@ -1269,7 +1281,7 @@ int tv_frontend_draw(TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, 
             f->debrief.air, f->debrief.ground, organic, f->debrief.tunnels, level,
             f->has_next ? "CONTINUE TO THE NEXT LEVEL." : "CAMPAIGN COMPLETE.");
         return cockpit_text_screen(f, r, width, height, preview, context,
-                                   "MISSION DEBRIEFING", stats, SIZE_MAX, 0, 0);
+                                   stats, SIZE_MAX, 0, 0);
     }
     if (!background(f, r, f->screen == TV_FRONT_STORY || f->screen == TV_FRONT_CLOSING ? STORY :
             f->screen >= TV_FRONT_BRIEFING && f->screen != TV_FRONT_GAME_OVER
