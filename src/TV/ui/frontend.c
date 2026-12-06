@@ -964,7 +964,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         float footer_y = 190 + offset;
         if (f->screen == TV_FRONT_MAIN && f->version[0]) {
             char version[64];
-            SDL_snprintf(version, sizeof(version), "VELOCITY VERSION %s", f->version);
+            SDL_snprintf(version, sizeof(version), "VELOCITOR VERSION %s", f->version);
             float x = (320 - strlen(version) * 7 * footer_scale) / 2.0f;
             if (!label(r, x, 190 + offset, footer_scale, version, (SDL_Color){255, 255, 255, 255}))
                 goto done;
