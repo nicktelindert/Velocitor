@@ -856,11 +856,19 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
         ok = draw_flight_view(renderer, p->terrain, p->textures, p->sky, p->models, p->objects,
             NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, 0);
     } else {
+        uint32_t seed = 0x564f5801u;
+        float star_size = fmaxf(1.0f, floorf(viewport.h / 140.0f + 0.5f));
         unsigned i;
-        if (!SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)) goto done;
-        for (i = 0; i < 180; ++i)
-            if (!SDL_RenderPoint(renderer, (int)((i * 197 + 31) % (unsigned)viewport.w),
-                                    (int)((i * 83 + 17) % (unsigned)viewport.h))) goto done;
+        for (i = 0; i < 140; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            float x = (float)(seed >> 16) / 65536.0f * (viewport.w - star_size);
+            seed = seed * 1664525u + 1013904223u;
+            float y = (float)(seed >> 16) / 65536.0f * (viewport.h - star_size);
+            Uint8 shade = (Uint8)(110 + ((seed >> 12) & 3) * 48);
+            SDL_FRect star = {x, y, star_size, star_size};
+            if (!SDL_SetRenderDrawColor(renderer, shade, shade, shade, 255)
+                || !SDL_RenderFillRect(renderer, &star)) goto done;
+        }
         if (front->screen == TV_FRONT_PILOT) {
             if (!p->models) {
                 ok = tv_hud_draw_text(renderer, 12, 24, 1, "SHIP PREVIEW UNAVAILABLE", (SDL_Color){226,137,65,255});
