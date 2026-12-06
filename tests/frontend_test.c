@@ -89,11 +89,7 @@ static int automated_pilot_tests(void)
     text_input(&f, "Velocitor");
     code = tv_test_pilot_frontend_key(&f, 1, 0);
     CHECK(code == SDLK_RETURN);
-    key(&f, code);
-    CHECK(f.selection == 2 && tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
-    f.time = 6.1;
-    code = tv_test_pilot_frontend_key(&f, 1, 0);
-    CHECK(code == SDLK_SPACE && key(&f, code) == TV_FRONT_NEW_GAME);
+    CHECK(key(&f, code) == TV_FRONT_NEW_GAME);
     CHECK(f.screen == TV_FRONT_STORY && !strcmp(f.profile.name, "TestPilot")
           && !strcmp(f.profile.callsign, "Velocitor"));
     CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
@@ -203,7 +199,7 @@ static int pilot_setup_tests(void)
     CHECK(tv_frontend_event(&f, &event, 1280, 720) == TV_FRONT_NONE && f.selection == 0);
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     tv_frontend_event(&f, &event, 1280, 720);
-    key(&f, SDLK_RETURN); key(&f, SDLK_RETURN);
+    key(&f, SDLK_RETURN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEW_GAME);
     CHECK(f.profile.episode == 1 && f.profile.difficulty == TV_DIFFICULTY_EASY
         && !strcmp(f.profile.name, "Jane Doe") && !strcmp(f.profile.callsign, "Ace_One"));
@@ -257,7 +253,6 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_EPISODES && !f.has_game);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_DIFFICULTY && f.selection == 1);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_PILOT);
-    key(&f, SDLK_RETURN);
     key(&f, SDLK_RETURN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEW_GAME);
     CHECK(!strcmp(f.profile.name, "John Doe") && !strcmp(f.profile.callsign, "Ice Man"));

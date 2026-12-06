@@ -210,7 +210,8 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_MAIN: return 5;
     case TV_FRONT_PLAY: return (f->has_game ? 3 : 2) + (f->test_campaign != NULL);
     case TV_FRONT_GAME_OVER: return 2;
-    case TV_FRONT_EPISODES: case TV_FRONT_PILOT: return 3;
+    case TV_FRONT_EPISODES: return 3;
+    case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
     case TV_FRONT_OPTIONS: return 5;
@@ -285,7 +286,7 @@ static TvFrontendAction choose(TvFrontend *f)
         break;
     case TV_FRONT_PILOT:
         f->input_error = 0;
-        if (f->selection < 2) { ++f->selection; break; }
+        if (f->selection < 1) { ++f->selection; break; }
         if (!f->draft.name[0] || strspn(f->draft.name, " ") == strlen(f->draft.name))
             SDL_strlcpy(f->draft.name, "John Doe", sizeof(f->draft.name));
         if (!f->draft.callsign[0] || strspn(f->draft.callsign, " ") == strlen(f->draft.callsign))
@@ -611,7 +612,7 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
                     f->movie_palette[index * 3], f->movie_palette[index * 3 + 1],
                     f->movie_palette[index * 3 + 2], 255};
                 if (value) pixels[x + (int)col] = SDL_MapSurfaceRGBA(surface,
-                    ink.r, ink.g, ink.b, color.a ? value : 255);
+                    ink.r, ink.g, ink.b, value);
             }
         }
         x += (int)gw;
@@ -1051,6 +1052,65 @@ static int cockpit_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     return overlay_end(r, ok);
 }
 
+/* Original pilot registration: the BRIEF cockpit frame with the rotating
+   player ship (and procedural stars) in the upper monitor and the two
+   registration prompts in the black text screen below it. */
+static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
+                        TvFrontendPreview preview, void *context)
+{
+    static const SDL_Color text_green = {111, 143, 123, 255};
+    static const SDL_Color text_bright = {172, 216, 164, 255};
+    const double aspect = 16.0 / 9;
+    const float text_scale = 0.35f;
+    float img_h = (float)fmin(width / aspect, height);
+    float img_w = (float)(aspect * img_h);
+    float img_x = (width - img_w) / 2, img_y = (height - img_h) / 2;
+    float scale_x = img_w / 320.0f, scale_y = img_h / 200.0f;
+    /* 16:9 preview centred inside the monitor so the ship is not stretched. */
+    float mon_cx = img_x + 161 * scale_x, mon_cy = img_y + 61 * scale_y;
+    float view_h = 74 * scale_y, view_w = view_h * 16.0f / 9.0f;
+    SDL_Rect ship_view = {
+        (int)(mon_cx - view_w / 2), (int)(mon_cy - view_h / 2),
+        (int)view_w, (int)view_h
+    };
+    char name[96], callsign[96];
+    const char *items[4];
+    size_t c;
+    int i, ok = 0;
+    if (!SDL_SetRenderScale(r, 1, 1)) return 0;
+    if (!background(f, r, BRIEF, width, height, 1, aspect)) return 0;
+    if (preview && !preview(context, r, f, ship_view)) return 0;
+    snprintf(name, sizeof(name), "%s%s", f->draft.name, f->selection == 0 ? "_" : "");
+    snprintf(callsign, sizeof(callsign), "%s%s", f->draft.callsign,
+             f->selection == 1 ? "_" : "");
+    if (!name[0]) SDL_strlcpy(name, " ", sizeof(name));
+    if (!callsign[0]) SDL_strlcpy(callsign, " ", sizeof(callsign));
+    for (c = 0; name[c]; ++c) name[c] = (char)toupper((unsigned char)name[c]);
+    for (c = 0; callsign[c]; ++c) callsign[c] = (char)toupper((unsigned char)callsign[c]);
+    items[0] = "Enter your name, pilot";
+    items[1] = name;
+    items[2] = "Enter your call sign";
+    items[3] = callsign;
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    for (i = 0; i < 4; ++i) {
+        int line_width = 0;
+        SDL_Color color = ((i == 1 && f->selection == 0) || (i == 3 && f->selection == 1))
+            ? text_bright : text_green;
+        SDL_Texture *line = menu_line(f, r, items[i], 0, color, &line_width);
+        if (!line) goto done;
+        SDL_FRect dst = {img_x + 64 * scale_x, img_y + (148 + i * 8.0f) * scale_y,
+                         line_width * text_scale * scale_x,
+                         (FONT_HEIGHT + 2) * text_scale * scale_y};
+        if (!SDL_RenderTexture(r, line, NULL, &dst)) goto done;
+    }
+    ok = 1;
+done:
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    if (!ok) fprintf(stderr, "Cannot draw pilot screen: %s\n", SDL_GetError());
+    return ok;
+}
+
 int tv_frontend_draw(TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, void *context)
 {
     int width, height, count = item_count(f), i, ok = 0;
@@ -1113,21 +1173,8 @@ int tv_frontend_draw(TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, 
         return original_menu(f, r, width, height, "PLAY GAME", play_items, play_count,
                              NULL, NULL, NULL);
     }
-    if (f->screen == TV_FRONT_PILOT) {
-        char name[96], callsign[96];
-        const char *pilot_items[3];
-        size_t c;
-        snprintf(name, sizeof(name), "NAME: %s%s", f->draft.name, f->selection == 0 ? "_" : "");
-        snprintf(callsign, sizeof(callsign), "CALL SIGN: %s%s", f->draft.callsign,
-                 f->selection == 1 ? "_" : "");
-        for (c = 0; name[c]; ++c) name[c] = (char)toupper((unsigned char)name[c]);
-        for (c = 0; callsign[c]; ++c) callsign[c] = (char)toupper((unsigned char)callsign[c]);
-        pilot_items[0] = name; pilot_items[1] = callsign; pilot_items[2] = "START MISSION";
-        return original_menu(f, r, width, height, "PILOT REGISTRATION", pilot_items, 3, NULL,
-                             f->input_error ? "USE LETTERS, NUMBERS, SPACES OR - . _ '."
-                                            : "UP TO 9 CHARACTERS PER FIELD. BACKSPACE TO EDIT.",
-                             "ENTER / TAB - NEXT FIELD   EMPTY - USE DEFAULT NAME");
-    }
+    if (f->screen == TV_FRONT_PILOT)
+        return pilot_screen(f, r, width, height, preview, context);
     if (f->screen == TV_FRONT_LEVELS) {
         const TvVoxEntry *entry = selected_level(f);
         char episode[96], level[96];

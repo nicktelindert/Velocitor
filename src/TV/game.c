@@ -830,7 +830,7 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
     FrontendPreview *p = context;
     int ok = 0;
     if (!SDL_SetRenderViewport(renderer, &viewport)
-        || !SDL_SetRenderDrawColor(renderer, 2, 5, 10, 255)
+        || !SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
         || !SDL_RenderFillRect(renderer, NULL)) goto done;
     if (front->screen == TV_FRONT_TACTICAL) {
         const TvObject *obj = &p->objects->objects[front->report_object];
@@ -857,7 +857,7 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
             NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, 0);
     } else {
         unsigned i;
-        if (!SDL_SetRenderDrawColor(renderer, 146, 174, 177, 255)) goto done;
+        if (!SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)) goto done;
         for (i = 0; i < 180; ++i)
             if (!SDL_RenderPoint(renderer, (int)((i * 197 + 31) % (unsigned)viewport.w),
                                     (int)((i * 83 + 17) % (unsigned)viewport.h))) goto done;
@@ -866,8 +866,9 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
                 ok = tv_hud_draw_text(renderer, 12, 24, 1, "SHIP PREVIEW UNAVAILABLE", (SDL_Color){226,137,65,255});
             } else {
                 double radius = fmax(.02, tv_model_scene_player_radius(p->models));
-                TvFlightCamera ship = {.pitch = -.392699081698724, .yaw = (front->time + 1) * .785398163397448};
-                TvFlightCamera eye = {.z = -1.2 * radius, .width = viewport.w, .height = viewport.h, .near_clip = .002};
+                TvFlightCamera ship = {.pitch = -.2, .yaw = (front->time + 1) * .785398163397448};
+                TvFlightCamera eye = {.y = .6 * radius, .z = -2.0 * radius,
+                    .width = viewport.w, .height = viewport.h, .near_clip = .002};
                 ok = tv_model_scene_draw_player(p->models, renderer, p->terrain, &ship, &eye);
             }
         } else ok = tv_model_scene_draw_briefing(p->models, renderer, p->terrain,
@@ -3585,3 +3586,4 @@ release_level:
     free(terrain);
     return ok ? 0 : 1;
 }
+
