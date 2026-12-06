@@ -47,10 +47,6 @@ set(TV_INCLUDE_DIRS
 add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
 target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
-foreach(artwork velocitor-title.png velocitor-menu.png)
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/${artwork}"
-                   "${CMAKE_CURRENT_BINARY_DIR}/assets/${artwork}" COPYONLY)
-endforeach()
 add_library(tvtexture src/photex/render/texture.c)
 target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 Vulkan::Vulkan PNG::PNG tvgpu)

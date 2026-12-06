@@ -7,7 +7,7 @@
 #include <SDL3/SDL.h>
 
 typedef enum {
-    TV_FRONT_INTRO, TV_FRONT_TITLE,
+    TV_FRONT_PUBLISHER, TV_FRONT_LOGO, TV_FRONT_TITLE,
     TV_FRONT_MAIN, TV_FRONT_PLAY, TV_FRONT_LEVELS, TV_FRONT_OPTIONS, TV_FRONT_CONTROLS,
     TV_FRONT_CREDITS,
     TV_FRONT_QUIT, TV_FRONT_RETURN, TV_FRONT_RESTART,
@@ -27,11 +27,22 @@ typedef struct {
     unsigned air, ground, organic, tunnels;
 } TvDebrief;
 
+#define TV_FRONT_GLYPHS 95
+#define TV_FRONT_LINE_CACHE 64
+
 typedef struct {
     size_t episode;
     TvDifficulty difficulty;
     char name[10], callsign[10];
 } TvPilotProfile;
+
+typedef struct {
+    char text[64];
+    int chosen;
+    SDL_Color color;
+    SDL_Texture *texture;
+    int width;
+} TvFrontendLine;
 
 typedef struct {
     TvFrontendScreen screen;
@@ -40,6 +51,7 @@ typedef struct {
     int sound_volume, music_volume, fullscreen, enhanced_textures;
     int has_next;
     char level_name[64], briefing_file[64];
+    char version[32];
     char load_error[64];
     double time, scroll;
     size_t report_definition, report_object;
@@ -52,7 +64,13 @@ typedef struct {
     char leave_movie[64];
     unsigned char movie_palette[768];
     char briefing_model[32], briefing_texture[32];
-    SDL_Texture *pictures[4];
+    unsigned char *font_data;
+    size_t font_size;
+    unsigned short glyph_width[TV_FRONT_GLYPHS];
+    size_t glyph_offset[TV_FRONT_GLYPHS];
+    TvFrontendLine lines[TV_FRONT_LINE_CACHE];
+    size_t line_count, line_next;
+    SDL_Texture *pictures[11];
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;
@@ -74,8 +92,9 @@ void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
 void tv_frontend_game_over(TvFrontend *front);
 TvFrontendAction tv_frontend_movie_done(TvFrontend *front);
 void tv_frontend_begin_level(TvFrontend *front, int show_briefing);
-int tv_frontend_draw(const TvFrontend *front, SDL_Renderer *renderer,
+int tv_frontend_draw(TvFrontend *front, SDL_Renderer *renderer,
                       TvFrontendPreview preview, void *context);
 SDL_FRect tv_frontend_button(int width, int height, int index, int count);
 
 #endif
+

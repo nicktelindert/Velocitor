@@ -3,7 +3,7 @@
 SDL_Keycode tv_test_pilot_frontend_key(const TvFrontend *front, size_t episode, int finishing)
 {
     switch (front->screen) {
-    case TV_FRONT_INTRO: case TV_FRONT_MISSION_COMPLETE:
+    case TV_FRONT_PUBLISHER: case TV_FRONT_LOGO: case TV_FRONT_MISSION_COMPLETE:
         return front->time > 1 ? SDLK_SPACE : SDLK_UNKNOWN;
     case TV_FRONT_TITLE:
         return front->time > 2 ? SDLK_SPACE : SDLK_UNKNOWN;

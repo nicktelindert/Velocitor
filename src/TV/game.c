@@ -2336,7 +2336,8 @@ run_loop:
                         frontend_enabled, front.screen);
                 goto done;
             }
-            if ((front.screen == TV_FRONT_INTRO || front.screen == TV_FRONT_TITLE) && front.time > .1) {
+            if ((front.screen == TV_FRONT_PUBLISHER || front.screen == TV_FRONT_LOGO
+                 || front.screen == TV_FRONT_TITLE) && front.time > .1) {
                 if (!frontend_check_key(SDLK_SPACE)) goto done;
             } else if (front.screen == TV_FRONT_MAIN) {
                 if (front.has_game) { fprintf(stderr, "Normal startup created an active game\n"); goto done; }
@@ -2379,7 +2380,8 @@ run_loop:
                     && !frontend_check_capture(renderer, output, front.screen == TV_FRONT_EPISODES ? ".episodes.bmp" :
                         front.screen == TV_FRONT_DIFFICULTY ? ".difficulty.bmp" : ".pilot.bmp")) goto done;
                 key = SDLK_RETURN;
-            } else if (frontend_stage == 0 && front.screen == TV_FRONT_INTRO && front.time > .1) {
+            } else if (frontend_stage == 0 && (front.screen == TV_FRONT_PUBLISHER
+                         || front.screen == TV_FRONT_LOGO) && front.time > .1) {
                 key = SDLK_SPACE;
                 ++frontend_stage;
             } else if (frontend_stage == 1 && front.screen == TV_FRONT_TITLE && front.time > .1) {
