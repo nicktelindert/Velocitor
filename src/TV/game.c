@@ -866,8 +866,9 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
                 ok = tv_hud_draw_text(renderer, 12, 24, 1, "SHIP PREVIEW UNAVAILABLE", (SDL_Color){226,137,65,255});
             } else {
                 double radius = fmax(.02, tv_model_scene_player_radius(p->models));
-                TvFlightCamera ship = {.pitch = -.2, .yaw = (front->time + 1) * .785398163397448};
-                TvFlightCamera eye = {.y = .6 * radius, .z = -2.0 * radius,
+                TvFlightCamera ship = {.yaw = (front->time + 1) * .785398163397448};
+                TvFlightCamera eye = {.y = 1.6 * radius, .z = -4.2 * radius,
+                    .pitch = -atan2(1.6, 4.2), .focal_scale = 4.0,
                     .width = viewport.w, .height = viewport.h, .near_clip = .002};
                 ok = tv_model_scene_draw_player(p->models, renderer, p->terrain, &ship, &eye);
             }

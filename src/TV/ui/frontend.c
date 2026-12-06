@@ -1066,12 +1066,9 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     float img_w = (float)(aspect * img_h);
     float img_x = (width - img_w) / 2, img_y = (height - img_h) / 2;
     float scale_x = img_w / 320.0f, scale_y = img_h / 200.0f;
-    /* 16:9 preview centred inside the monitor so the ship is not stretched. */
-    float mon_cx = img_x + 161 * scale_x, mon_cy = img_y + 61 * scale_y;
-    float view_h = 74 * scale_y, view_w = view_h * 16.0f / 9.0f;
     SDL_Rect ship_view = {
-        (int)(mon_cx - view_w / 2), (int)(mon_cy - view_h / 2),
-        (int)view_w, (int)view_h
+        (int)(img_x + 84 * scale_x), (int)(img_y + 25 * scale_y),
+        (int)((238 - 84) * scale_x), (int)((97 - 25) * scale_y)
     };
     char name[96], callsign[96];
     const char *items[4];
