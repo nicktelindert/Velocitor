@@ -456,12 +456,16 @@ static void finish_pixels(const unsigned char *source, int width, int height, co
 unsigned char *tv_texture_enhance(const unsigned char *source, int width, int height,
                                   const unsigned char palette[768], int masked)
 {
+    /* Game textures measure at most 256x256; the frontend artwork adds the
+       320x200 VGA screens such as the instructions and controls pages. */
+    enum { ENHANCE_MAX = 640 };
     char name[192], *path = NULL;
     unsigned char *output = NULL, *key = NULL, *saved_key = NULL, *rgb = NULL;
     uint32_t header[16] = {0}, saved[16];
     FILE *file;
     int valid = 0;
-    if (!tv_texture_available() || !source || !palette || width < 1 || height < 1 || width > 256 || height > 256
+    if (!tv_texture_available() || !source || !palette || width < 1 || height < 1
+        || width > ENHANCE_MAX || height > ENHANCE_MAX
         || (masked != 0 && masked != 1)) {
         fprintf(stderr, "Invalid AI texture request (%dx%d)\n", width, height); return NULL;
     }

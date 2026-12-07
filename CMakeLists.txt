@@ -173,7 +173,7 @@ add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c s
 target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME cinematic_test COMMAND cinematic_test)
 add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
-target_link_libraries(frontend_test PRIVATE tvgame PkgConfig::SDL3 PNG::PNG m)
+target_link_libraries(frontend_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG m)
 add_test(NAME frontend_test COMMAND frontend_test)
 add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)
 target_link_libraries(movie_test PRIVATE tvdata PkgConfig::SDL3 m)

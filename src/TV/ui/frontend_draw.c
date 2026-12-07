@@ -2,6 +2,7 @@
    screen (menus, cockpit text screens and notices). */
 #include "frontend_internal.h"
 #include "hud.h"
+#include "texture.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -292,8 +293,10 @@ done:
 static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width, int height,
                       int contain, double aspect)
 {
+    /* Enhanced textures swap in the 4x AI artwork here when enabled. */
+    SDL_Texture *picture = tv_texture_resolve(f->pictures[image]);
     float w, h;
-    if (!SDL_GetTextureSize(f->pictures[image], &w, &h)) {
+    if (!picture || !SDL_GetTextureSize(picture, &w, &h)) {
         fprintf(stderr, "Cannot query frontend artwork: %s\n", SDL_GetError()); return 0;
     }
     /* Original 320x200 DOS artwork uses non-square pixels for a 4:3 presentation. */
@@ -301,7 +304,7 @@ static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width
     SDL_FRect dst = {(float)((width - aspect * scale) / 2), (height - scale) / 2,
                      (float)(aspect * scale), scale};
     return SDL_SetRenderDrawColor(r, 0, 0, 0, 255) && SDL_RenderClear(r)
-        && SDL_RenderTexture(r, f->pictures[image], NULL, &dst);
+        && SDL_RenderTexture(r, picture, NULL, &dst);
 }
 
 static SDL_Color palette_color(const unsigned char *palette, unsigned index)
@@ -438,16 +441,33 @@ static int overlay_end(SDL_Renderer *r, int ok)
     return ok;
 }
 
+/* The original drew the key listing straight onto the CONTROLS.RAW panel with
+   its bitmap font in the menu green - no overlay box. The listing keeps this
+   port's actual bindings. */
 static int controls_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    float scale, x0, y0;
-    int ok = overlay_begin(r, width, height, &scale, &x0, &y0)
-        && menu_rect(r, x0 + 30, y0 + 30, 260, 150, (SDL_Color){0, 0, 0, 170})
-        && font_body(f, r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n"
-                   "1 - 7: SELECT WEAPON\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\n"
-                   "F6: TEXTURES   F7: ROUNDED TERRAIN\nF1: CONTROLS   ESC: RETURN TO MENU\n\n"
-                   "F1 / ENTER / ESC: BACK",
-                 x0 + 40, y0 + 40, 240, y0 + 170, .4f, white);
+    static const char *const lines[] = {
+        "ARROWS: TURN AND PITCH",
+        "W / S: THROTTLE",
+        "ALT: AFTERBURNER",
+        "SPACE: FIRE",
+        "1 - 7: SELECT WEAPON",
+        "C: COCKPIT / CHASE CAMERA",
+        "X: CROSSHAIR   N: NEXT NAV POINT",
+        "F6: TEXTURES   F7: ROUNDED TERRAIN",
+        "F1: CONTROLS   ESC: RETURN TO MENU",
+        "F1 / ENTER / ESC: BACK"};
+    const int count = (int)(sizeof(lines) / sizeof(*lines));
+    const float scale = .42f, gap = (FONT_HEIGHT + 8) * scale;
+    float scale_unused, x0, y0, y;
+    int i, ok = overlay_begin(r, width, height, &scale_unused, &x0, &y0);
+    if (!ok) return 0;
+    y = y0 + (200.0f - count * gap) / 2;
+    for (i = 0; ok && i < count; ++i) {
+        ok = font_line_centered(f, r, 320, y, scale, lines[i],
+                                i == count - 1 ? dim_green : green);
+        y += gap;
+    }
     return overlay_end(r, ok);
 }
 
@@ -598,7 +618,8 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
 {
     if (f->controls_parent == TV_FRONT_MAIN)
         return background(f, r, INST, width, height, 1, 4.0 / 3);
-    if (!background(f, r, CONTROLS, width, height, 0, 1.0)) return 0;
+    /* The original stretched CONTROLS.RAW across the whole 320x200 VGA frame. */
+    if (!background(f, r, CONTROLS, width, height, 1, 4.0 / 3)) return 0;
     return controls_overlay(f, r, width, height);
 }
 

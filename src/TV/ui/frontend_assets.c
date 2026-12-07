@@ -2,40 +2,29 @@
    font and the briefing/story/closing text bodies, all from the game PODs. */
 #include "frontend_internal.h"
 #include "text_resource.h"
+#include "texture.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* Menu artwork joins the enhanced texture mechanism: tv_texture_indexed keeps
+   the original texture as the handle and attaches a 4x ClearReality pair that
+   tv_texture_resolve() swaps in while enhanced textures are enabled. */
 static SDL_Texture *picture(const char *path, const TvPod *pod, SDL_Renderer *renderer,
                              const char *name, const unsigned char *palette, int width, int height)
 {
     const TvPodEntry *entry = tv_pod_find(pod, name);
     unsigned char *pixels = NULL;
-    SDL_Surface *surface = NULL;
     SDL_Texture *texture = NULL;
-    int x, y;
     if (!entry || entry->size != (unsigned)width * height) goto done;
     pixels = malloc(entry->size);
-    surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
-    if (!pixels || !surface || !tv_pod_read_entry(path, entry, pixels, entry->size)) goto done;
-    for (y = 0; y < height; ++y) {
-        Uint32 *row = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
-        for (x = 0; x < width; ++x) {
-            const unsigned char *rgb = &palette[pixels[y * width + x] * 3];
-            row[x] = SDL_MapSurfaceRGBA(surface, rgb[0], rgb[1], rgb[2], 255);
-        }
-    }
-    texture = SDL_CreateTextureFromSurface(renderer, surface);
-    if (texture && !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)) {
-        SDL_DestroyTexture(texture);
-        texture = NULL;
-    }
+    if (!pixels || !tv_pod_read_entry(path, entry, pixels, entry->size)) goto done;
+    texture = tv_texture_indexed(renderer, pixels, width, height, palette, 0, 0);
 done:
     if (!texture) fprintf(stderr, "Cannot load menu image %s: %s\n", name, SDL_GetError());
     free(pixels);
-    SDL_DestroySurface(surface);
     return texture;
 }
 
@@ -233,7 +222,7 @@ done:
 void tv_frontend_free(TvFrontend *f)
 {
     int i;
-    for (i = 0; i < 11; ++i) SDL_DestroyTexture(f->pictures[i]);
+    for (i = 0; i < 11; ++i) tv_texture_destroy(f->pictures[i]);
     SDL_DestroyTexture(f->pixel_text_layer);
     for (i = 0; i < (int)f->line_count; ++i) SDL_DestroyTexture(f->lines[i].texture);
     free(f->font_data);
