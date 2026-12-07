@@ -645,7 +645,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     if (effects) {
         tv_effects_projectiles(effects, weapon, view.gpu ? shots->shots : NULL,
                                view.gpu ? shots->count : 0, terrain);
-        if (view.gpu && !tv_effects_draw(effects, renderer, &view)) goto done;
+        if (view.gpu && !tv_effects_draw(effects, renderer, &view, 1)) goto done;
     }
     if (view.gpu && !tv_gpu_scene_end(view.gpu)) goto done;
     ok = 1;
@@ -778,7 +778,7 @@ static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvF
             && !tv_model_scene_draw_flight_object(scene->enemy_models, renderer, scene->terrain,
                 scene->enemies, n, slice, pose)) return 0;
     }
-    return tv_effects_draw(scene->effects, renderer, slice)
+    return tv_effects_draw(scene->effects, renderer, slice, 0)
         && (!scene->third_person || tv_model_scene_draw_player(scene->models, renderer, scene->terrain,
                                                                scene->player, slice))
         && tv_draw_player_projectiles(renderer, scene->models, scene->terrain, slice, scene->weapon);
@@ -1722,7 +1722,7 @@ load_level:
                           || tunnel_pickups.items[1].type != 2)) {
         fprintf(stderr, "Unexpected Arctic tunnel pickup data\n"); goto done;
     }
-    effects = tv_effects_load(startup_path, renderer, terrain);
+    effects = tv_effects_load(startup_path, path, renderer, terrain);
     if (!effects) goto done;
     textures = terrain_atlas(renderer, terrain, fog_enabled);
     if (!textures) goto done;
@@ -1951,7 +1951,7 @@ load_level:
             TvFlightCamera shot_view = third_person ? tv_flight_chase_camera(&camera) : camera;
             shot_view.gpu = NULL;
             tv_effects_projectiles(effects, &test_weapon, NULL, 0, terrain);
-            if (!tv_effects_draw(effects, renderer, &shot_view)
+            if (!tv_effects_draw(effects, renderer, &shot_view, 0)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render player projectile: %s\n", SDL_GetError()); goto done;
             }
@@ -1998,7 +1998,7 @@ load_level:
             }
             tv_effects_add(effects, &impact);
             tv_effects_step(effects, 0.45);
-            if (!tv_effects_draw(effects, renderer, &test_view)
+            if (!tv_effects_draw(effects, renderer, &test_view, 0)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot render explosion test frame: %s\n", SDL_GetError()); goto done;
             }
@@ -2008,7 +2008,7 @@ load_level:
                 fprintf(stderr, "Explosion not visible: %zu pixels\n", pixels); goto done;
             }
             tv_effects_step(effects, 2);
-            if (!SDL_RenderClear(renderer) || !tv_effects_draw(effects, renderer, &test_view)
+            if (!SDL_RenderClear(renderer) || !tv_effects_draw(effects, renderer, &test_view, 0)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot check explosion expiry: %s\n", SDL_GetError()); goto done;
             }
@@ -2187,7 +2187,7 @@ load_level:
                               NULL, NULL, NULL, effects, gpu_terrain_enabled)) goto done;
         if (!gpu_scene) {
             TvFlightCamera eye = third_person ? tv_flight_chase_camera(&camera) : camera;
-            if (!tv_effects_draw(effects, renderer, &eye)) goto done;
+            if (!tv_effects_draw(effects, renderer, &eye, 1)) goto done;
         }
         if (!tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
             fprintf(stderr, "Cannot read second frame: %s\n", SDL_GetError()); goto done;
@@ -2209,7 +2209,7 @@ load_level:
                                   NULL, NULL, NULL, effects, gpu_terrain_enabled)) goto done;
             if (!gpu_scene) {
                 TvFlightCamera eye = third_person ? tv_flight_chase_camera(&camera) : camera;
-                if (!tv_effects_draw(effects, renderer, &eye)) goto done;
+                if (!tv_effects_draw(effects, renderer, &eye, 1)) goto done;
             }
             if (!tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read projectile comparison frame: %s\n", SDL_GetError()); goto done;
@@ -3396,7 +3396,7 @@ run_loop:
                 fprintf(stderr, "Cannot draw departure flash: %s\n", SDL_GetError()); goto done;
             }
         }
-        if ((!tunnel.active && !gpu_scene && !tv_effects_draw(effects, renderer, &effect_camera))
+        if ((!tunnel.active && !gpu_scene && !tv_effects_draw(effects, renderer, &effect_camera, 1))
             || (!cinematic && (tunnel.active || gpu_scene
                 ? !tv_draw_player_sight(renderer, &camera, &effect_camera, &sight, sight_palette,
                                      sight_enabled && health.shields > 0, sight_time)

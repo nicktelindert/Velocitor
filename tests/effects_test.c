@@ -105,12 +105,12 @@ int main(int argc, char **argv)
                                          sizeof(terrain->palette)));
         tv_pod_free(&pod);
     }
-    TvEffects *effects = tv_effects_load("TV/STARTUP.POD", renderer, terrain);
+    TvEffects *effects = tv_effects_load("TV/STARTUP.POD", "TV/CDROM.POD", renderer, terrain);
     CHECK(effects);
     CHECK(begin(renderer, &camera) && finish(renderer, &camera, background));
     tv_effects_add(effects, &impact);
     tv_effects_step(effects, .2);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, image));
     CHECK(memcmp(background, image, sizeof(image)));
     size_t bright = 0;
@@ -118,7 +118,7 @@ int main(int argc, char **argv)
         if (image[4 * i] >= 180 && image[4 * i + 1] >= 150 && image[4 * i + 2] >= 100) ++bright;
     CHECK(bright > 0);
     camera.clip_x_min = 0; camera.clip_x_max = 10;
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, later));
     size_t right = 0;
     for (size_t y = 0; y < HEIGHT; ++y) for (size_t x = 0; x < WIDTH; ++x) {
@@ -137,7 +137,7 @@ int main(int argc, char **argv)
     /* The original sprite animation reaches its deep orange mushroom phase
        around 0.75s, later than the particle system it replaces. */
     tv_effects_step(effects, .55);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, later));
     CHECK(memcmp(image, later, sizeof(image)));
     size_t orange = 0;
@@ -147,18 +147,18 @@ int main(int argc, char **argv)
     }
     CHECK(orange >= 20);
     tv_effects_step(effects, 2);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, later));
     CHECK(!memcmp(background, later, sizeof(image)));
 
     impact.x = 255.9; impact.type = TV_IMPACT_AIR;
     tv_effects_add(effects, &impact);
     tv_effects_step(effects, .2);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, image));
     CHECK(memcmp(background, image, sizeof(image)));
     tv_effects_clear(effects);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, later));
     CHECK(!memcmp(background, later, sizeof(image)));
     for (int type = TV_IMPACT_HIT; type <= TV_IMPACT_BILLOW; ++type) {
@@ -166,11 +166,11 @@ int main(int argc, char **argv)
         impact.type = (TvImpactType)type;
         tv_effects_add(effects, &impact);
         tv_effects_step(effects, .12);
-        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
               && finish(renderer, &camera, image));
         CHECK(memcmp(background, image, sizeof(image)));
         tv_effects_step(effects, 2);
-        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
               && finish(renderer, &camera, image));
         CHECK(!memcmp(background, image, sizeof(image)));
     }
@@ -183,7 +183,7 @@ int main(int argc, char **argv)
     for (int gun = TV_GUN_PAC; gun <= TV_GUN_SWT; ++gun) {
         weapon.shots[0] = (TvPlayerShot){.z = 1, .vx = 1, .active = 1, .gun = gun};
         tv_effects_projectiles(effects, &weapon, NULL, 0, terrain);
-        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
               && finish(renderer, &camera, image));
         size_t colored = 0;
         int left = WIDTH, right_edge = 0, top = HEIGHT, bottom = 0;
@@ -206,19 +206,19 @@ int main(int argc, char **argv)
     }
     weapon.shots[0] = (TvPlayerShot){.x = 255.9, .z = 1, .vx = 1, .active = 1, .gun = TV_GUN_PAC};
     tv_effects_projectiles(effects, &weapon, NULL, 0, terrain);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, image));
     CHECK(memcmp(background, image, sizeof(image)));
     weapon.shots[0].active = 0;
     tv_effects_projectiles(effects, &weapon, NULL, 0, terrain);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, image));
     CHECK(!memcmp(background, image, sizeof(image)));
     TvFighterShot enemy = {.z = 1, .active = 1};
     for (int type = 0; type < 2; ++type) {
         enemy.type = type;
         tv_effects_projectiles(effects, NULL, &enemy, 1, terrain);
-        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+        CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
               && finish(renderer, &camera, image));
         size_t colored = 0;
         for (size_t i = 0; i < WIDTH * HEIGHT; ++i) {
@@ -243,7 +243,7 @@ int main(int argc, char **argv)
     }
     enemy.active = 0;
     tv_effects_projectiles(effects, NULL, &enemy, 1, terrain);
-    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+    CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
           && finish(renderer, &camera, image));
     CHECK(!memcmp(background, image, sizeof(image)));
 
@@ -268,7 +268,7 @@ int main(int argc, char **argv)
             if (mode & 1) CHECK(tv_gpu_scene_ambient_occlusion(scene, focal));
             if (mode & 2) CHECK(tv_gpu_scene_volumetric_fog(scene, focal, &fog));
             CHECK(wall(renderer, &camera, 1, (SDL_Color){30, 60, 90, 255}, 0)
-                  && tv_effects_draw(effects, renderer, &camera) && finish(renderer, &camera, image));
+                  && tv_effects_draw(effects, renderer, &camera, 0) && finish(renderer, &camera, image));
             CHECK(!memcmp(background, image, sizeof(image)));
             CHECK(begin(renderer, &camera));
             if (mode & 1) CHECK(tv_gpu_scene_ambient_occlusion(scene, focal));
@@ -279,7 +279,7 @@ int main(int argc, char **argv)
             if (mode & 1) CHECK(tv_gpu_scene_ambient_occlusion(scene, focal));
             if (mode & 2) CHECK(tv_gpu_scene_volumetric_fog(scene, focal, &fog));
             CHECK(wall(renderer, &camera, 3, (SDL_Color){30, 60, 90, 255}, 0)
-                  && tv_effects_draw(effects, renderer, &camera) && finish(renderer, &camera, image));
+                  && tv_effects_draw(effects, renderer, &camera, 0) && finish(renderer, &camera, image));
             CHECK(memcmp(background, image, sizeof(image)));
         }
         tv_effects_clear(effects);
@@ -290,7 +290,7 @@ int main(int argc, char **argv)
               && finish(renderer, &camera, background));
         CHECK(begin(renderer, &camera)
               && wall(renderer, &camera, 1, (SDL_Color){30, 60, 90, 255}, 0)
-              && tv_effects_draw(effects, renderer, &camera)
+              && tv_effects_draw(effects, renderer, &camera, 0)
               && finish(renderer, &camera, image));
         CHECK(!memcmp(background, image, sizeof(image)));
         tv_effects_clear(effects);
@@ -307,7 +307,7 @@ int main(int argc, char **argv)
         }
         for (int frame = 0; frame < 5; ++frame) {
             tv_effects_step(effects, .05);
-            CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
+            CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera, 0)
                   && finish(renderer, &camera, image));
         }
     }
