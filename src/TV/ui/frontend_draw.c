@@ -343,11 +343,12 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     SDL_Texture *heading, *lines[6] = {0};
     int heading_width = 0, line_width[6] = {0};
     float scale = (float)fmin(width / 320.0, height / 200.0);
-    float offset, max_width = 0, box_x, box_w, line_y, box_h;
+    float offset, x0, max_width = 0, box_x, box_w, line_y, box_h;
     int i, ok = 0;
     if (scale <= 0) return 0;
     if (count > 6) count = 6;
     offset = (float)((height / scale - 200) / 2);
+    x0 = (float)((width / scale - 320) / 2);
     heading = menu_line(f, r, title, 1, (SDL_Color){0, 0, 0, 0}, &heading_width);
     if (heading_width > max_width) max_width = (float)heading_width;
     for (i = 0; i < count; ++i) {
@@ -357,7 +358,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     }
     box_w = fmaxf(240, max_width + 2 * margin);
     if (box_w > 312) box_w = 312;
-    box_x = (320 - box_w) / 2;
+    box_x = x0 + (320 - box_w) / 2;
     line_y = box_y + band_h + 6;
     box_h = line_y + (count - 1) * line_gap + FONT_HEIGHT + 2 + margin - box_y;
     if (box_h < 140) box_h = 140;
@@ -395,7 +396,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         }
     }
     if (hint) {
-        if (!font_line_centered(f, r, 320, 166 + offset, .4f, hint, white)) goto done;
+        if (!font_line_centered(f, r, width / scale, 166 + offset, .4f, hint, white)) goto done;
     }
     {
         static const char footer[] = "TERMINAL VELOCITY (C) 1995 TERMINAL REALITY, INC.";
@@ -404,11 +405,11 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         if (f->screen == TV_FRONT_MAIN && f->version[0]) {
             char version[64];
             SDL_snprintf(version, sizeof(version), "VELOCITOR VERSION %s", f->version);
-            if (!font_line_centered(f, r, 320, 189 + offset, footer_scale, version,
+            if (!font_line_centered(f, r, width / scale, 189 + offset, footer_scale, version,
                                     white)) goto done;
             footer_y = 178 + offset;
         }
-        if (!font_line_centered(f, r, 320, footer_y, footer_scale, footer, text)) goto done;
+        if (!font_line_centered(f, r, width / scale, footer_y, footer_scale, footer, text)) goto done;
     }
     ok = 1;
 done:
@@ -418,9 +419,14 @@ done:
     return ok;
 }
 
-static int overlay_begin(SDL_Renderer *r, int width, int height, float *scale)
+/* The 320x200 overlay space is scaled to fit the window and centred on it;
+   x0/y0 are the space origin in overlay units. */
+static int overlay_begin(SDL_Renderer *r, int width, int height,
+                         float *scale, float *x0, float *y0)
 {
     *scale = (float)fmin(width / 320.0, height / 200.0);
+    *x0 = (float)((width / *scale - 320) / 2);
+    *y0 = (float)((height / *scale - 200) / 2);
     return SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
         && SDL_SetRenderScale(r, *scale, *scale);
 }
@@ -434,27 +440,27 @@ static int overlay_end(SDL_Renderer *r, int ok)
 
 static int controls_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    float scale;
-    int ok = overlay_begin(r, width, height, &scale)
-        && menu_rect(r, 30, 30, 260, 150, (SDL_Color){0, 0, 0, 170})
+    float scale, x0, y0;
+    int ok = overlay_begin(r, width, height, &scale, &x0, &y0)
+        && menu_rect(r, x0 + 30, y0 + 30, 260, 150, (SDL_Color){0, 0, 0, 170})
         && font_body(f, r, "ARROWS: TURN AND PITCH\nW / S: THROTTLE\nALT: AFTERBURNER\nSPACE: FIRE\n"
                    "1 - 7: SELECT WEAPON\nC: COCKPIT / CHASE CAMERA\nX: CROSSHAIR   N: NEXT NAV POINT\n"
                    "F6: TEXTURES   F7: ROUNDED TERRAIN\nF1: CONTROLS   ESC: RETURN TO MENU\n\n"
                    "F1 / ENTER / ESC: BACK",
-                 40, 40, 240, 170, .4f, white);
+                 x0 + 40, y0 + 40, 240, y0 + 170, .4f, white);
     return overlay_end(r, ok);
 }
 
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    float scale;
-    int ok = overlay_begin(r, width, height, &scale)
-        && menu_rect(r, 30, 30, 260, 150, (SDL_Color){0, 0, 0, 170})
+    float scale, x0, y0;
+    int ok = overlay_begin(r, width, height, &scale, &x0, &y0)
+        && menu_rect(r, x0 + 30, y0 + 30, 260, 150, (SDL_Color){0, 0, 0, 170})
         && font_body(f, r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\n"
                    "COPYRIGHT 1995 TERMINAL REALITY, INC.\n\n"
                    "A MODERN PORT USING YOUR ORIGINAL GAME DATA.\n\n"
                    "HIGH SCORES ARE NOT IMPLEMENTED YET.\n\nENTER OR ESC: BACK",
-                 40, 40, 240, 170, .4f, white);
+                 x0 + 40, y0 + 40, 240, y0 + 170, .4f, white);
     return overlay_end(r, ok);
 }
 
@@ -465,14 +471,14 @@ static int cockpit_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
 {
     const float text_scale = .75f, line_h = (FONT_HEIGHT + 2) * text_scale;
     const float line_gap = 26, top = 3 + (152 - (2 * line_h + 8 + (count - 1) * line_gap)) / 2;
-    float scale;
-    int i, ok = overlay_begin(r, width, height, &scale);
+    float scale, x0, y0;
+    int i, ok = overlay_begin(r, width, height, &scale, &x0, &y0);
     if (!ok) return 0;
     {
         int title_width = 0;
         SDL_Texture *heading = menu_line(f, r, title, 0, white, &title_width);
         if (heading) {
-            SDL_FRect dst = {(320 - title_width * text_scale) / 2.0f, top,
+            SDL_FRect dst = {x0 + (320 - title_width * text_scale) / 2.0f, y0 + top,
                              title_width * text_scale, line_h};
             ok = SDL_RenderTexture(r, heading, NULL, &dst);
         } else ok = 0;
@@ -482,8 +488,8 @@ static int cockpit_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         SDL_Texture *line = menu_line(f, r, items[i], 0,
                                       i == f->selection ? dim_green : white, &line_width);
         if (!line) { ok = 0; break; }
-        SDL_FRect dst = {(320 - line_width * text_scale) / 2.0f,
-                         top + line_h + 8 + i * line_gap,
+        SDL_FRect dst = {x0 + (320 - line_width * text_scale) / 2.0f,
+                         y0 + top + line_h + 8 + i * line_gap,
                          line_width * text_scale, line_h};
         ok = SDL_RenderTexture(r, line, NULL, &dst);
     }
