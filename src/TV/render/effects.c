@@ -1,4 +1,5 @@
 #include "effects.h"
+#include "explosion_frames.h"
 #include "particle.h"
 #include "gpu_scene.h"
 #include "texture.h"
@@ -8,13 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Explosions are the original sprite animations from STARTUP.POD: BLAST for
-   air impacts, BIGEX for ground impacts and BILLOW for organic targets, each
-   sixteen 64x64 frames played as camera-facing billboards. The frames join
-   the enhanced texture mechanism through tv_texture_indexed, so they are
-   ClearReality-upscaled exactly like the rest of the game art. Projectile
-   trails keep the procedural glow sprites introduced with the particle
-   system. */
+/* Explosions play as camera-facing billboards: BLAST for air impacts, BIGEX
+   for ground impacts and BILLOW for organic targets, each sixteen frames.
+   With enhanced textures the frames are generated at 256x256 by
+   explosion_frames.c, recreating the original animations smoothly instead of
+   upscaling the blocky 64x64 sprites from STARTUP.POD; classic textures keep
+   the original indexed frames. Projectile trails keep the procedural glow
+   sprites introduced with the particle system. */
 enum { FRAMES = 16, EFFECT_LIMIT = 16,
        FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
 
@@ -211,14 +212,44 @@ done:
     return ok;
 }
 
+/* The generated frames replace the originals whenever enhanced textures are
+   enabled; if generation fails the original sprites remain the fallback. */
+static int generate_frames(TvEffects *effects, SDL_Renderer *renderer)
+{
+    SDL_Surface **surfaces = tv_explosion_frames_generate();
+    int kind, i, ok = 1;
+    if (!surfaces) return 0;
+    for (kind = 0; kind < 3 && ok; ++kind) for (i = 0; i < FRAMES; ++i) {
+        SDL_Texture *texture = tv_gpu_texture_from_surface(renderer, surfaces[kind * FRAMES + i]);
+        if (texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)
+            && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))
+            effects->frames[kind][i] = texture;
+        else ok = 0;
+    }
+    tv_explosion_frames_free(surfaces);
+    if (!ok) for (kind = 0; kind < 3; ++kind) for (i = 0; i < FRAMES; ++i) {
+        if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
+        effects->frames[kind][i] = NULL;
+    }
+    return ok;
+}
+
 TvEffects *tv_effects_load(const char *startup, const char *archive,
                            SDL_Renderer *renderer, const TvTerrain *terrain)
 {
     TvEffects *effects = calloc(1, sizeof(*effects));
     SDL_Surface *surface = NULL;
     if (!effects) { fprintf(stderr, "Cannot allocate explosion effects\n"); return NULL; }
-    if (!startup || !terrain || !load_frames(effects, startup, renderer, terrain)) {
-        fprintf(stderr, "Cannot load original explosion frames\n"); goto fail;
+    if (!startup || !terrain) {
+        fprintf(stderr, "Cannot load explosion effects\n"); goto fail;
+    }
+    if (tv_texture_enabled() ? !generate_frames(effects, renderer)
+                             : !load_frames(effects, startup, renderer, terrain)) {
+        if (!tv_texture_enabled()
+            || !load_frames(effects, startup, renderer, terrain)) {
+            fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
+        }
+        fprintf(stderr, "Cannot generate explosion frames; using the originals\n");
     }
     if (archive && !load_cloud(effects, archive, renderer))
         fprintf(stderr, "Cloud layer unavailable; continuing without clouds\n");
