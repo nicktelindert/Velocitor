@@ -23,7 +23,8 @@ int main(int argc, char **argv)
     char temporary[4096];
     char temporary_output[4128];
     const char *output;
-    int movie_test = argc > 1 && !strcmp(argv[1], "--movie");
+    int interactive = argc > 1 && !strcmp(argv[1], "--interactive-movie");
+    int movie_test = argc > 1 && (!strcmp(argv[1], "--movie") || interactive);
     int rgba_target = argc > 1 && !strcmp(argv[1], "--rgba-target");
     CHECK(argc == 1 || argc == 2 || ((movie_test || rgba_target) && argc == 3));
     if (argc == 1 || ((movie_test || rgba_target) && argc == 2)) {
@@ -55,20 +56,23 @@ int main(int argc, char **argv)
     audio = tv_audio_load("TV/STARTUP.POD");
     CHECK(audio != NULL);
     CHECK(tv_audio_start_music(audio, "TV/CDROM.POD", "ARTIC.LVL"));
-    CHECK(tv_test_recording_open("unsupported.mp4", renderer, audio) == NULL);
+    CHECK(tv_test_recording_open("unsupported.mp4", renderer, audio, interactive) == NULL);
     if (output == temporary_output) {
-        CHECK(tv_test_recording_open(output, renderer, audio) == NULL);
+        CHECK(tv_test_recording_open(output, renderer, audio, interactive) == NULL);
         CHECK(unlink(output) == 0);
     }
-    recording = tv_test_recording_open(output, renderer, audio);
+    recording = tv_test_recording_open(output, renderer, audio, interactive);
     CHECK(recording != NULL);
+    Uint64 start = SDL_GetTicksNS();
     for (int i = 0; i < 120; ++i) {
         CHECK(SDL_SetRenderDrawColor(renderer, (Uint8)(i * 2), 80, 100, 255));
         CHECK(SDL_RenderClear(renderer));
         if (i == 30) tv_audio_play_pickup(audio);
         CHECK(tv_test_recording_frame(recording));
         CHECK(SDL_RenderPresent(renderer));
+        tv_test_recording_wait(recording);
     }
+    if (interactive) CHECK(SDL_GetTicksNS() - start >= 1800 * SDL_NS_PER_MS);
     if (movie_test) {
         TvPod pod = {0};
         unsigned char palette[768];
@@ -80,8 +84,10 @@ int main(int argc, char **argv)
         tv_pod_free(&pod);
         TvMovie *movie = tv_movie_load("TV/TVI/LVCR.TVI", palette);
         CHECK(movie != NULL);
+        start = SDL_GetTicksNS();
         CHECK(tv_test_recording_movie(recording, movie, 100, &frames, 60) == 2);
         CHECK(frames == 60);
+        if (interactive) CHECK(SDL_GetTicksNS() - start >= 900 * SDL_NS_PER_MS);
         tv_movie_free(movie);
     }
     CHECK(tv_test_recording_close(recording));
@@ -91,7 +97,7 @@ int main(int argc, char **argv)
         char *saved_tmpdir = environment ? strdup(environment) : NULL;
         CHECK(!environment || saved_tmpdir);
         CHECK(setenv("TMPDIR", temporary, 1) == 0);
-        recording = tv_test_recording_open(output, renderer, audio);
+        recording = tv_test_recording_open(output, renderer, audio, 0);
         CHECK(recording != NULL);
         CHECK(tv_test_recording_frame(recording));
         environment = getenv("PATH");
@@ -137,7 +143,7 @@ int main(int argc, char **argv)
         saved_tmpdir = environment ? strdup(environment) : NULL;
         CHECK(!environment || saved_tmpdir);
         CHECK(setenv("PATH", temporary, 1) == 0 && setenv("TMPDIR", temporary, 1) == 0);
-        recording = tv_test_recording_open(output, renderer, audio);
+        recording = tv_test_recording_open(output, renderer, audio, 0);
         CHECK(recording != NULL);
         for (int i = 0; i < 20; ++i) {
             if (!tv_test_recording_frame(recording)) break;

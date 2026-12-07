@@ -11,6 +11,7 @@ option(TV_ENABLE_VULKAN_TESTS "Run Vulkan rendering tests with SDL's offscreen d
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3>=3.4.0)
 pkg_check_modules(OPENMPT REQUIRED IMPORTED_TARGET libopenmpt)
+pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
 find_package(Vulkan REQUIRED)
 find_package(PNG REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator)
@@ -47,10 +48,6 @@ set(TV_INCLUDE_DIRS
 add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
 target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
-foreach(artwork velocitor-title.png velocitor-menu.png)
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/${artwork}"
-                   "${CMAKE_CURRENT_BINARY_DIR}/assets/${artwork}" COPYONLY)
-endforeach()
 add_library(tvtexture src/photex/render/texture.c)
 target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 Vulkan::Vulkan PNG::PNG tvgpu)
@@ -77,6 +74,9 @@ add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
 target_link_libraries(tvgame PUBLIC photex_pickups)
+add_library(tvfont src/TV/ui/font_ttf.c)
+target_include_directories(tvfont PUBLIC ${TV_INCLUDE_DIRS} ${PHOTEX_INCLUDE_DIRS})
+target_link_libraries(tvfont PUBLIC PkgConfig::FREETYPE)
 target_link_libraries(tvtexture PUBLIC tvdata)
 add_executable(texture_test tests/texture_test.c)
 target_link_libraries(texture_test PRIVATE tvtexture)
@@ -140,19 +140,23 @@ set(VELOCITOR_SOURCES
     src/TV/render/model_render.c
     src/TV/render/player_weapon.c
     src/TV/ui/frontend.c
+    src/TV/ui/frontend_assets.c
+    src/TV/ui/frontend_draw.c
     src/TV/ui/hud.c
     src/TV/ui/notice.c
     src/photex/video/movie.c)
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app)
-target_link_libraries(velocitor PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
+target_link_libraries(velocitor PRIVATE tvgame tvfont tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
 target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gameplay/test_pilot_frontend.c src/TV/render/test_recording.c)
 target_include_directories(velocitor_check PRIVATE src/app)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
-target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
+target_link_libraries(velocitor_check PRIVATE tvgame tvfont tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT m)
+add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
+    "-DVELOCITOR=$<TARGET_FILE:velocitor_check>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/recording_cli.cmake")
 add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT m)
@@ -172,8 +176,8 @@ endif()
 add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
 target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 m)
 add_test(NAME cinematic_test COMMAND cinematic_test)
-add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
-target_link_libraries(frontend_test PRIVATE tvgame PkgConfig::SDL3 PNG::PNG m)
+add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
+target_link_libraries(frontend_test PRIVATE tvgame tvfont tvtexture PkgConfig::SDL3 PNG::PNG m)
 add_test(NAME frontend_test COMMAND frontend_test)
 add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)
 target_link_libraries(movie_test PRIVATE tvdata PkgConfig::SDL3 m)
@@ -215,10 +219,12 @@ add_test(NAME game_combat_test COMMAND game_combat_test)
 add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c src/TV/render/effects.c)
 target_link_libraries(effects_test PRIVATE tvdata tvtexture photex_particles PkgConfig::SDL3 m)
 add_test(NAME effects_test COMMAND effects_test)
-set_tests_properties(effects_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+set_tests_properties(effects_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 if(TV_ENABLE_VULKAN_TESTS)
     add_test(NAME effects_vulkan COMMAND effects_test --vulkan)
-    set_tests_properties(effects_vulkan PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+    set_tests_properties(effects_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
 endif()
 add_executable(route_test tests/route_test.c src/TV/gameplay/route.c)
 target_link_libraries(route_test PRIVATE tvdata PkgConfig::SDL3 m)
@@ -273,6 +279,9 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/TVI/LVCR.TVI")
             add_test(NAME test_recording_movie COMMAND test_recording_test --movie)
             set_tests_properties(test_recording_movie PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+            add_test(NAME test_recording_interactive COMMAND test_recording_test --interactive-movie)
+            set_tests_properties(test_recording_interactive PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         endif()
     endif()

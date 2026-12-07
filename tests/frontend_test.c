@@ -48,6 +48,10 @@ static int automated_pilot_tests(void)
     f.time = 1.1;
     CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
     key(&f, SDLK_SPACE);
+    CHECK(f.screen == TV_FRONT_LOGO);
+    f.time = 2.1;
+    CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
+    key(&f, SDLK_SPACE);
     CHECK(f.screen == TV_FRONT_TITLE);
     f.time = 2.1;
     CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_SPACE);
@@ -85,11 +89,7 @@ static int automated_pilot_tests(void)
     text_input(&f, "Velocitor");
     code = tv_test_pilot_frontend_key(&f, 1, 0);
     CHECK(code == SDLK_RETURN);
-    key(&f, code);
-    CHECK(f.selection == 2 && tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
-    f.time = 6.1;
-    code = tv_test_pilot_frontend_key(&f, 1, 0);
-    CHECK(code == SDLK_SPACE && key(&f, code) == TV_FRONT_NEW_GAME);
+    CHECK(key(&f, code) == TV_FRONT_NEW_GAME);
     CHECK(f.screen == TV_FRONT_STORY && !strcmp(f.profile.name, "TestPilot")
           && !strcmp(f.profile.callsign, "Velocitor"));
     CHECK(tv_test_pilot_frontend_key(&f, 1, 0) == SDLK_UNKNOWN);
@@ -199,7 +199,7 @@ static int pilot_setup_tests(void)
     CHECK(tv_frontend_event(&f, &event, 1280, 720) == TV_FRONT_NONE && f.selection == 0);
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     tv_frontend_event(&f, &event, 1280, 720);
-    key(&f, SDLK_RETURN); key(&f, SDLK_RETURN);
+    key(&f, SDLK_RETURN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEW_GAME);
     CHECK(f.profile.episode == 1 && f.profile.difficulty == TV_DIFFICULTY_EASY
         && !strcmp(f.profile.name, "Jane Doe") && !strcmp(f.profile.callsign, "Ace_One"));
@@ -219,25 +219,25 @@ static int state_tests(void)
     SDL_zero(event);
     event.type = SDL_EVENT_KEY_DOWN;
     tv_frontend_init(&f, &scene);
-    CHECK(f.screen == TV_FRONT_INTRO && !f.has_game);
+    CHECK(f.screen == TV_FRONT_PUBLISHER && !f.has_game);
     tv_frontend_step(&f, 1.99 * TV_GAME_SECOND);
-    CHECK(f.screen == TV_FRONT_INTRO);
+    CHECK(f.screen == TV_FRONT_PUBLISHER);
     tv_frontend_step(&f, .02 * TV_GAME_SECOND);
-    CHECK(f.screen == TV_FRONT_TITLE);
+    CHECK(f.screen == TV_FRONT_LOGO);
     tv_frontend_init(&f, &scene);
     event.key.key = SDLK_SPACE;
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_TITLE);
+    CHECK(f.screen == TV_FRONT_LOGO);
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_TITLE);
+    CHECK(f.screen == TV_FRONT_LOGO);
     event.key.repeat = 1;
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_TITLE);
+    CHECK(f.screen == TV_FRONT_LOGO);
     event.type = SDL_EVENT_KEY_UP;
     tv_frontend_event(&f, &event, 1280, 720);
-    tv_frontend_step(&f, 3.99 * TV_GAME_SECOND);
+    tv_frontend_step(&f, 2 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_TITLE);
-    tv_frontend_step(&f, .02 * TV_GAME_SECOND);
+    tv_frontend_step(&f, 4 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_UP);
     CHECK(f.selection == 4);
@@ -253,7 +253,6 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_EPISODES && !f.has_game);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_DIFFICULTY && f.selection == 1);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_PILOT);
-    key(&f, SDLK_RETURN);
     key(&f, SDLK_RETURN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NEW_GAME);
     CHECK(!strcmp(f.profile.name, "John Doe") && !strcmp(f.profile.callsign, "Ice Man"));
@@ -311,7 +310,7 @@ static int state_tests(void)
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);
     key(&f, SDLK_F1);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 5);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 0);
     key(&f, SDLK_ESCAPE);
     CHECK(f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_ESCAPE);
@@ -361,14 +360,14 @@ static int state_tests(void)
     event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     event.button.button = SDL_BUTTON_LEFT;
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_TITLE);
+    CHECK(f.screen == TV_FRONT_LOGO);
     tv_frontend_event(&f, &event, 1280, 720);
-    CHECK(f.screen == TV_FRONT_TITLE);
+    CHECK(f.screen == TV_FRONT_LOGO);
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     tv_frontend_event(&f, &event, 1280, 720);
-    tv_frontend_step(&f, 3.99 * TV_GAME_SECOND);
+    tv_frontend_step(&f, 2 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_TITLE);
-    tv_frontend_step(&f, .02 * TV_GAME_SECOND);
+    tv_frontend_step(&f, 4 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_MAIN);
     tv_frontend_free(&f);
     return 0;
@@ -424,18 +423,25 @@ static void u32(unsigned char *p, uint32_t value)
     for (int i = 0; i < 4; ++i) p[i] = (unsigned char)(value >> (i * 8));
 }
 
-static int unbranded_startup(char *path)
+static int original_startup(char *path)
 {
-    const char *names[] = {"ART\\VGA.ACT", "ART\\BRIEF.RAW", "ART\\VEL2.RAW"};
+    const char *names[] = {"ART\\VGA.ACT", "ART\\PUBLISH.RAW", "ART\\PUBLISH.ACT",
+        "ART\\TRILOGO.RAW", "ART\\TRILOGO.ACT", "ART\\TITLE.RAW",
+        "ART\\BRIEF.RAW", "ART\\VEL2.RAW", "ART\\INST.RAW", "ART\\CONTROLS.RAW",
+        "ART\\CREDITS.RAW", "ART\\REG1.RAW", "ART\\REG1.ACT", "ART\\REG2.RAW",
+        "ART\\REG2.ACT", "ART\\SAVESC.RAW", "ART\\HELP1.RAW", "ART\\HELP2.RAW",
+        "ART\\HELP3.RAW", "ART\\HELP4.RAW", "ART\\HELP5.RAW", "ART\\HELP6.RAW",
+        "ART\\HELP7.RAW", "STARTUP\\FONT.NDX", "STARTUP\\FONT.BIN"};
+    size_t count = sizeof(names) / sizeof(*names);
     TvPod pod = {0};
-    unsigned char header[84] = {0}, record[40], pixels[64000];
-    uint32_t offset = 84 + 3 * 40;
+    unsigned char header[84] = {0}, record[40], pixels[65536];
+    uint32_t offset = 84 + (uint32_t)count * 40;
     int fd = mkstemp(path);
     FILE *file = fd >= 0 ? fdopen(fd, "wb") : NULL;
     CHECK(file && tv_pod_read("TV/STARTUP.POD", &pod));
-    u32(header, 3);
+    u32(header, (uint32_t)count);
     CHECK(fwrite(header, 1, sizeof(header), file) == sizeof(header));
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         const TvPodEntry *entry = tv_pod_find(&pod, names[i]);
         CHECK(entry && entry->size <= sizeof(pixels));
         memset(record, 0, sizeof(record));
@@ -444,7 +450,7 @@ static int unbranded_startup(char *path)
         CHECK(fwrite(record, 1, sizeof(record), file) == sizeof(record));
         offset += entry->size;
     }
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         const TvPodEntry *entry = tv_pod_find(&pod, names[i]);
         CHECK(tv_pod_read_entry("TV/STARTUP.POD", entry, pixels, sizeof(pixels)));
         CHECK(fwrite(pixels, 1, entry->size, file) == entry->size);
@@ -454,13 +460,14 @@ static int unbranded_startup(char *path)
     return 0;
 }
 
-static int original_picture_checks(SDL_Renderer *renderer, SDL_Texture *texture, const char *name)
+static int original_picture_checks(SDL_Renderer *renderer, SDL_Texture *texture,
+                                    const char *name, const char *palette_name)
 {
     TvPod pod = {0};
     unsigned char palette[768], indices[64000], rgba[64000 * 4];
     SDL_Rect destination = {0, 0, 320, 200};
     CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
-    const TvPodEntry *entry = tv_pod_find(&pod, "ART\\VGA.ACT");
+    const TvPodEntry *entry = tv_pod_find(&pod, palette_name);
     CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, palette, sizeof(palette)));
     entry = tv_pod_find(&pod, name);
     CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, indices, sizeof(indices)));
@@ -518,26 +525,29 @@ static int render_size(int width, int height, int vulkan, const char *output)
     }
     tv_frontend_init(&f, &scene);
     SDL_strlcpy(f.profile.callsign, "TestPilot", sizeof(f.profile.callsign));
-    char startup[] = "/tmp/velocitor-unbranded-startup-XXXXXX";
-    CHECK(!unbranded_startup(startup));
+    char startup[] = "/tmp/velocitor-original-startup-XXXXXX";
+    CHECK(!original_startup(startup));
     int loaded = tv_frontend_load(&f, startup, "TV/CDROM.POD", "ARTIC.LVL", renderer);
     CHECK(!unlink(startup));
     CHECK(loaded);
-    for (i = 0; i < 4; ++i) {
+    for (i = 0; i < 11; ++i) {
         float w, h;
         CHECK(SDL_GetTextureSize(f.pictures[i], &w, &h));
-        if (i < 2) CHECK(w >= 1280 && fabs((double)w / h - 16.0 / 9) < .01);
-        else CHECK(w == 320 && h == 200);
+        CHECK(w == (i == 6 ? 256 : 320) && h == (i == 6 ? 256 : 200));
     }
-    CHECK(!original_picture_checks(renderer, f.pictures[2], "ART\\BRIEF.RAW"));
-    CHECK(!original_picture_checks(renderer, f.pictures[3], "ART\\VEL2.RAW"));
+    CHECK(!original_picture_checks(renderer, f.pictures[0], "ART\\PUBLISH.RAW", "ART\\PUBLISH.ACT"));
+    CHECK(!original_picture_checks(renderer, f.pictures[1], "ART\\TRILOGO.RAW", "ART\\TRILOGO.ACT"));
+    CHECK(!original_picture_checks(renderer, f.pictures[2], "ART\\TITLE.RAW", "ART\\VGA.ACT"));
+    CHECK(!original_picture_checks(renderer, f.pictures[3], "ART\\BRIEF.RAW", "ART\\VGA.ACT"));
+    CHECK(!original_picture_checks(renderer, f.pictures[4], "ART\\VEL2.RAW", "ART\\VGA.ACT"));
+    CHECK(f.font_data && f.glyph_width[0] && f.glyph_offset[0] == 0);
     CHECK(strstr(f.briefing, "OBJECTIVE: YMIR") && strlen(f.story) > 400);
     CHECK(!strcmp(f.briefing_model, "globe.bin") && !strcmp(f.briefing_texture, "mark32.raw"));
     TvVoxEntry entry = {.level_name = "canyon.lvl"};
     TvCampaign campaign = {.episodes = {
         {.entries = &entry, .entry_count = 1}, {.entries = &entry, .entry_count = 1},
         {.entries = &entry, .entry_count = 1}}};
-    for (i = TV_FRONT_INTRO; i <= TV_FRONT_PILOT; ++i) {
+    for (i = TV_FRONT_PUBLISHER; i <= TV_FRONT_PILOT; ++i) {
         if (i > TV_FRONT_LEVEL_ERROR && i < TV_FRONT_GAME_OVER) continue;
         if (i == TV_FRONT_FLIGHT) continue;
         f.screen = (TvFrontendScreen)i;
@@ -552,18 +562,19 @@ static int render_size(int width, int height, int vulkan, const char *output)
             const unsigned char *p = (unsigned char *)surface->pixels + 4 * pixel;
             if (p[0] || p[1] || p[2]) ++nonblack;
         }
-        CHECK(nonblack > (size_t)width * height / 5);
-        if (i == TV_FRONT_TITLE && width == 1024) {
-            const unsigned char *top = surface->pixels;
-            const unsigned char *bottom = (unsigned char *)surface->pixels + (height - 1) * surface->pitch;
-            CHECK(!top[0] && !top[1] && !top[2] && !bottom[0] && !bottom[1] && !bottom[2]);
-        }
+        CHECK(nonblack > (size_t)width * height / (i <= TV_FRONT_LOGO ? 100 : 5));
         if (output && width == 1920 && i == TV_FRONT_MAIN) CHECK(SDL_SaveBMP(surface, output));
-        if (output && width == 1920 && (i == TV_FRONT_INTRO || i == TV_FRONT_TITLE
+        if (output && width == 1920 && (i == TV_FRONT_OPTIONS || i == TV_FRONT_QUIT)) {
+            char path[1024];
+            CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output,
+                           i == TV_FRONT_OPTIONS ? "options" : "quit") < (int)sizeof(path));
+            CHECK(SDL_SaveBMP(surface, path));
+        }
+        if (output && width == 1920 && (i <= TV_FRONT_TITLE
                                        || i == TV_FRONT_STORY || i == TV_FRONT_BRIEFING)) {
             char path[1024];
-            const char *name = i == TV_FRONT_INTRO ? "intro" : i == TV_FRONT_TITLE ? "title" :
-                i == TV_FRONT_STORY ? "story" : "briefing";
+            const char *name = i == TV_FRONT_PUBLISHER ? "publisher" : i == TV_FRONT_LOGO ? "logo" :
+                i == TV_FRONT_TITLE ? "title" : i == TV_FRONT_STORY ? "story" : "briefing";
             CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output, name) < (int)sizeof(path));
             CHECK(SDL_SaveBMP(surface, path));
         }

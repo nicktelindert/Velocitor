@@ -33,8 +33,14 @@ typedef struct {
     float sun[4];
 } TvGpuFog;
 
+// gpu_scene_constants.h
+#define DRAW_POLYGON 0
+#define DRAW_TERRAIN 1
+#define DRAW_PARTICLE 2
+
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
+void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);
 void tv_gpu_scene_destroy(TvGpuScene *scene);
 int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height);
 /* Enable AO for this view; begin resets it so other render paths stay unchanged. */
@@ -55,3 +61,4 @@ int tv_gpu_scene_end(TvGpuScene *scene);
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface);
 
 #endif
+

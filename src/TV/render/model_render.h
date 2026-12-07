@@ -16,6 +16,8 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
                         const TvTerrain *terrain, const TvObjects *objects,
                         float zoom, float pan_x, float pan_y);
 void tv_model_scene_free(TvModelScene *scene);
+/* Advances the pickup billboard animation clock (texture frame cycling). */
+void tv_model_scene_set_time(TvModelScene *scene, double time);
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
 const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
 double tv_model_scene_object_radius(const TvModelScene *scene, const TvObject *object);

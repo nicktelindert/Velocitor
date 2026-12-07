@@ -1,26 +1,46 @@
 #include "effects.h"
 #include "particle.h"
 #include "gpu_scene.h"
+#include "texture.h"
 
 #include <math.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* Explosions are the original sprite animations from STARTUP.POD: BLAST for
+   air impacts, BIGEX for ground impacts and BILLOW for organic targets, each
+   sixteen 64x64 frames played as camera-facing billboards. The frames join
+   the enhanced texture mechanism through tv_texture_indexed, so they are
+   ClearReality-upscaled exactly like the rest of the game art. Projectile
+   trails keep the procedural glow sprites introduced with the particle
+   system. */
+enum { FRAMES = 16, EFFECT_LIMIT = 16,
+       FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
+
+/* The cloud deck: the original tiled CLOUDX.RAW over a plane at a fixed
+   altitude so the map edges disappear once the player climbs above it. The
+   texture stores a density ramp that the engine blended as alpha. The tiles
+   stay small and fade with distance: a huge textured plane smears badly at
+   grazing angles. */
+enum { TV_CLOUD_TILE = 8, TV_CLOUD_ALTITUDE = 10,
+       TV_CLOUD_CELLS = 256 / TV_CLOUD_TILE,
+       TV_CLOUD_NEAR = 24, TV_CLOUD_FAR = 64 };
+
+typedef struct {
+    double x, y, z, size, age;
+    TvImpactType type;
+    int active;
+} Explosion;
 
 struct TvEffects {
-    PhotexParticles particles;
+    SDL_Texture *frames[3][FRAMES];
+    Explosion explosions[EFFECT_LIMIT];
     PhotexParticles projectiles;
     SDL_Texture *sprite;
+    SDL_Texture *cloud;
     uint32_t random;
 };
-
-enum { FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
-
-static double random_unit(TvEffects *effects)
-{
-    effects->random = effects->random * 1664525u + 1013904223u;
-    return (effects->random >> 8) / 16777216.0;
-}
 
 static double noise_point(int x, int y)
 {
@@ -44,18 +64,164 @@ static double noise(double x, double y)
 
 void tv_effects_clear(TvEffects *effects)
 {
-    photex_particles_clear(&effects->particles);
+    memset(effects->explosions, 0, sizeof(effects->explosions));
     photex_particles_clear(&effects->projectiles);
 }
 
-TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTerrain *terrain)
+static int load_frames(TvEffects *effects, const char *path, SDL_Renderer *renderer,
+                       const TvTerrain *terrain)
+{
+    static const char *const names[] = {"BLAST", "BIGEX", "BILLOW"};
+    TvPod pod = {0};
+    unsigned char pixels[4096];
+    int i, kind, ok = 0;
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open explosion archive: %s\n", path); return 0;
+    }
+    for (kind = 0; kind < 3; ++kind) for (i = 0; i < FRAMES; ++i) {
+        char name[33];
+        const TvPodEntry *entry;
+        snprintf(name, sizeof(name), "ART\\%s%d.RAW", names[kind], i + 1);
+        entry = tv_pod_find(&pod, name);
+        if (!entry || entry->size != sizeof(pixels)
+            || !tv_pod_read_entry(path, entry, pixels, sizeof(pixels))) {
+            fprintf(stderr, "Cannot load explosion image: %s\n", name); goto done;
+        }
+        effects->frames[kind][i] = tv_texture_indexed(renderer, pixels, 64, 64,
+                                                      terrain->palette, 1, 0);
+        if (!effects->frames[kind][i]) {
+            fprintf(stderr, "Cannot create explosion texture: %s\n", SDL_GetError()); goto done;
+        }
+    }
+    ok = 1;
+done:
+    tv_pod_free(&pod);
+    return ok;
+}
+
+
+/* The cloud texture stores a density ramp in palette indices 240-254; the
+   game palettes leave those entries black because the engine blended the
+   ramp itself. The ramp therefore becomes the alpha of a white puff. */
+static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *renderer)
+{
+    /* One 512x512 density map covers the entire map with unique clouds: the
+       64x64 CLOUDX.RAW noise tiled 8x8, blurred far past the tile size (the
+       blur wraps, so the deck stays seamless across the map border) and
+       re-stretched for contrast. */
+    TvPod pod = {0};
+    const TvPodEntry *entry;
+    unsigned char pixels[4096], palette[768];
+    unsigned char *enhanced = NULL;
+    SDL_Surface *surface = NULL;
+    SDL_Texture *original = NULL, *improved = NULL;
+    unsigned char density[512 * 512], blurred[512 * 512], low = 255, high = 0;
+    size_t i;
+    int x, y, k, pass, tx, ty, ok = 0;
+    if (!tv_pod_read(archive, &pod)) {
+        fprintf(stderr, "Cannot open cloud archive: %s\n", archive); goto done;
+    }
+    entry = tv_pod_find(&pod, "ART\\CLOUDX.RAW");
+    if (!entry || entry->size != sizeof(pixels)
+        || !tv_pod_read_entry(archive, entry, pixels, sizeof(pixels))) {
+        fprintf(stderr, "Cannot load cloud texture\n"); goto done;
+    }
+    /* Randomly shifting every tile breaks the periodic blob grid of the
+       source noise; the blur then leaves a natural cloud pattern. */
+    uint32_t seed = 0x434c4f55u;
+    for (ty = 0; ty < 8; ++ty) for (tx = 0; tx < 8; ++tx) {
+        int oy, ox;
+        seed = seed * 1664525u + 1013904223u;
+        oy = (int)((seed >> 16) % 64);
+        seed = seed * 1664525u + 1013904223u;
+        ox = (int)((seed >> 16) % 64);
+        for (y = 0; y < 64; ++y) for (x = 0; x < 64; ++x) {
+            unsigned char index = pixels[((y + oy) % 64) * 64 + (x + ox) % 64];
+            density[(ty * 64 + y) * 512 + tx * 64 + x] =
+                index >= 240 && index < 255 ? (unsigned char)((index - 240) * 255 / 14) : 0;
+        }
+    }
+    for (pass = 0; pass < 2; ++pass) {
+        for (y = 0; y < 512; ++y) for (x = 0; x < 512; ++x) {
+            int sum = 0;
+            for (k = -12; k <= 12; ++k) sum += density[y * 512 + (x + k + 512) % 512];
+            blurred[y * 512 + x] = sum / 25;
+        }
+        for (y = 0; y < 512; ++y) for (x = 0; x < 512; ++x) {
+            int sum = 0;
+            for (k = -12; k <= 12; ++k) sum += blurred[((y + k + 512) % 512) * 512 + x];
+            density[y * 512 + x] = sum / 25;
+        }
+    }
+    for (i = 0; i < 512 * 512; ++i) {
+        if (density[i] < low) low = density[i];
+        if (density[i] > high) high = density[i];
+    }
+    for (i = 0; i < 512 * 512; ++i)
+        density[i] = high > low ? (unsigned char)((density[i] - low) * 255 / (high - low)) : 0;
+    memset(palette, 0, sizeof(palette));
+    for (i = 0; i < 15; ++i) {
+        unsigned char value = (unsigned char)(i * 255 / 14);
+        palette[(240 + i) * 3] = palette[(240 + i) * 3 + 1] = palette[(240 + i) * 3 + 2] = value;
+    }
+    surface = SDL_CreateSurface(512, 512, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) goto done;
+    for (i = 0; i < 512 * 512; ++i) {
+        unsigned char *pixel = (unsigned char *)surface->pixels + i * 4;
+        pixel[0] = pixel[1] = pixel[2] = 255;
+        pixel[3] = density[i];
+    }
+    original = tv_gpu_texture_from_surface(renderer, surface);
+    if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) goto done;
+    /* ClearReality keeps the density ramp as luminance; convert the 4x
+       upscale back into white with the ramp as alpha. The blurred density is
+       re-encoded into the ramp so the inference sees the soft cloud shapes. */
+    if (tv_texture_available()) {
+        unsigned char *encoded = malloc(512 * 512);
+        if (!encoded) goto done;
+        for (i = 0; i < 512 * 512; ++i)
+            encoded[i] = (unsigned char)(240 + density[i] * 14 / 255);
+        enhanced = tv_texture_enhance(encoded, 512, 512, palette, 0);
+        free(encoded);
+    }
+    if (enhanced) {
+        for (i = 0; i < 512 * 512 * 16; ++i) {
+            unsigned char alpha = enhanced[i * 4];
+            enhanced[i * 4] = enhanced[i * 4 + 1] = enhanced[i * 4 + 2] = 255;
+            enhanced[i * 4 + 3] = alpha;
+        }
+        SDL_DestroySurface(surface);
+        surface = SDL_CreateSurfaceFrom(2048, 2048, SDL_PIXELFORMAT_RGBA32, enhanced, 2048 * 4);
+        if (!surface) goto done;
+        improved = tv_gpu_texture_from_surface(renderer, surface);
+        if (!improved || !SDL_SetTextureScaleMode(improved, SDL_SCALEMODE_NEAREST)) goto done;
+    }
+    if (improved && !tv_texture_pair(original, improved)) goto done;
+    effects->cloud = original;
+    original = NULL;
+    ok = 1;
+done:
+    if (!ok) {
+        SDL_DestroyTexture(original);
+        SDL_DestroyTexture(improved);
+    }
+    SDL_DestroySurface(surface);
+    free(enhanced);
+    tv_pod_free(&pod);
+    return ok;
+}
+
+TvEffects *tv_effects_load(const char *startup, const char *archive,
+                           SDL_Renderer *renderer, const TvTerrain *terrain)
 {
     TvEffects *effects = calloc(1, sizeof(*effects));
     SDL_Surface *surface = NULL;
-    (void)path;
-    (void)terrain;
     if (!effects) { fprintf(stderr, "Cannot allocate explosion effects\n"); return NULL; }
-    effects->random = 0x31564f54u;
+    if (!startup || !terrain || !load_frames(effects, startup, renderer, terrain)) {
+        fprintf(stderr, "Cannot load original explosion frames\n"); goto fail;
+    }
+    if (archive && !load_cloud(effects, archive, renderer))
+        fprintf(stderr, "Cloud layer unavailable; continuing without clouds\n");
     surface = SDL_CreateSurface(64 * PARTICLE_SPRITES, 64, SDL_PIXELFORMAT_RGBA32);
     if (!surface) goto fail;
     for (int y = 0; y < 64; ++y) {
@@ -92,71 +258,77 @@ TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTer
     }
     effects->sprite = tv_gpu_texture_from_surface(renderer, surface);
     SDL_DestroySurface(surface);
+    surface = NULL;
     if (!effects->sprite || !SDL_SetTextureBlendMode(effects->sprite, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(effects->sprite, SDL_SCALEMODE_LINEAR)) goto fail;
     return effects;
 fail:
+    SDL_DestroySurface(surface);
     fprintf(stderr, "Cannot create particle texture: %s\n", SDL_GetError());
-    if (effects->sprite) SDL_DestroyTexture(effects->sprite);
-    free(effects);
+    tv_effects_free(effects);
     return NULL;
 }
 
 void tv_effects_add(TvEffects *effects, const TvWeaponImpact *impact)
 {
-    const int hit = impact->type == TV_IMPACT_HIT;
-    const int ground = impact->type == TV_IMPACT_GROUND;
-    const int organic = impact->type == TV_IMPACT_BILLOW;
-    const int count = hit ? 12 : ground ? 42 : 30;
-    const double duration = hit ? .5 : ground ? 1.5 : 1.0;
-    const int rising = ground || organic;
-    double size = impact->size * (organic ? 1.6 : 1.0);
-    PhotexParticle flash = {
-        .position = {impact->x, impact->y + (rising ? size * .12 : 0), impact->z},
-        .start_color = {1, 1, 1, 1}, .end_color = {1, .7f, .3f, 0},
-        .age = organic ? -duration * .3 : 0, .lifetime = duration * (organic ? .7 : .5),
-        .start_size = size * .03, .end_size = size * 1.1, .color_fade_start = .6, .sprite = 1
+    int i;
+    for (i = 0; i < EFFECT_LIMIT && effects->explosions[i].active; ++i) {}
+    if (i == EFFECT_LIMIT) i = 0;
+    effects->explosions[i] = (Explosion){
+        impact->x, impact->y, impact->z,
+        impact->size, 0, impact->type, 1
     };
-    photex_particles_add(&effects->particles, &flash);
-    for (int i = 0; i < count; ++i) {
-        int smoke = i >= count * 4 / 5;
-        int spark = !smoke && i >= count * 3 / 5;
-        double azimuth = random_unit(effects) * 6.283185307179586;
-        double vertical = rising ? random_unit(effects) : random_unit(effects) * 2 - 1;
-        double horizontal = sqrt(fmax(0, 1 - vertical * vertical));
-        double speed = size * (spark ? 3.0 : smoke ? .7 : .9) * (.5 + random_unit(effects));
-        PhotexParticle p = {0};
-        p.position[0] = impact->x;
-        p.position[1] = impact->y + (rising ? size * .12 : 0);
-        p.position[2] = impact->z;
-        p.velocity[0] = cos(azimuth) * horizontal * speed;
-        p.velocity[1] = vertical * speed + (smoke ? size * .5 : spark ? 0 : size * .3);
-        p.velocity[2] = sin(azimuth) * horizontal * speed;
-        p.acceleration[1] = smoke ? size * .25 : spark ? -size * .7 : size * .15;
-        p.angle = (random_unit(effects) * 2 - 1) * (smoke || spark ? 3.141592653589793 : .4);
-        p.angular_velocity = (random_unit(effects) * 2 - 1) * (smoke || spark ? 2 : .5);
-        p.lifetime = duration * (.7 + .3 * random_unit(effects));
-        p.start_size = size * (spark ? .04 : smoke ? .12 : .08) * (.7 + .6 * random_unit(effects));
-        p.end_size = size * (spark ? .015 : smoke ? .6 : .65) * (.6 + .8 * random_unit(effects));
-        if (smoke) {
-            p.start_color[0] = .3f; p.start_color[1] = .23f;
-            p.start_color[2] = .19f; p.start_color[3] = .25f;
-            p.end_color[0] = p.start_color[0]; p.end_color[1] = p.start_color[1];
-            p.end_color[2] = p.start_color[2];
-        } else {
-            p.color_fade_start = .2;
-            p.sprite = spark ? 0 : 1 + (unsigned)(random_unit(effects) * FIRE_FRAMES);
-            p.start_color[0] = 1; p.start_color[1] = 1;
-            p.start_color[2] = spark ? .7f : 1; p.start_color[3] = .95f;
-            p.end_color[0] = 1; p.end_color[1] = .55f; p.end_color[2] = .15f;
-        }
-        photex_particles_add(&effects->particles, &p);
-    }
 }
 
 void tv_effects_step(TvEffects *effects, double dt)
 {
-    photex_particles_step(&effects->particles, dt);
+    int i;
+    photex_particles_step(&effects->projectiles, dt);
+    for (i = 0; i < EFFECT_LIMIT; ++i) {
+        Explosion *e = &effects->explosions[i];
+        if (!e->active) continue;
+        e->age += dt;
+        if (e->age >= (e->type == TV_IMPACT_GROUND ? 1.5
+                       : e->type == TV_IMPACT_HIT ? 0.5 : 1.0)) e->active = 0;
+    }
+}
+
+static int draw_explosions(const TvEffects *effects, SDL_Renderer *renderer,
+                           const TvFlightCamera *camera)
+{
+    double cy = cos(camera->yaw), sy = sin(camera->yaw);
+    double cp = cos(camera->pitch), sp = sin(camera->pitch);
+    static const int signs[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    static const float uv[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+    int i, j;
+    for (i = 0; i < EFFECT_LIMIT; ++i) {
+        const Explosion *e = &effects->explosions[i];
+        TvFlightVertex vertices[4];
+        double x, z, rx, ry, rz, ux, uy, uz;
+        int frame, kind;
+        if (!e->active) continue;
+        x = camera->x + remainder(e->x - camera->x, 256);
+        z = camera->z + remainder(e->z - camera->z, 256);
+        kind = e->type == TV_IMPACT_GROUND ? 1 : e->type == TV_IMPACT_BILLOW ? 2 : 0;
+        rx = cy * e->size;
+        ry = 0;
+        rz = -sy * e->size;
+        ux = -sy * sp * e->size;
+        uy = cp * e->size;
+        uz = -cy * sp * e->size;
+        if (kind == 2) { rx *= 2; rz *= 2; ux *= 2; uy *= 2; uz *= 2; }
+        for (j = 0; j < 4; ++j) {
+            double vertical = signs[j][1] + (kind == 1 ? 1 : kind == 2 ? 0.5 : 0);
+            vertices[j] = (TvFlightVertex){x + signs[j][0] * rx + vertical * ux,
+                e->y + signs[j][0] * ry + vertical * uy,
+                z + signs[j][0] * rz + vertical * uz, uv[j][0], kind ? uv[j][1] : 1 - uv[j][1]};
+        }
+        frame = (int)(e->age * FRAMES / (kind == 1 ? 1.5 : e->type == TV_IMPACT_HIT ? 0.5 : 1.0));
+        if (frame >= FRAMES) frame = FRAMES - 1;
+        if (!tv_flight_particle_polygon(renderer, effects->frames[kind][frame], camera,
+                                        vertices, 4, (SDL_Color){255, 255, 255, 255})) return 0;
+    }
+    return 1;
 }
 
 static PhotexParticle glow_particle(double x, double y, double z,
@@ -304,10 +476,51 @@ static int draw_particles(const TvEffects *effects, SDL_Renderer *renderer, cons
     return 1;
 }
 
-int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera)
+/* The cloud deck: the unique 512x512 density map stretched over the whole
+   map at a fixed altitude, drawn everywhere except inside tunnels. The
+   wrap-around keeps the deck continuous across the map border so the edge
+   of the world stays hidden. The deck is emitted as one-unit patches so the
+   distance fade steps smoothly instead of banding per quad. */
+static int draw_clouds(const TvEffects *effects, SDL_Renderer *renderer,
+                       const TvFlightCamera *camera)
 {
-    return draw_particles(effects, renderer, camera, effects->particles.particles, effects->particles.count,
-                          effects->projectiles.particles, effects->projectiles.count);
+    int gx, gz, sx, sz;
+    for (gx = 0; gx < TV_CLOUD_CELLS; ++gx) for (gz = 0; gz < TV_CLOUD_CELLS; ++gz) {
+        double x = camera->x + remainder(gx * TV_CLOUD_TILE - camera->x, 256);
+        double z = camera->z + remainder(gz * TV_CLOUD_TILE - camera->z, 256);
+        if (!tv_flight_sphere_visible(camera, x + TV_CLOUD_TILE / 2, TV_CLOUD_ALTITUDE,
+                                      z + TV_CLOUD_TILE / 2, (double)TV_CLOUD_TILE)) continue;
+        for (sx = 0; sx < TV_CLOUD_TILE; ++sx) for (sz = 0; sz < TV_CLOUD_TILE; ++sz) {
+            double px = x + sx, pz = z + sz;
+            double centre_x = px + .5, centre_z = pz + .5;
+            double distance = hypot(centre_x - camera->x, centre_z - camera->z);
+            double fade = 1 - (distance - TV_CLOUD_NEAR) / (TV_CLOUD_FAR - TV_CLOUD_NEAR);
+            float u0 = (float)((gx * TV_CLOUD_TILE + sx) / 512.0);
+            float v0 = (float)((gz * TV_CLOUD_TILE + sz) / 512.0);
+            float u1 = (float)((gx * TV_CLOUD_TILE + sx + 1) / 512.0);
+            float v1 = (float)((gz * TV_CLOUD_TILE + sz + 1) / 512.0);
+            TvFlightVertex vertices[4] = {
+                {px, TV_CLOUD_ALTITUDE, pz, u0, v1},
+                {px + 1, TV_CLOUD_ALTITUDE, pz, u1, v1},
+                {px + 1, TV_CLOUD_ALTITUDE, pz + 1, u1, v0},
+                {px, TV_CLOUD_ALTITUDE, pz + 1, u0, v0}
+            };
+            if (fade <= 0) continue;
+            if (!tv_flight_particle_polygon(renderer, effects->cloud, camera, vertices, 4,
+                                            (SDL_Color){255, 255, 255,
+                                                        (Uint8)(255 * fmin(1, fade))})) return 0;
+        }
+    }
+    return 1;
+}
+
+int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer,
+                    const TvFlightCamera *camera, int clouds)
+{
+    if (clouds && !draw_clouds(effects, renderer, camera)) return 0;
+    return draw_explosions(effects, renderer, camera)
+        && draw_particles(effects, renderer, camera, effects->projectiles.particles,
+                          effects->projectiles.count, NULL, 0);
 }
 
 int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
@@ -320,7 +533,12 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
 
 void tv_effects_free(TvEffects *effects)
 {
+    int i, kind;
     if (!effects) return;
-    SDL_DestroyTexture(effects->sprite);
+    for (kind = 0; kind < 3; ++kind)
+        for (i = 0; i < FRAMES; ++i)
+            if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
+    if (effects->sprite) SDL_DestroyTexture(effects->sprite);
+    if (effects->cloud) tv_texture_destroy(effects->cloud);
     free(effects);
 }

@@ -11,7 +11,9 @@ typedef struct { double x, y, z, u, v; } CameraVertex;
 TvFlightProjection tv_flight_projection(const TvFlightCamera *camera)
 {
     double height = camera->height > 0 ? camera->height : 768;
-    return (TvFlightProjection){camera->width > 0 ? camera->width : 1024, height, height * 330.0 / 768.0};
+    double scale = camera->focal_scale > 0 ? camera->focal_scale : 1;
+    return (TvFlightProjection){camera->width > 0 ? camera->width : 1024, height,
+                                height * 330.0 / 768.0 * scale};
 }
 
 int tv_flight_draw_stars(SDL_Renderer *renderer, const TvFlightCamera *camera)

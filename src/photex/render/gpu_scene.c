@@ -20,8 +20,6 @@
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
 
-enum { DRAW_POLYGON, DRAW_TERRAIN, DRAW_PARTICLE };
-
 typedef struct {
     SDL_Texture *texture;
     Uint32 first, count;
@@ -293,12 +291,16 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     return scene;
 fail:
     gpu_error("Cannot create native 3D renderer");
-    if (scene && scene->device) {
-        if (vertex) SDL_ReleaseGPUShader(scene->device, vertex);
-        if (fragment) SDL_ReleaseGPUShader(scene->device, fragment);
-    }
+    cleanup_scene(scene, vertex, fragment, scene ? scene->device : NULL);
     tv_gpu_scene_destroy(scene);
     return NULL;
+}
+
+void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device) {
+    if (scene && scene->device) {
+        if (vertex) SDL_ReleaseGPUShader(device, vertex);
+        if (fragment) SDL_ReleaseGPUShader(device, fragment);
+    }
 }
 
 void tv_gpu_scene_destroy(TvGpuScene *scene)
@@ -444,7 +446,7 @@ static int queue_polygon(TvGpuScene *scene, SDL_Texture *texture,
         return gpu_error("Cannot queue 3D polygon");
     }
     if (scene->vertex_count + needed > scene->vertex_capacity) {
-        size_t capacity = (scene->vertex_count + needed) * 2;
+        size_t capacity = (scene->vertex_count + needed) * 1.5;
         TvGpuVertex *grown = realloc(scene->vertices, capacity * sizeof(*grown));
         if (!grown) { SDL_SetError("Out of 3D vertex memory"); return gpu_error("Cannot grow 3D scene"); }
         scene->vertices = grown; scene->vertex_capacity = capacity;
