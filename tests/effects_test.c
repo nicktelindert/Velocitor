@@ -2,6 +2,7 @@
 #include "effects.h"
 #include "particle.h"
 #include "render_readback.h"
+#include "tv_data.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -91,7 +92,20 @@ int main(int argc, char **argv)
         renderer = SDL_CreateSoftwareRenderer(surface);
         CHECK(renderer);
     }
-    TvEffects *effects = tv_effects_load(NULL, renderer, NULL);
+    /* The original explosion frames come from STARTUP.POD, indexed against
+       the terrain palette; VGA.ACT stands in for the level palette here. */
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    CHECK(terrain);
+    {
+        TvPod pod = {0};
+        const TvPodEntry *entry;
+        CHECK(tv_pod_read("TV/STARTUP.POD", &pod));
+        entry = tv_pod_find(&pod, "ART\\VGA.ACT");
+        CHECK(entry && tv_pod_read_entry("TV/STARTUP.POD", entry, terrain->palette,
+                                         sizeof(terrain->palette)));
+        tv_pod_free(&pod);
+    }
+    TvEffects *effects = tv_effects_load("TV/STARTUP.POD", renderer, terrain);
     CHECK(effects);
     CHECK(begin(renderer, &camera) && finish(renderer, &camera, background));
     tv_effects_add(effects, &impact);
@@ -120,7 +134,9 @@ int main(int argc, char **argv)
         CHECK(capture && SDL_SaveBMP(capture, argv[2]));
         SDL_DestroySurface(capture);
     }
-    tv_effects_step(effects, .25);
+    /* The original sprite animation reaches its deep orange mushroom phase
+       around 0.75s, later than the particle system it replaces. */
+    tv_effects_step(effects, .55);
     CHECK(begin(renderer, &camera) && tv_effects_draw(effects, renderer, &camera)
           && finish(renderer, &camera, later));
     CHECK(memcmp(image, later, sizeof(image)));
@@ -159,8 +175,6 @@ int main(int argc, char **argv)
         CHECK(!memcmp(background, image, sizeof(image)));
     }
 
-    TvTerrain *terrain = calloc(1, sizeof(*terrain));
-    CHECK(terrain);
     terrain->palette[223 * 3] = 255; terrain->palette[223 * 3 + 1] = 80;
     terrain->palette[223 * 3 + 2] = 240;
     terrain->palette[148 * 3] = 50; terrain->palette[148 * 3 + 1] = 120;

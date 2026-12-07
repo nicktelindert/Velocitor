@@ -1,26 +1,36 @@
 #include "effects.h"
 #include "particle.h"
 #include "gpu_scene.h"
+#include "texture.h"
 
 #include <math.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* Explosions are the original sprite animations from STARTUP.POD: BLAST for
+   air impacts, BIGEX for ground impacts and BILLOW for organic targets, each
+   sixteen 64x64 frames played as camera-facing billboards. The frames join
+   the enhanced texture mechanism through tv_texture_indexed, so they are
+   ClearReality-upscaled exactly like the rest of the game art. Projectile
+   trails keep the procedural glow sprites introduced with the particle
+   system. */
+enum { FRAMES = 16, EFFECT_LIMIT = 16,
+       FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
+
+typedef struct {
+    double x, y, z, size, age;
+    TvImpactType type;
+    int active;
+} Explosion;
 
 struct TvEffects {
-    PhotexParticles particles;
+    SDL_Texture *frames[3][FRAMES];
+    Explosion explosions[EFFECT_LIMIT];
     PhotexParticles projectiles;
     SDL_Texture *sprite;
     uint32_t random;
 };
-
-enum { FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
-
-static double random_unit(TvEffects *effects)
-{
-    effects->random = effects->random * 1664525u + 1013904223u;
-    return (effects->random >> 8) / 16777216.0;
-}
 
 static double noise_point(int x, int y)
 {
@@ -44,18 +54,49 @@ static double noise(double x, double y)
 
 void tv_effects_clear(TvEffects *effects)
 {
-    photex_particles_clear(&effects->particles);
+    memset(effects->explosions, 0, sizeof(effects->explosions));
     photex_particles_clear(&effects->projectiles);
+}
+
+static int load_frames(TvEffects *effects, const char *path, SDL_Renderer *renderer,
+                       const TvTerrain *terrain)
+{
+    static const char *const names[] = {"BLAST", "BIGEX", "BILLOW"};
+    TvPod pod = {0};
+    unsigned char pixels[4096];
+    int i, kind, ok = 0;
+    if (!tv_pod_read(path, &pod)) {
+        fprintf(stderr, "Cannot open explosion archive: %s\n", path); return 0;
+    }
+    for (kind = 0; kind < 3; ++kind) for (i = 0; i < FRAMES; ++i) {
+        char name[33];
+        const TvPodEntry *entry;
+        snprintf(name, sizeof(name), "ART\\%s%d.RAW", names[kind], i + 1);
+        entry = tv_pod_find(&pod, name);
+        if (!entry || entry->size != sizeof(pixels)
+            || !tv_pod_read_entry(path, entry, pixels, sizeof(pixels))) {
+            fprintf(stderr, "Cannot load explosion image: %s\n", name); goto done;
+        }
+        effects->frames[kind][i] = tv_texture_indexed(renderer, pixels, 64, 64,
+                                                      terrain->palette, 1, 0);
+        if (!effects->frames[kind][i]) {
+            fprintf(stderr, "Cannot create explosion texture: %s\n", SDL_GetError()); goto done;
+        }
+    }
+    ok = 1;
+done:
+    tv_pod_free(&pod);
+    return ok;
 }
 
 TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTerrain *terrain)
 {
     TvEffects *effects = calloc(1, sizeof(*effects));
     SDL_Surface *surface = NULL;
-    (void)path;
-    (void)terrain;
     if (!effects) { fprintf(stderr, "Cannot allocate explosion effects\n"); return NULL; }
-    effects->random = 0x31564f54u;
+    if (!path || !terrain || !load_frames(effects, path, renderer, terrain)) {
+        fprintf(stderr, "Cannot load original explosion frames\n"); goto fail;
+    }
     surface = SDL_CreateSurface(64 * PARTICLE_SPRITES, 64, SDL_PIXELFORMAT_RGBA32);
     if (!surface) goto fail;
     for (int y = 0; y < 64; ++y) {
@@ -92,71 +133,77 @@ TvEffects *tv_effects_load(const char *path, SDL_Renderer *renderer, const TvTer
     }
     effects->sprite = tv_gpu_texture_from_surface(renderer, surface);
     SDL_DestroySurface(surface);
+    surface = NULL;
     if (!effects->sprite || !SDL_SetTextureBlendMode(effects->sprite, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(effects->sprite, SDL_SCALEMODE_LINEAR)) goto fail;
     return effects;
 fail:
+    SDL_DestroySurface(surface);
     fprintf(stderr, "Cannot create particle texture: %s\n", SDL_GetError());
-    if (effects->sprite) SDL_DestroyTexture(effects->sprite);
-    free(effects);
+    tv_effects_free(effects);
     return NULL;
 }
 
 void tv_effects_add(TvEffects *effects, const TvWeaponImpact *impact)
 {
-    const int hit = impact->type == TV_IMPACT_HIT;
-    const int ground = impact->type == TV_IMPACT_GROUND;
-    const int organic = impact->type == TV_IMPACT_BILLOW;
-    const int count = hit ? 12 : ground ? 42 : 30;
-    const double duration = hit ? .5 : ground ? 1.5 : 1.0;
-    const int rising = ground || organic;
-    double size = impact->size * (organic ? 1.6 : 1.0);
-    PhotexParticle flash = {
-        .position = {impact->x, impact->y + (rising ? size * .12 : 0), impact->z},
-        .start_color = {1, 1, 1, 1}, .end_color = {1, .7f, .3f, 0},
-        .age = organic ? -duration * .3 : 0, .lifetime = duration * (organic ? .7 : .5),
-        .start_size = size * .03, .end_size = size * 1.1, .color_fade_start = .6, .sprite = 1
+    int i;
+    for (i = 0; i < EFFECT_LIMIT && effects->explosions[i].active; ++i) {}
+    if (i == EFFECT_LIMIT) i = 0;
+    effects->explosions[i] = (Explosion){
+        impact->x, impact->y, impact->z,
+        impact->size, 0, impact->type, 1
     };
-    photex_particles_add(&effects->particles, &flash);
-    for (int i = 0; i < count; ++i) {
-        int smoke = i >= count * 4 / 5;
-        int spark = !smoke && i >= count * 3 / 5;
-        double azimuth = random_unit(effects) * 6.283185307179586;
-        double vertical = rising ? random_unit(effects) : random_unit(effects) * 2 - 1;
-        double horizontal = sqrt(fmax(0, 1 - vertical * vertical));
-        double speed = size * (spark ? 3.0 : smoke ? .7 : .9) * (.5 + random_unit(effects));
-        PhotexParticle p = {0};
-        p.position[0] = impact->x;
-        p.position[1] = impact->y + (rising ? size * .12 : 0);
-        p.position[2] = impact->z;
-        p.velocity[0] = cos(azimuth) * horizontal * speed;
-        p.velocity[1] = vertical * speed + (smoke ? size * .5 : spark ? 0 : size * .3);
-        p.velocity[2] = sin(azimuth) * horizontal * speed;
-        p.acceleration[1] = smoke ? size * .25 : spark ? -size * .7 : size * .15;
-        p.angle = (random_unit(effects) * 2 - 1) * (smoke || spark ? 3.141592653589793 : .4);
-        p.angular_velocity = (random_unit(effects) * 2 - 1) * (smoke || spark ? 2 : .5);
-        p.lifetime = duration * (.7 + .3 * random_unit(effects));
-        p.start_size = size * (spark ? .04 : smoke ? .12 : .08) * (.7 + .6 * random_unit(effects));
-        p.end_size = size * (spark ? .015 : smoke ? .6 : .65) * (.6 + .8 * random_unit(effects));
-        if (smoke) {
-            p.start_color[0] = .3f; p.start_color[1] = .23f;
-            p.start_color[2] = .19f; p.start_color[3] = .25f;
-            p.end_color[0] = p.start_color[0]; p.end_color[1] = p.start_color[1];
-            p.end_color[2] = p.start_color[2];
-        } else {
-            p.color_fade_start = .2;
-            p.sprite = spark ? 0 : 1 + (unsigned)(random_unit(effects) * FIRE_FRAMES);
-            p.start_color[0] = 1; p.start_color[1] = 1;
-            p.start_color[2] = spark ? .7f : 1; p.start_color[3] = .95f;
-            p.end_color[0] = 1; p.end_color[1] = .55f; p.end_color[2] = .15f;
-        }
-        photex_particles_add(&effects->particles, &p);
-    }
 }
 
 void tv_effects_step(TvEffects *effects, double dt)
 {
-    photex_particles_step(&effects->particles, dt);
+    int i;
+    photex_particles_step(&effects->projectiles, dt);
+    for (i = 0; i < EFFECT_LIMIT; ++i) {
+        Explosion *e = &effects->explosions[i];
+        if (!e->active) continue;
+        e->age += dt;
+        if (e->age >= (e->type == TV_IMPACT_GROUND ? 1.5
+                       : e->type == TV_IMPACT_HIT ? 0.5 : 1.0)) e->active = 0;
+    }
+}
+
+static int draw_explosions(const TvEffects *effects, SDL_Renderer *renderer,
+                           const TvFlightCamera *camera)
+{
+    double cy = cos(camera->yaw), sy = sin(camera->yaw);
+    double cp = cos(camera->pitch), sp = sin(camera->pitch);
+    static const int signs[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    static const float uv[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+    int i, j;
+    for (i = 0; i < EFFECT_LIMIT; ++i) {
+        const Explosion *e = &effects->explosions[i];
+        TvFlightVertex vertices[4];
+        double x, z, rx, ry, rz, ux, uy, uz;
+        int frame, kind;
+        if (!e->active) continue;
+        x = camera->x + remainder(e->x - camera->x, 256);
+        z = camera->z + remainder(e->z - camera->z, 256);
+        kind = e->type == TV_IMPACT_GROUND ? 1 : e->type == TV_IMPACT_BILLOW ? 2 : 0;
+        rx = cy * e->size;
+        ry = 0;
+        rz = -sy * e->size;
+        ux = -sy * sp * e->size;
+        uy = cp * e->size;
+        uz = -cy * sp * e->size;
+        if (kind == 2) { rx *= 2; rz *= 2; ux *= 2; uy *= 2; uz *= 2; }
+        for (j = 0; j < 4; ++j) {
+            double vertical = signs[j][1] + (kind == 1 ? 1 : kind == 2 ? 0.5 : 0);
+            vertices[j] = (TvFlightVertex){x + signs[j][0] * rx + vertical * ux,
+                e->y + signs[j][0] * ry + vertical * uy,
+                z + signs[j][0] * rz + vertical * uz, uv[j][0], kind ? uv[j][1] : 1 - uv[j][1]};
+        }
+        frame = (int)(e->age * FRAMES / (kind == 1 ? 1.5 : e->type == TV_IMPACT_HIT ? 0.5 : 1.0));
+        if (frame >= FRAMES) frame = FRAMES - 1;
+        if (!tv_flight_particle_polygon(renderer, effects->frames[kind][frame], camera,
+                                        vertices, 4, (SDL_Color){255, 255, 255, 255})) return 0;
+    }
+    return 1;
 }
 
 static PhotexParticle glow_particle(double x, double y, double z,
@@ -306,8 +353,9 @@ static int draw_particles(const TvEffects *effects, SDL_Renderer *renderer, cons
 
 int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera)
 {
-    return draw_particles(effects, renderer, camera, effects->particles.particles, effects->particles.count,
-                          effects->projectiles.particles, effects->projectiles.count);
+    return draw_explosions(effects, renderer, camera)
+        && draw_particles(effects, renderer, camera, effects->projectiles.particles,
+                          effects->projectiles.count, NULL, 0);
 }
 
 int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
@@ -320,7 +368,11 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
 
 void tv_effects_free(TvEffects *effects)
 {
+    int i, kind;
     if (!effects) return;
-    SDL_DestroyTexture(effects->sprite);
+    for (kind = 0; kind < 3; ++kind)
+        for (i = 0; i < FRAMES; ++i)
+            if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
+    if (effects->sprite) SDL_DestroyTexture(effects->sprite);
     free(effects);
 }
