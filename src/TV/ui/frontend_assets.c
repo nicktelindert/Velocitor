@@ -1,10 +1,12 @@
 /* Frontend resource loading: menu artwork, palettes, the original bitmap
    font and the briefing/story/closing text bodies, all from the game PODs. */
 #include "frontend_internal.h"
+#include "font_ttf.h"
 #include "text_resource.h"
 #include "texture.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +63,69 @@ static int parse_font(const unsigned char *index, size_t index_size, size_t font
     return count == TV_FRONT_GLYPHS && offset == font_size;
 }
 
+/* Catmull-Rom kernel: smooth 4x glyph resampling without extra dependencies. */
+static double font_kernel(double distance)
+{
+    if (distance < 0) distance = -distance;
+    if (distance < 1.0) return (1.5 * distance - 2.5) * distance * distance + 1.0;
+    if (distance < 2.0) return ((-0.5 * distance + 2.5) * distance - 4.0) * distance + 2.0;
+    return 0.0;
+}
+
+/* Samples a 1D ramp of bytes at `stride` spacing; edge taps are clamped and
+   the weights renormalised so glyph borders stay solid. */
+static unsigned char font_sample(const unsigned char *samples, int count, int stride, double position)
+{
+    double value = 0, total = 0;
+    int origin = (int)floor(position), i;
+    for (i = -1; i <= 2; ++i) {
+        int index = origin + i;
+        double weight;
+        if (index < 0) index = 0;
+        if (index >= count) index = count - 1;
+        weight = font_kernel(position - (origin + i));
+        value += samples[(size_t)index * stride] * weight;
+        total += weight;
+    }
+    value = value / total;
+    if (value < 0) value = 0;
+    if (value > 255) value = 255;
+    return (unsigned char)(value + 0.5);
+}
+
+/* 4x Catmull-Rom upscale of every glyph: the intensity bytes carry the
+   anti-aliasing ramp, so resampling them yields smooth glyph edges while the
+   palette-index/alpha interpretation in font_text() keeps working. */
+static int upscale_font(const unsigned char *font, size_t font_size,
+                        const unsigned short widths[TV_FRONT_GLYPHS],
+                        const size_t offsets[TV_FRONT_GLYPHS],
+                        unsigned char **out, size_t offsets_4x[TV_FRONT_GLYPHS])
+{
+    size_t i, offset_4x = 0;
+    unsigned char *scaled = malloc(font_size * 16);
+    if (!scaled) return 0;
+    for (i = 0; i < TV_FRONT_GLYPHS; ++i) {
+        int w = widths[i], x, y;
+        int wide = w * 4, tall = FONT_HEIGHT * 4;
+        unsigned char *horizontal = malloc((size_t)wide * FONT_HEIGHT);
+        if (!horizontal) { free(scaled); return 0; }
+        for (y = 0; y < FONT_HEIGHT; ++y) {
+            const unsigned char *row = font + offsets[i] + (size_t)y * w;
+            for (x = 0; x < wide; ++x)
+                horizontal[(size_t)y * wide + x] = font_sample(row, w, 1, (x + .5) / 4.0 - .5);
+        }
+        for (y = 0; y < tall; ++y)
+            for (x = 0; x < wide; ++x)
+                scaled[offset_4x + (size_t)y * wide + x] =
+                    font_sample(horizontal + x, FONT_HEIGHT, wide, (y + .5) / 4.0 - .5);
+        offsets_4x[i] = offset_4x;
+        offset_4x += (size_t)wide * tall;
+        free(horizontal);
+    }
+    *out = scaled;
+    return 1;
+}
+
 static int load_font(TvFrontend *f, const char *startup, const TvPod *pod)
 {
     const TvPodEntry *index_entry = tv_pod_find(pod, "STARTUP\\FONT.NDX");
@@ -84,9 +149,17 @@ static int load_font(TvFrontend *f, const char *startup, const TvPod *pod)
         return 0;
     }
     free(f->font_data);
+    free(f->font_data_4x);
     f->font_data = font;
+    f->font_data_4x = NULL;
     f->font_size = font_entry->size;
     free(index);
+    /* The modern menu font (Anton) replaces the bitmap glyphs when available;
+       otherwise the original font is smoothed with a 4x resample instead. */
+    if (!tv_font_ttf_load(f, "assets/fonts/Anton-Regular.ttf")
+        && !upscale_font(f->font_data, f->font_size, f->glyph_width, f->glyph_offset,
+                         &f->font_data_4x, f->glyph_offset_4x))
+        fprintf(stderr, "Smooth font unavailable; using original bitmap glyphs\n");
     return 1;
 }
 
@@ -148,9 +221,17 @@ static char *load_plain_body(const char *path, const TvPod *data, const char *fi
 int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
                       const char *level, SDL_Renderer *renderer)
 {
-    static const char *names[] = {"ART\\PUBLISH.RAW", "ART\\TRILOGO.RAW", "ART\\TITLE.RAW",
-        "ART\\BRIEF.RAW", "ART\\VEL2.RAW", "ART\\INST.RAW", "ART\\CONTROLS.RAW",
-        "ART\\CREDITS.RAW", "ART\\REG1.RAW", "ART\\REG2.RAW", "ART\\SAVESC.RAW"};
+    static const struct { const char *name; int width, height; } pictures[] = {
+        {"ART\\PUBLISH.RAW", 320, 200}, {"ART\\TRILOGO.RAW", 320, 200},
+        {"ART\\TITLE.RAW", 320, 200}, {"ART\\BRIEF.RAW", 320, 200},
+        {"ART\\VEL2.RAW", 320, 200}, {"ART\\INST.RAW", 320, 200},
+        {"ART\\CONTROLS.RAW", 256, 256}, {"ART\\CREDITS.RAW", 320, 200},
+        {"ART\\REG1.RAW", 320, 200}, {"ART\\REG2.RAW", 320, 200},
+        {"ART\\SAVESC.RAW", 320, 200},
+        {"ART\\HELP1.RAW", TV_HELP_W, TV_HELP_H}, {"ART\\HELP2.RAW", TV_HELP_W, TV_HELP_H},
+        {"ART\\HELP3.RAW", TV_HELP_W, TV_HELP_H}, {"ART\\HELP4.RAW", TV_HELP_W, TV_HELP_H},
+        {"ART\\HELP5.RAW", TV_HELP_W, TV_HELP_H}, {"ART\\HELP6.RAW", TV_HELP_W, TV_HELP_H},
+        {"ART\\HELP7.RAW", TV_HELP_W, TV_HELP_H}};
     TvPod pod = {0}, data = {0};
     TextFile descriptor = {0}, text = {0};
     unsigned char palette[768], special[768];
@@ -161,17 +242,16 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     }
     if (!read_palette(startup, &pod, "ART\\VGA.ACT", palette)) goto done;
     memcpy(f->movie_palette, palette, sizeof(f->movie_palette));
-    for (i = 0; i < 11; ++i) {
+    for (i = 0; i < (int)TV_PICTURE_COUNT; ++i) {
         const unsigned char *colors = palette;
-        int w = 320, h = 200;
         if (i == PUBLISHER || i == LOGO || i == REG1 || i == REG2) {
             const char *act = i == PUBLISHER ? "ART\\PUBLISH.ACT" :
                 i == LOGO ? "ART\\TRILOGO.ACT" : i == REG1 ? "ART\\REG1.ACT" : "ART\\REG2.ACT";
             if (!read_palette(startup, &pod, act, special)) goto done;
             colors = special;
         }
-        if (i == CONTROLS) { w = 256; h = 256; }
-        f->pictures[i] = picture(startup, &pod, renderer, names[i], colors, w, h);
+        f->pictures[i] = picture(startup, &pod, renderer, pictures[i].name, colors,
+                                 pictures[i].width, pictures[i].height);
         if (!f->pictures[i]) goto done;
     }
     if (!load_font(f, startup, &pod))
@@ -222,10 +302,11 @@ done:
 void tv_frontend_free(TvFrontend *f)
 {
     int i;
-    for (i = 0; i < 11; ++i) tv_texture_destroy(f->pictures[i]);
+    for (i = 0; i < (int)TV_PICTURE_COUNT; ++i) tv_texture_destroy(f->pictures[i]);
     SDL_DestroyTexture(f->pixel_text_layer);
     for (i = 0; i < (int)f->line_count; ++i) SDL_DestroyTexture(f->lines[i].texture);
     free(f->font_data);
+    free(f->font_data_4x);
     free(f->story);
     free(f->briefing);
     free(f->closing);

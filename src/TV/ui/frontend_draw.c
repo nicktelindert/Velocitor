@@ -53,10 +53,15 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
                               const char *text, int chosen, SDL_Color color,
                               int *texture_width)
 {
+    /* The 4x Catmull-Rom glyph atlas renders text smoothly at every output
+       size; the native bitmap atlas remains as the fallback. */
+    const int detail = f->font_data_4x ? 4 : 1;
+    const unsigned char *data = f->font_data_4x ? f->font_data_4x : f->font_data;
+    const size_t *offsets = f->font_data_4x ? f->glyph_offset_4x : f->glyph_offset;
     SDL_Surface *surface;
     SDL_Texture *texture;
     size_t i, width = 0;
-    int x = 1;
+    int x = detail;
     if (!f->font_data) return NULL;
     for (i = 0; text[i]; ++i) {
         unsigned char ch = (unsigned char)text[i];
@@ -64,7 +69,8 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
         width += f->glyph_width[ch - FONT_FIRST];
     }
     if (!width || width > 2048) return NULL;
-    surface = SDL_CreateSurface((int)width + 2, FONT_HEIGHT + 2, SDL_PIXELFORMAT_RGBA32);
+    surface = SDL_CreateSurface((int)width * detail + 2 * detail, (FONT_HEIGHT + 2) * detail,
+                                SDL_PIXELFORMAT_RGBA32);
     if (!surface) return NULL;
     if (!SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, 0, 0, 0, 0))) {
         SDL_DestroySurface(surface);
@@ -72,26 +78,14 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
     }
     for (i = 0; text[i]; ++i) {
         const unsigned char ch = (unsigned char)text[i];
-        size_t glyph = ch - FONT_FIRST, gw = f->glyph_width[glyph], goff = f->glyph_offset[glyph];
+        size_t glyph = ch - FONT_FIRST, gw = (size_t)f->glyph_width[glyph] * detail;
+        size_t goff = offsets[glyph], rows = (size_t)FONT_HEIGHT * detail;
         size_t row, col;
-        for (row = 0; row < FONT_HEIGHT; ++row) {
+        for (row = 0; row < rows; ++row) {
+            Uint32 *pixels = (Uint32 *)((unsigned char *)surface->pixels
+                               + (row + detail) * surface->pitch);
             for (col = 0; col < gw; ++col) {
-                int dx, dy;
-                if (!f->font_data[goff + row * gw + col]) continue;
-                if (!color.a) {
-                    for (dy = -1; dy <= 1; ++dy)
-                        for (dx = -1; dx <= 1; ++dx) {
-                            Uint32 *pixels = (Uint32 *)((unsigned char *)surface->pixels
-                                               + (row + 1 + dy) * surface->pitch);
-                            pixels[x + (int)col + dx] = SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255);
-                        }
-                }
-            }
-        }
-        for (row = 0; row < FONT_HEIGHT; ++row) {
-            Uint32 *pixels = (Uint32 *)((unsigned char *)surface->pixels + (row + 1) * surface->pitch);
-            for (col = 0; col < gw; ++col) {
-                unsigned value = f->font_data[goff + row * gw + col];
+                unsigned value = data[goff + row * gw + col];
                 unsigned index = chosen ? value >> 3 : value >> 4;
                 SDL_Color ink = color.a ? color : (SDL_Color){
                     f->movie_palette[index * 3], f->movie_palette[index * 3 + 1],
@@ -106,7 +100,8 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
     SDL_DestroySurface(surface);
     if (!texture) return NULL;
     if (!SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)
-        || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
+        || !SDL_SetTextureScaleMode(texture,
+                                    detail > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST)) {
         SDL_DestroyTexture(texture);
         return NULL;
     }
@@ -242,6 +237,11 @@ static int pixel_body(SDL_Renderer *r, const char *text, float x, float y,
     return 1;
 }
 
+/* The 640x360 text composition renders into a 4x target that is smoothed
+   back down on presentation, so the fixed 8x8 glyphs lose their blocky edges
+   while the original layout metrics stay identical. */
+#define TV_PIXEL_TEXT_DETAIL 4
+
 static int draw_pixel_text_layer(TvFrontend *f, SDL_Renderer *r, int width, int height,
                                  const char *text, size_t limit, int transmission,
                                  float scroll)
@@ -250,16 +250,19 @@ static int draw_pixel_text_layer(TvFrontend *f, SDL_Renderer *r, int width, int 
     SDL_FRect destination = {0, 0, (float)width, (float)height};
     if (!f->pixel_text_layer) {
         f->pixel_text_layer = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32,
-                                                SDL_TEXTUREACCESS_TARGET, 640, 360);
+                                                SDL_TEXTUREACCESS_TARGET,
+                                                640 * TV_PIXEL_TEXT_DETAIL,
+                                                360 * TV_PIXEL_TEXT_DETAIL);
         if (!f->pixel_text_layer
-            || !SDL_SetTextureBlendMode(f->pixel_text_layer, SDL_BLENDMODE_BLEND)) {
+            || !SDL_SetTextureBlendMode(f->pixel_text_layer, SDL_BLENDMODE_BLEND)
+            || !SDL_SetTextureScaleMode(f->pixel_text_layer, SDL_SCALEMODE_LINEAR)) {
             fprintf(stderr, "Cannot create original text overlay: %s\n", SDL_GetError());
             return 0;
         }
     }
     if (!SDL_SetRenderTarget(r, f->pixel_text_layer)) goto done;
     target_active = 1;
-    if (!SDL_SetRenderViewport(r, NULL) || !SDL_SetRenderScale(r, 1, 1)
+    if (!SDL_SetRenderViewport(r, NULL) || !SDL_SetRenderScale(r, TV_PIXEL_TEXT_DETAIL, TV_PIXEL_TEXT_DETAIL)
         || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)
         || !SDL_SetRenderDrawColor(r, 0, 0, 0, 0) || !SDL_RenderClear(r)) goto done;
     if (transmission) {
@@ -267,7 +270,8 @@ static int draw_pixel_text_layer(TvFrontend *f, SDL_Renderer *r, int width, int 
                         (SDL_Color){205, 216, 240, 255})) goto done;
     } else {
         /* BRIEF.RAW's lower text aperture in the 640x360 composition. Keep
-           scrolling lines clipped to this black display, never the bezel. */
+           scrolling lines clipped to this black display, never the bezel.
+           The clip rect follows the render scale like the text itself. */
         SDL_Rect text_panel = {122, 266, 398, 58};
         if (!SDL_SetRenderClipRect(r, &text_panel)
             || !pixel_body(r, text, 128, 268 - scroll * .5f, 392, 324,
@@ -441,31 +445,58 @@ static int overlay_end(SDL_Renderer *r, int ok)
     return ok;
 }
 
-/* The original drew the key listing straight onto the CONTROLS.RAW panel with
-   its bitmap font in the menu green - no overlay box. The listing keeps this
-   port's actual bindings. */
-static int controls_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
+/* The SAVESC.RAW cockpit bezel: the original help and controls screens live
+   inside this monitor frame, in the 320x200 frontend space. */
+static int monitor_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
+{
+    return background(f, r, SAVESC, width, height, 1, 4.0 / 3);
+}
+
+/* Main menu INSTRUCTIONS: the seven original baked help pages shown in the
+   cockpit monitor, upscaled along with the rest of the frontend artwork.
+   UP/DOWN/LEFT/RIGHT flip pages, ENTER or ESC returns to the menu. */
+static int help_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
+{
+    SDL_Texture *page;
+    float scale, x0, y0;
+    int ok;
+    if (f->help_page < 0 || f->help_page >= TV_HELP_PAGES) f->help_page = 0;
+    if (!monitor_screen(f, r, width, height)) return 0;
+    if (!overlay_begin(r, width, height, &scale, &x0, &y0)) return 0;
+    page = tv_texture_resolve(f->pictures[HELP1 + f->help_page]);
+    ok = page && SDL_RenderTexture(r, page, NULL, &(SDL_FRect){
+        x0 + TV_MONITOR_X + (TV_MONITOR_W - TV_HELP_W) / 2.0f,
+        y0 + TV_MONITOR_Y + (TV_MONITOR_H - TV_HELP_H) / 2.0f,
+        (float)TV_HELP_W, (float)TV_HELP_H});
+    return overlay_end(r, ok);
+}
+
+/* Options CONTROLS and the in-flight F1 screen: the current key bindings
+   listed in the cockpit monitor, styled after the original customize list
+   but showing this port's actual bindings. */
+static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     static const char *const lines[] = {
-        "ARROWS: TURN AND PITCH",
-        "W / S: THROTTLE",
-        "ALT: AFTERBURNER",
-        "SPACE: FIRE",
-        "1 - 7: SELECT WEAPON",
-        "C: COCKPIT / CHASE CAMERA",
-        "X: CROSSHAIR   N: NEXT NAV POINT",
-        "F6: TEXTURES   F7: ROUNDED TERRAIN",
-        "F1: CONTROLS   ESC: RETURN TO MENU",
-        "F1 / ENTER / ESC: BACK"};
+        "UP : UP",
+        "DOWN : DOWN",
+        "LEFT : LEFT",
+        "RIGHT : RIGHT",
+        "FIRE : SPACE",
+        "AFTERBURNER : ALT",
+        "THROTTLE UP : W",
+        "THROTTLE DOWN : S",
+        "SELECT WEAPON : 1 - 7",
+        "CAMERA / CROSSHAIR : C / X",
+        "NEXT NAV POINT : N"};
     const int count = (int)(sizeof(lines) / sizeof(*lines));
-    const float scale = .42f, gap = (FONT_HEIGHT + 8) * scale;
-    float scale_unused, x0, y0, y;
-    int i, ok = overlay_begin(r, width, height, &scale_unused, &x0, &y0);
-    if (!ok) return 0;
-    y = y0 + (200.0f - count * gap) / 2;
+    const float scale = .34f, gap = (FONT_HEIGHT + 6) * scale;
+    float texture_scale, x0, y0, y;
+    int i, ok = 1;
+    if (!monitor_screen(f, r, width, height)) return 0;
+    if (!overlay_begin(r, width, height, &texture_scale, &x0, &y0)) return 0;
+    y = y0 + TV_MONITOR_Y + (TV_MONITOR_H - count * gap) / 2;
     for (i = 0; ok && i < count; ++i) {
-        ok = font_line_centered(f, r, 320, y, scale, lines[i],
-                                i == count - 1 ? dim_green : green);
+        ok = font_line_centered(f, r, 320, y, scale, lines[i], white);
         y += gap;
     }
     return overlay_end(r, ok);
@@ -614,14 +645,6 @@ static int intro_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
                       f->screen == TV_FRONT_LOGO ? LOGO : TITLE, width, height, 1, 4.0 / 3);
 }
 
-static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
-{
-    if (f->controls_parent == TV_FRONT_MAIN)
-        return background(f, r, INST, width, height, 1, 4.0 / 3);
-    /* The original stretched CONTROLS.RAW across the whole 320x200 VGA frame. */
-    if (!background(f, r, CONTROLS, width, height, 1, 4.0 / 3)) return 0;
-    return controls_overlay(f, r, width, height);
-}
 
 static int credits_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
@@ -793,6 +816,7 @@ static int draw_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     case TV_FRONT_PUBLISHER: case TV_FRONT_LOGO: case TV_FRONT_TITLE:
         return intro_screen(f, r, width, height);
     case TV_FRONT_CONTROLS: return controls_screen(f, r, width, height);
+    case TV_FRONT_HELP: return help_screen(f, r, width, height);
     case TV_FRONT_CREDITS: return credits_screen(f, r, width, height);
     case TV_FRONT_EPISODES: case TV_FRONT_DIFFICULTY:
         return cockpit_select_screen(f, r, width, height);

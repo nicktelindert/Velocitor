@@ -429,7 +429,9 @@ static int original_startup(char *path)
         "ART\\TRILOGO.RAW", "ART\\TRILOGO.ACT", "ART\\TITLE.RAW",
         "ART\\BRIEF.RAW", "ART\\VEL2.RAW", "ART\\INST.RAW", "ART\\CONTROLS.RAW",
         "ART\\CREDITS.RAW", "ART\\REG1.RAW", "ART\\REG1.ACT", "ART\\REG2.RAW",
-        "ART\\REG2.ACT", "ART\\SAVESC.RAW", "STARTUP\\FONT.NDX", "STARTUP\\FONT.BIN"};
+        "ART\\REG2.ACT", "ART\\SAVESC.RAW", "ART\\HELP1.RAW", "ART\\HELP2.RAW",
+        "ART\\HELP3.RAW", "ART\\HELP4.RAW", "ART\\HELP5.RAW", "ART\\HELP6.RAW",
+        "ART\\HELP7.RAW", "STARTUP\\FONT.NDX", "STARTUP\\FONT.BIN"};
     size_t count = sizeof(names) / sizeof(*names);
     TvPod pod = {0};
     unsigned char header[84] = {0}, record[40], pixels[65536];

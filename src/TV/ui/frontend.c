@@ -295,13 +295,18 @@ static TvFrontendAction choose(TvFrontend *f)
         break;
     case TV_FRONT_MAIN: {
         static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
-            TV_FRONT_CONTROLS, TV_FRONT_CREDITS, TV_FRONT_QUIT};
-        if (pages[f->selection] == TV_FRONT_CONTROLS) tv_frontend_controls(f);
-        else screen(f, pages[f->selection]);
+            TV_FRONT_HELP, TV_FRONT_CREDITS, TV_FRONT_QUIT};
+        if (pages[f->selection] == TV_FRONT_HELP) {
+            f->help_page = 0;
+            screen(f, TV_FRONT_HELP);
+        } else screen(f, pages[f->selection]);
         if (f->screen == TV_FRONT_PLAY && f->has_game) f->selection = 1;
         if (f->screen == TV_FRONT_QUIT) f->selection = 1;
         break;
     }
+    case TV_FRONT_HELP:
+        screen(f, TV_FRONT_MAIN);
+        break;
     case TV_FRONT_PLAY:
         if (!f->selection) {
             if (f->has_game) {
@@ -375,6 +380,7 @@ static TvFrontendAction escape(TvFrontend *f)
     case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL:
         screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
     case TV_FRONT_CONTROLS: return close_controls(f);
+    case TV_FRONT_HELP: screen(f, TV_FRONT_MAIN); break;
     case TV_FRONT_RESTART: case TV_FRONT_LEVELS: screen(f, TV_FRONT_PLAY); break;
     default: screen(f, TV_FRONT_MAIN); break;
     }
@@ -451,6 +457,10 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         size_t length = strlen(field);
         if (length) field[length - 1] = 0;
         f->input_error = 0;
+    } else if (f->screen == TV_FRONT_HELP
+               && (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        f->help_page = (f->help_page + (key == SDLK_UP || key == SDLK_LEFT
+                        ? TV_HELP_PAGES - 1 : 1)) % TV_HELP_PAGES;
     } else if (count && (key == SDLK_UP || key == SDLK_DOWN || (key == SDLK_TAB && f->screen == TV_FRONT_PILOT))) {
         f->selection = (f->selection + (key == SDLK_UP ? count - 1 : 1)) % count;
     } else if (f->screen == TV_FRONT_LEVELS && (key == SDLK_LEFT || key == SDLK_RIGHT)) {

@@ -20,12 +20,20 @@ to redistribute and must not be bundled either.
 | SDL3 | zlib | [SDL license](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt) |
 | libopenmpt | BSD-3-Clause | [OpenMPT license](https://github.com/OpenMPT/openmpt/blob/master/LICENSE) |
 | libpng | PNG Reference Library License | [libpng license](https://github.com/pnggroup/libpng/blob/libpng16/LICENSE) |
+| FreeType | FTL/GPL-2.0 dual license | [FreeType license](https://github.com/freetype/freetype/blob/master/docs/FTL.TXT) |
 | Vulkan loader | Primarily Apache-2.0, with permissively licensed exceptions | [Vulkan loader license](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/LICENSE.txt) |
 
 These components retain their own licenses. Preserve the copyright notices,
 license texts, and other notices required by the exact versions distributed.
 Also check transitive dependencies and platform runtime libraries when
 packaging binaries.
+
+## Bundled fonts
+
+- **Anton** (`assets/fonts/Anton-Regular.ttf`): the modern menu typeface, an
+  Impact-style heavy condensed design by Vernon Adams, licensed under the
+  [SIL Open Font License 1.1](assets/fonts/OFL.txt). The license text ships
+  alongside the font and must accompany any redistribution of the font file.
 
 ## External programs and models
 
