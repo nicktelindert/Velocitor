@@ -1410,6 +1410,7 @@ int tv_game_run(int argc, char **argv)
     size_t check_bunker = SIZE_MAX;
     unsigned char *before = NULL, *after = NULL;
     double speed = TV_FLIGHT_START_SPEED, actual_speed = TV_FLIGHT_START_SPEED, accumulator = 0;
+    double pickup_anim = 0;
     Uint64 last, fps_start;
     if (!terrain) { fprintf(stderr, "Cannot allocate terrain\n"); return 1; }
     for (i = 1; i < argc; ++i) {
@@ -3098,6 +3099,8 @@ run_loop:
         }
         sight_time += dt;
         bomb_flash = fmax(0, bomb_flash - dt);
+        pickup_anim += dt;
+        tv_model_scene_set_time(pickup_models, pickup_anim);
         accumulator += dt;
         while (health.shields > 0 && accumulator >= 1.0 / 60.0) {
             if (tunnel.active) {

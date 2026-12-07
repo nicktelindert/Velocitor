@@ -9,6 +9,53 @@
 #include <string.h>
 
 enum { WIDTH = 1024, HEIGHT = 768 };
+
+/* The pickup billboards animate by cycling four 64x64 texture frames; the
+   model files reference frame 0 and the original game stepped the sequence
+   every eighth of a second. The frames join the enhanced texture mechanism
+   through the regular model texture loading. */
+enum { TV_ANIMATION_FRAMES = 4, TV_ANIMATION_FPS = 8,
+       TV_ANIMATION_COUNT = 12 };
+
+static const struct {
+    const char *base;
+    const char *frames[TV_ANIMATION_FRAMES];
+} model_animations[TV_ANIMATION_COUNT] = {
+    {"ANT0000.RAW", {"ANT0000.RAW", "ANT0004.RAW", "ANT0008.RAW", "ANT0012.RAW"}},
+    {"ENCA0000.RAW", {"ENCA0000.RAW", "ENCA0001.RAW", "ENCA0002.RAW", "ENCA0003.RAW"}},
+    {"FIREB00.RAW", {"FIREB00.RAW", "FIREB04.RAW", "FIREB08.RAW", "FIREB12.RAW"}},
+    {"GMIS00.RAW", {"GMIS00.RAW", "GMIS04.RAW", "GMIS08.RAW", "GMIS12.RAW"}},
+    {"INVI0000.RAW", {"INVI0000.RAW", "INVI0004.RAW", "INVI0008.RAW", "INVI0012.RAW"}},
+    {"INVIN00.RAW", {"INVIN00.RAW", "INVIN04.RAW", "INVIN08.RAW", "INVIN12.RAW"}},
+    {"LASER00.RAW", {"LASER00.RAW", "LASER04.RAW", "LASER08.RAW", "LASER12.RAW"}},
+    {"MISS0000.RAW", {"MISS0000.RAW", "MISS0002.RAW", "MISS0004.RAW", "MISS0006.RAW"}},
+    {"PLASMA00.RAW", {"PLASMA00.RAW", "PLASMA04.RAW", "PLASMA08.RAW", "PLASMA12.RAW"}},
+    {"SHEI0000.RAW", {"SHEI0000.RAW", "SHEI0004.RAW", "SHEI0008.RAW", "SHEI0012.RAW"}},
+    {"SPRMIS00.RAW", {"SPRMIS00.RAW", "SPRMIS04.RAW", "SPRMIS08.RAW", "SPRMIS12.RAW"}},
+    {"ZAP00.RAW", {"ZAP00.RAW", "ZAP04.RAW", "ZAP08.RAW", "ZAP12.RAW"}}
+};
+
+/* Returns the animation family of an "ART\\..." resource, or -1 when the
+   texture is not part of a pickup animation sequence. */
+static int animation_family(const char *resource)
+{
+    size_t i;
+    for (i = 0; i < TV_ANIMATION_COUNT; ++i)
+        if (strcmp(resource + 4, model_animations[i].base) == 0) return (int)i;
+    return -1;
+}
+
+/* Writes the full resource of the frame showing at the scene's animation
+   time; returns 0 when the texture is not animated, leaving out untouched. */
+static int animation_resource(const char *resource, double time, char out[33])
+{
+    int family = animation_family(resource), frame;
+    if (family < 0) return 0;
+    frame = (int)(time * TV_ANIMATION_FPS) % TV_ANIMATION_FRAMES;
+    if (frame < 0) frame += TV_ANIMATION_FRAMES;
+    return tv_resource_name(out, "ART\\", model_animations[family].frames[frame]);
+}
+
 typedef struct {
     char name[33];
     SDL_Texture *texture;
@@ -22,6 +69,7 @@ struct TvModelScene {
     size_t model_count;
     ModelTexture *textures;
     size_t texture_count;
+    double animation_time;
     TvModel player;
     TvModel *projectiles;
     size_t projectile_count;
@@ -278,7 +326,10 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     ModelTexture *new_textures;
     size_t i;
     int side;
+    char animated[33];
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
+    if (animation_resource(resource, scene->animation_time, animated))
+        memcpy(resource, animated, sizeof(animated));
     for (i = 0; i < scene->texture_count; ++i)
         if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
             return scene->textures[i].texture;
@@ -314,6 +365,11 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     return texture;
 }
 
+void tv_model_scene_set_time(TvModelScene *scene, double time)
+{
+    if (scene) scene->animation_time = time;
+}
+
 TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
                                     const TvTerrain *terrain, const TvObjects *objects)
 {
@@ -344,9 +400,23 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
         scene->radii[i] = model_radius(model);
         model->object_logic = objects->definitions[i].logic;
         for (j = 0; j < model->face_count; ++j) {
-            if (model->faces[j].textured
-                && !get_texture(scene, path, &pod, renderer, terrain, model->faces[j].texture, model->faces[j].masked))
-                goto fail;
+            char resource[33];
+            int family, frame;
+            if (!model->faces[j].textured) continue;
+            if (!tv_resource_name(resource, "ART\\", model->faces[j].texture)) goto fail;
+            family = animation_family(resource);
+            if (family < 0) {
+                if (!get_texture(scene, path, &pod, renderer, terrain,
+                                 model->faces[j].texture, model->faces[j].masked))
+                    goto fail;
+                continue;
+            }
+            /* Animated pickups need every frame preloaded for the draw-time
+               lookup; each frame is cached and AI-upscaled on its own. */
+            for (frame = 0; frame < TV_ANIMATION_FRAMES; ++frame)
+                if (!get_texture(scene, path, &pod, renderer, terrain,
+                                 model_animations[family].frames[frame], model->faces[j].masked))
+                    goto fail;
         }
         if (objects->definitions[i].logic == 9) {
             TvModel *wreck = &scene->wrecks[i];
@@ -381,9 +451,11 @@ static int compare_depth(const void *a, const void *b)
 
 static SDL_Texture *lookup_texture(TvModelScene *scene, const char *name, int masked)
 {
-    char resource[33];
+    char resource[33], animated[33];
     size_t i;
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
+    if (animation_resource(resource, scene->animation_time, animated))
+        memcpy(resource, animated, sizeof(animated));
     for (i = 0; i < scene->texture_count; ++i)
         if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
             return scene->textures[i].texture;
