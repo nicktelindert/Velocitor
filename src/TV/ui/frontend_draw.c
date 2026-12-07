@@ -452,23 +452,59 @@ static int monitor_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
     return background(f, r, SAVESC, width, height, 1, 4.0 / 3);
 }
 
+/* The device-space transform of the 320x200 frontend space exactly as
+   background() presents it: 4:3 corrected, so frontend pixels are taller
+   than wide. Content must be mapped through this or it drifts off the bezel
+   at window aspects other than the capture resolution. */
+static void bezel_transform(int width, int height, float *sx, float *sy, float *x0, float *y0)
+{
+    const double aspect = 4.0 / 3;
+    float scale = (float)fmin(width / aspect, height);
+    *sx = (float)(aspect * scale / 320.0);
+    *sy = (float)(scale / 200.0);
+    *x0 = (float)((width - aspect * scale) / 2);
+    *y0 = (float)((height - scale) / 2);
+}
+
 /* Main menu INSTRUCTIONS: the seven original baked help pages shown in the
    cockpit monitor, upscaled along with the rest of the frontend artwork.
    UP/DOWN/LEFT/RIGHT flip pages, ENTER or ESC returns to the menu. */
 static int help_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     SDL_Texture *page;
-    float scale, x0, y0;
+    float sx, sy, x0, y0;
     int ok;
     if (f->help_page < 0 || f->help_page >= TV_HELP_PAGES) f->help_page = 0;
     if (!monitor_screen(f, r, width, height)) return 0;
-    if (!overlay_begin(r, width, height, &scale, &x0, &y0)) return 0;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
     page = tv_texture_resolve(f->pictures[HELP1 + f->help_page]);
     ok = page && SDL_RenderTexture(r, page, NULL, &(SDL_FRect){
-        x0 + TV_MONITOR_X + (TV_MONITOR_W - TV_HELP_W) / 2.0f,
-        y0 + TV_MONITOR_Y + (TV_MONITOR_H - TV_HELP_H) / 2.0f,
-        (float)TV_HELP_W, (float)TV_HELP_H});
-    return overlay_end(r, ok);
+        x0 + (TV_MONITOR_X + (TV_MONITOR_W - TV_HELP_W) / 2.0f) * sx,
+        y0 + (TV_MONITOR_Y + (TV_MONITOR_H - TV_HELP_H) / 2.0f) * sy,
+        (float)TV_HELP_W * sx, (float)TV_HELP_H * sy});
+    return ok;
+}
+
+/* One menu-font line centred inside the cockpit monitor opening, mapped
+   through the bezel transform; HUD font fallback when the original font is
+   unavailable. */
+static int monitor_line_centered(TvFrontend *f, SDL_Renderer *r, int width, int height,
+                                 float y, float scale, const char *text, SDL_Color color)
+{
+    float sx, sy, x0, y0, x, w, h;
+    int text_width = 0;
+    SDL_Texture *line = menu_line(f, r, text, 0, color, &text_width);
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (line) {
+        x = x0 + (TV_MONITOR_X + (TV_MONITOR_W - text_width * scale) / 2) * sx;
+        w = text_width * scale * sx;
+        h = (FONT_HEIGHT + 2) * scale * sy;
+        return SDL_RenderTexture(r, line, NULL, &(SDL_FRect){x, y0 + y * sy, w, h});
+    }
+    scale *= 3;
+    w = (float)strlen(text) * 7 * scale;
+    x = x0 + (TV_MONITOR_X + (TV_MONITOR_W - w) / 2) * sx;
+    return label(r, x, y0 + y * sy, scale * sx, text, color);
 }
 
 /* Options CONTROLS and the in-flight F1 screen: the current key bindings
@@ -490,16 +526,15 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
         "NEXT NAV POINT : N"};
     const int count = (int)(sizeof(lines) / sizeof(*lines));
     const float scale = .34f, gap = (FONT_HEIGHT + 6) * scale;
-    float texture_scale, x0, y0, y;
+    float y;
     int i, ok = 1;
     if (!monitor_screen(f, r, width, height)) return 0;
-    if (!overlay_begin(r, width, height, &texture_scale, &x0, &y0)) return 0;
-    y = y0 + TV_MONITOR_Y + (TV_MONITOR_H - count * gap) / 2;
+    y = TV_MONITOR_Y + (TV_MONITOR_H - count * gap) / 2;
     for (i = 0; ok && i < count; ++i) {
-        ok = font_line_centered(f, r, 320, y, scale, lines[i], white);
+        ok = monitor_line_centered(f, r, width, height, y, scale, lines[i], white);
         y += gap;
     }
-    return overlay_end(r, ok);
+    return ok;
 }
 
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
