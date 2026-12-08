@@ -37,5 +37,12 @@ else
     rm -f "$WORK/TV"
 fi
 
+# The bundled AI upscaling component is used straight from the AppImage;
+# the game still asks for consent before running it.
+if [ -x "$APPDIR/ai-clearreality/upscayl-bin" ]; then
+    export TV_AI_RUNTIME="$APPDIR/ai-clearreality/upscayl-bin"
+    export TV_AI_MODELS="$APPDIR/ai-clearreality/models"
+fi
+
 cd "$WORK"
 exec "$APPDIR/usr/bin/velocitor" "$@"

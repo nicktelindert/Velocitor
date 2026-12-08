@@ -46,11 +46,24 @@ jobs:
             build-essential cmake ninja-build pkg-config file \
             libopenmpt-dev libfreetype-dev libpng-dev libvulkan-dev glslang-tools \
             libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxss-dev libxkbcommon-dev \
+            libxi-dev libxss-dev libxtst-dev libxrender-dev libxinerama-dev \
+            libxkbcommon-dev \
             libwayland-dev libegl-dev libgl-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
 
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/include/SDL3
+            /usr/local/lib/libSDL3*
+            /usr/local/lib/pkgconfig/SDL3.pc
+            /usr/local/lib/cmake/SDL3
+          key: SDL3-${{ env.SDL_VERSION }}-ubuntu-24.04
+
       - name: Build and install SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
         run: |
           curl -fL -o SDL.tar.gz \
             "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
@@ -61,7 +74,9 @@ jobs:
             -DSDL_SHARED=ON -DSDL_STATIC=OFF
           cmake --build SDL-build --parallel
           sudo cmake --install SDL-build
-          sudo ldconfig
+
+      - name: Register SDL3 with the dynamic linker
+        run: sudo ldconfig
 
       - name: Configure and build Velocitor
         run: |
@@ -75,6 +90,26 @@ jobs:
           cp src/version.txt AppDir/version.txt
           cp src/version.txt AppDir/usr/bin/version.txt
           install -m 755 packaging/AppRun AppDir/AppRun
+
+      # Bundles the optional AI upscaling component so enhanced textures work
+      # out of the box. tools/install_ai.cmake verifies the pinned Upscayl
+      # runtime (AGPL-3.0) and ClearRealityV1 model (Apache-2.0 per the
+      # author's model card) and converts the model with pnnx. The game still
+      # asks for consent at startup. See THIRD_PARTY_NOTICES.md first.
+      - name: Bundle the AI upscaling component
+        run: |
+          curl -fL -o pnnx.zip \
+            "https://github.com/pnnx/pnnx/releases/download/${PNNX_VERSION}/pnnx-${PNNX_VERSION}-linux.zip"
+          unzip -q pnnx.zip
+          chmod +x "pnnx-${PNNX_VERSION}-linux/pnnx"
+          curl -fL -o upscayl.zip \
+            "https://github.com/upscayl/upscayl-ncnn/releases/download/20251207-174704/upscayl-bin-20251207-174704-linux.zip"
+          cmake -DARCHIVE=upscayl.zip \
+            -DPNNX="$PWD/pnnx-${PNNX_VERSION}-linux/pnnx" \
+            -DDESTINATION="$PWD/AppDir" \
+            -P tools/install_ai.cmake
+        env:
+          PNNX_VERSION: 20261020
 
       - name: Build the AppImage
         run: |

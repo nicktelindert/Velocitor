@@ -44,17 +44,22 @@ packaging binaries.
   include the required notices, and satisfy corresponding-source obligations.
   An `--enable-nonfree` build is not redistributable under FFmpeg's stated terms.
   See [FFmpeg's legal information](https://ffmpeg.org/legal.html).
-- **Upscayl NCNN Vulkan runtime:** optional AI enhancement starts an external
-  AGPL-3.0 runtime. No runtime binary is shipped in this repository. Bundling or
-  modifying it requires compliance with its license, including applicable
-  corresponding-source obligations. Separate-process execution alone is not
-  a guarantee that every integration is outside copyleft requirements.
-  See the [runtime license](https://github.com/upscayl/upscayl-ncnn/blob/master/LICENSE).
-- **ClearRealityV1:** the pinned author's model card declares Apache-2.0, but
-  OpenModelDB has a conflicting license listing. Do not bundle the model weights
-  or converted weights until redistribution rights have been clarified.
-  The optional installer preserves the author's model card, license text, and
-  conversion provenance. See the [pinned model card](https://huggingface.co/Kim2091/ClearRealityV1/blob/6bfd32e08342ad5d8ae5ac2fd6629a72d525c76e/README.md).
+- **Upscayl NCNN Vulkan runtime:** the optional AI enhancement starts an
+  external AGPL-3.0 runtime. No runtime binary is committed to this repository,
+  but release AppImages bundle the unmodified, pinned runtime next to the game
+  and execute it as a separate process. AGPL-3.0 compliance is provided by
+  shipping the runtime license and source reference inside the AppImage
+  (`ai-clearreality/LICENSE` and `ai-clearreality/PROVENANCE.txt`); the runtime
+  is used unmodified. See the
+  [runtime license](https://github.com/upscayl/upscayl-ncnn/blob/master/LICENSE).
+- **ClearRealityV1:** release AppImages bundle the converted model weights,
+  relying on the author's Apache-2.0 declaration in the pinned HuggingFace
+  repository that the model is downloaded from. Be aware that OpenModelDB
+  lists a conflicting CC-BY-NC-SA-4.0 license for this model; that conflict is
+  unresolved. Distributors should verify redistribution rights before
+  publishing. The bundled component preserves the author's model card,
+  license text, and conversion provenance. See the
+  [pinned model card](https://huggingface.co/Kim2091/ClearRealityV1/blob/6bfd32e08342ad5d8ae5ac2fd6629a72d525c76e/README.md).
 - **Build and conversion tools:** CMake, compilers, glslangValidator, and pnnx
   are tools, not linked game libraries. Using them does not by itself impose
   their licenses on independently authored input code. Redistributing the tools
@@ -64,7 +69,11 @@ packaging binaries.
 
 - Exclude original game data and derived asset caches.
 - Keep external AI runtimes and model weights user-provided unless their
-  redistribution requirements have been reviewed and satisfied.
+  redistribution requirements have been reviewed and satisfied. Release
+  AppImages bundle the pinned Upscayl runtime and ClearRealityV1 model; the
+  Apache-2.0 declaration in the author's model card is treated as
+  authoritative, while the conflicting OpenModelDB listing remains documented
+  above.
 - Inventory the exact third-party binaries, versions, build options, and
   transitive dependencies included in a release.
 - Ship their required license texts and notices and provide corresponding
