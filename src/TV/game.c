@@ -1383,6 +1383,7 @@ int tv_game_run(int argc, char **argv)
     TvTank *tunnel_tanks = NULL;
     TvWeaponTarget *tunnel_targets = NULL;
     TvNotice *notice = NULL;
+    TvHud *hud = NULL;
     TvAudio *audio = NULL;
     TvEffects *effects = NULL;
     TvFighter *fighters = NULL;
@@ -1798,6 +1799,8 @@ load_level:
     }
     notice = tv_notice_load(startup_path, renderer);
     if (!notice) goto done;
+    hud = tv_hud_load(startup_path, renderer);
+    if (!hud) goto done;
     hud_state.fighters = fighters;
     hud_state.tanks = tanks;
     if (check_widescreen) {
@@ -1830,7 +1833,7 @@ load_level:
         || !draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)
         || (!check && !tv_draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                           &weapon, &sight, sight_palette, sight_enabled, sight_time))
-        || (!check && (show_hud ? !tv_hud_draw(renderer, &hud_state)
+        || (!check && (show_hud ? !tv_hud_draw(hud, renderer, &hud_state)
                            : (fighters || tanks) && !draw_shields(renderer, &health)))
         || (!check && test_mode && !tv_hud_draw_fps(renderer, 0))) goto done;
     if ((frontend_enabled || check_level)
@@ -2124,7 +2127,7 @@ load_level:
             TvPlayerHealth empty = {0};
             TvHudState empty_state = hud_state;
             empty_state.health = &empty;
-            if (!tv_hud_draw(renderer, &hud_state)
+            if (!tv_hud_draw(hud, renderer, &hud_state)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read HUD test frame: %s\n", SDL_GetError()); goto done;
             }
@@ -2132,7 +2135,7 @@ load_level:
                 if (memcmp(before + p * 4, after + p * 4, 4)) ++hud_pixels;
             if (!draw_flight(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
-                || !tv_hud_draw(renderer, &empty_state)
+                || !tv_hud_draw(hud, renderer, &empty_state)
                 || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read empty-shield test frame: %s\n", SDL_GetError()); goto done;
             }
@@ -3316,6 +3319,7 @@ run_loop:
             accumulator = 0;
         }
         hud_state.waypoint = route.waypoint;
+        hud_state.speed = actual_speed;
         {
             size_t n;
             for (n = 0; n < tunnel.impact_count; ++n) {
@@ -3402,7 +3406,7 @@ run_loop:
                                      sight_enabled && health.shields > 0, sight_time)
                 : !tv_draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                       &weapon, &sight, sight_palette, sight_enabled && health.shields > 0, sight_time)))
-            || (!cinematic && (show_hud ? !tv_hud_draw(renderer, &hud_state)
+            || (!cinematic && (show_hud ? !tv_hud_draw(hud, renderer, &hud_state)
                     : (fighters || tanks) && !draw_shields(renderer, &health)))
             || !tv_notice_draw(notice, renderer, cinema.phase == TV_CINEMATIC_COMPLETE
                                 ? TV_ROUTE_MISSION_COMPLETE : cinematic ? TV_ROUTE_NO_NOTICE : route.notice)
@@ -3534,6 +3538,7 @@ release_level:
     tv_route_free(&route);
     tv_model_free(&sight);
     tv_notice_free(notice);
+    tv_hud_free(hud);
     tv_effects_free(effects);
     tv_frontend_free(&front);
     tv_model_scene_free(models);

@@ -60,7 +60,12 @@ after ambient occlusion and fog (the particles themselves are not fogged).
 The outdoor cloud deck follows the game data: levels whose descriptor names
 a sky map (SKY.RAW, NEWSKY.RAW or CLOUDX.RAW) get the deck, while levels
 with the STARS.VOX star sky (the alien, asteroid, mine and Geiger worlds)
-have no atmosphere and no deck.
+have no atmosphere and no deck. The flight HUD is the original STATBAR
+status bar from the startup archive, upscaled through the enhanced texture
+pipeline and stretched over the full window width at the top of the screen;
+the boss gauge is the original paintBossBar (a palette-8 box around the
+label and the dithered 0x68 ramp) at the bottom of the view while the
+route's point is type 5.
 Tunnel and software rendering retain their existing sliced/ordered paths.
 Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
 only tiles in the terrain window are submitted. Original terrain, caves and the
