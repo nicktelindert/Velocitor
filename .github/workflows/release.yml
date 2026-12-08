@@ -51,7 +51,19 @@ jobs:
             libwayland-dev libegl-dev libgl-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
 
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/include/SDL3
+            /usr/local/lib/libSDL3*
+            /usr/local/lib/pkgconfig/SDL3.pc
+            /usr/local/lib/cmake/SDL3
+          key: SDL3-${{ env.SDL_VERSION }}-ubuntu-24.04
+
       - name: Build and install SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
         run: |
           curl -fL -o SDL.tar.gz \
             "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
@@ -62,7 +74,9 @@ jobs:
             -DSDL_SHARED=ON -DSDL_STATIC=OFF
           cmake --build SDL-build --parallel
           sudo cmake --install SDL-build
-          sudo ldconfig
+
+      - name: Register SDL3 with the dynamic linker
+        run: sudo ldconfig
 
       - name: Configure and build Velocitor
         run: |
