@@ -259,7 +259,11 @@ static int load_png_frames(TvEffects *effects, int kind, SDL_Renderer *renderer)
     while (count < TV_EXPLOSION_MAX_FRAMES) {
         SDL_Surface *surface;
         SDL_Texture *texture;
+        SDL_PathInfo info;
         snprintf(path, sizeof(path), "%s/%04d.png", explosion_frame_dirs[kind], count);
+        /* The first absent frame is the normal end of the sequence, not an
+           error; only existing files that fail to decode report a message. */
+        if (!SDL_GetPathInfo(path, &info)) break;
         surface = tv_surface_from_png(path);
         if (!surface) break;
         if (count && (surface->w != width || surface->h != height))
@@ -281,7 +285,8 @@ static int load_png_frames(TvEffects *effects, int kind, SDL_Renderer *renderer)
     if (count == TV_EXPLOSION_MAX_FRAMES)
         fprintf(stderr, "Explosion sequence %s stops at %d frames\n",
                 explosion_frame_dirs[kind], TV_EXPLOSION_MAX_FRAMES);
-    if (count) fprintf(stderr, "Loaded %d Blender frames from %s\n", count, explosion_frame_dirs[kind]);
+    if (count) fprintf(stderr, "Loaded %d Blender frames (%04d-%04d) from %s\n",
+                       count, 0, count - 1, explosion_frame_dirs[kind]);
     return count;
 }
 
