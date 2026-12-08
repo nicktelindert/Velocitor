@@ -106,9 +106,9 @@ are helpful.
 ## License
 
 Velocitor's own code, including the re-implementation of Photex, is available under the
-[MIT License](LICENSE). Original Terminal Velocity content remains the property
+[GNU GPL-3.0](LICENSE). Original Terminal Velocity content remains the property
 of its respective rights holders and is not covered by this license.
-External software and AI models have their own terms; see
+External software has its own terms; see
 [third-party licenses](THIRD_PARTY_NOTICES.md).
 
 For building, testing and optional component setup, see the short

@@ -12,23 +12,28 @@ int tv_texture_enabled(void);
 int tv_texture_available(void);
 int tv_texture_select(int enhanced);
 int tv_texture_disable_enhanced(const char *reason);
-typedef int (*TvTextureProgress)(void *context, size_t current, size_t total);
-int tv_texture_start(SDL_Window *window, TvTextureProgress progress, void *context);
-/* Explicit opt-in; normally called by tv_texture_start after confirmation. */
-int tv_texture_authorize(void);
+/* Set the default upscale factor (1, 2, 4 or 6): save it and apply it. */
+int tv_texture_default(int factor);
+int tv_texture_start(void);
 unsigned char *tv_texture_enhance(const unsigned char *source, int width, int height,
                                   const unsigned char palette[768], int masked);
 void tv_texture_fog(const unsigned char *rgba, unsigned char *output, size_t count,
                      const unsigned char palette[768], const unsigned char remap[256]);
-/* Apply 50% procedural luminance detail to a 256x256 RGBA tile, without inference. */
+/* Apply 50% procedural luminance detail to a 256x256 RGBA tile. */
 int tv_texture_terrain_detail(const TvTerrain *terrain, size_t index, unsigned char *rgba);
-/* Owned 256x256 ClearReality terrain tile, with source joins and 50% material detail. */
+/* Owned 256x256 xBRZ terrain tile, with source joins and 50% material detail. */
 unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int wrap);
 /* Owned RGBA32 surface decoded from a PNG file, or NULL with a message. */
 SDL_Surface *tv_surface_from_png(const char *path);
-int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced);
+/* The xBRZ upscale factor: 1, 2, 4 or 6 (0 queries). Returns the previous factor.
+   Factor changes re-enhance the stored-source pairs in place. */
+int tv_texture_scale(int factor);
+/* Swap one pair's enhanced side, taking ownership of the new texture (NULL
+   drops the pair). The original texture is never touched. */
+void tv_texture_replace_enhanced(SDL_Texture *original, SDL_Texture *enhanced);
+int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced, int gpu_upscalable);
 SDL_Texture *tv_texture_resolve(SDL_Texture *original);
 void tv_texture_destroy(SDL_Texture *original);
 

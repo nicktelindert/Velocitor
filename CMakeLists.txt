@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(TerminalVelocity C)
+project(TerminalVelocity C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -32,7 +32,7 @@ foreach(stage vert frag)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/flight.${stage}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
-foreach(shader ao.vert ao.frag ao_composite.frag fog.frag terrain.vert terrain.frag)
+foreach(shader ao.vert ao.frag ao_composite.frag fog.frag upscale.frag rcas.frag terrain.vert terrain.frag)
     string(REPLACE "." "_" symbol "${shader}")
     set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.h")
     add_custom_command(OUTPUT "${shader_header}"
@@ -48,9 +48,13 @@ set(TV_INCLUDE_DIRS
 add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
 target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
-add_library(tvtexture src/photex/render/texture.c)
-target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
+# The xBRZ reference (GPL-3.0) with the RCAS sharpening is the upscaler.
+add_library(tvtexture src/photex/render/texture.c
+    src/photex/render/xbrz_enhance.cpp src/photex/render/xbrz/xbrz.cpp)
+target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS}
+    PRIVATE src/photex/render/xbrz)
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 Vulkan::Vulkan PNG::PNG tvgpu)
+target_compile_options(tvtexture PRIVATE -Wno-c++23-extensions)
 add_library(photex_particles src/photex/particle/particle.c)
 target_include_directories(photex_particles PUBLIC src/photex/particle)
 
@@ -83,19 +87,8 @@ target_link_libraries(texture_test PRIVATE tvtexture)
 add_executable(terrain_texture_test tests/terrain_texture_test.c)
 target_link_libraries(terrain_texture_test PRIVATE tvtexture tvgame)
 add_test(NAME terrain_procedural COMMAND terrain_texture_test)
-add_executable(texture_ai_fixture tests/texture_ai_fixture.c)
-target_link_libraries(texture_ai_fixture PRIVATE PNG::PNG)
-add_executable(texture_ai_probe EXCLUDE_FROM_ALL tests/texture_ai_probe.c)
-target_link_libraries(texture_ai_probe PRIVATE tvtexture)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(texture_ai_profile EXCLUDE_FROM_ALL tests/texture_ai_profile.c)
-endif()
 add_test(NAME texture_settings COMMAND texture_test)
 set_tests_properties(texture_settings PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
-if(TV_ENABLE_VULKAN_TESTS)
-    add_test(NAME texture_vulkan_ai COMMAND texture_test --vulkan $<TARGET_FILE:texture_ai_fixture>)
-    set_tests_properties(texture_vulkan_ai PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy" SKIP_RETURN_CODE 77)
-endif()
 
 add_executable(tvformat_test tests/tvformat_test.c)
 target_link_libraries(tvformat_test PRIVATE tvdata)
@@ -237,7 +230,7 @@ target_link_libraries(tunnel_flight_test PRIVATE tvgame tvtexture PkgConfig::SDL
 add_test(NAME tunnel_flight_test COMMAND tunnel_flight_test)
 set_tests_properties(tunnel_flight_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(hud_test tests/hud_test.c src/TV/gameplay/route.c)
-target_link_libraries(hud_test PRIVATE tvgame PkgConfig::SDL3 m)
+target_link_libraries(hud_test PRIVATE tvgame tvtexture PkgConfig::SDL3 m)
 add_test(NAME hud_test COMMAND hud_test)
 set_tests_properties(hud_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(notice_test tests/notice_test.c)
@@ -307,11 +300,8 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         if(EXISTS "${CMAKE_SOURCE_DIR}/TV/SHARE.VOX" AND EXISTS "${CMAKE_SOURCE_DIR}/TV/RETAIL1.VOX"
            AND EXISTS "${CMAKE_SOURCE_DIR}/TV/RETAIL2.VOX")
             add_test(NAME campaign_real_data COMMAND campaign_test --real-data)
-            set_tests_properties(campaign_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-            add_test(NAME pilot_texture_preferences COMMAND "${CMAKE_COMMAND}"
-                "-DVIEWER=$<TARGET_FILE:velocitor_check>" "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
-                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/pilot_texture_preferences.cmake")
-            add_test(NAME campaign_level_compatibility COMMAND "${CMAKE_COMMAND}"
+             set_tests_properties(campaign_real_data PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+             add_test(NAME campaign_level_compatibility COMMAND "${CMAKE_COMMAND}"
                 "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DVIEWER=$<TARGET_FILE:velocitor_check>"
                 -P "${CMAKE_SOURCE_DIR}/tests/campaign_levels.cmake")
             set_tests_properties(campaign_level_compatibility PROPERTIES
@@ -326,21 +316,6 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
         endif()
         add_test(NAME frontend_real_data COMMAND frontend_test --real-data "${CMAKE_CURRENT_BINARY_DIR}/menu-fullhd.bmp")
         add_test(NAME flight_menu COMMAND velocitor_check --check-menu --test-mode)
-        foreach(startup_test flight_startup flight_test_mode_startup flight_testmode_alias_startup)
-            set(startup_option "")
-            if(startup_test STREQUAL "flight_test_mode_startup")
-                set(startup_option "--test-mode")
-            elseif(startup_test STREQUAL "flight_testmode_alias_startup")
-                set(startup_option "--testmode")
-            endif()
-            add_test(NAME ${startup_test} COMMAND "${CMAKE_COMMAND}"
-                "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
-                "-DVIEWER=$<TARGET_FILE:velocitor_check>" "-DSTARTUP_OPTION=${startup_option}"
-                -P "${CMAKE_SOURCE_DIR}/tests/startup_texture_preferences.cmake")
-        endforeach()
-        set_tests_properties(flight_startup flight_test_mode_startup flight_testmode_alias_startup PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
-            ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         add_test(NAME flight_boss COMMAND velocitor_check --check-boss)
         set_tests_properties(flight_boss PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
@@ -413,13 +388,6 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/TV/CDROM.POD")
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
         if(TV_ENABLE_VULKAN_TESTS)
-            add_test(NAME flight_vulkan_enhanced_textures
-                COMMAND "${CMAKE_COMMAND}" "-DVIEWER=$<TARGET_FILE:velocitor_check>"
-                    "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
-                    -P "${CMAKE_SOURCE_DIR}/tests/enhanced_textures.cmake")
-            set_tests_properties(flight_vulkan_enhanced_textures PROPERTIES
-                ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy"
-                SKIP_REGULAR_EXPRESSION "AI runtime not configured" TIMEOUT 1000)
             add_test(NAME frontend_vulkan COMMAND frontend_test --vulkan "${CMAKE_CURRENT_BINARY_DIR}/menu-vulkan.bmp")
             add_test(NAME flight_vulkan_menu COMMAND velocitor_check --check-menu --test-mode)
             add_test(NAME flight_vulkan_portal_occlusion COMMAND velocitor_check --check-portals --no-sound)

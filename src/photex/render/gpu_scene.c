@@ -14,6 +14,8 @@
 #include "ao_frag.h"
 #include "ao_composite_frag.h"
 #include "fog_frag.h"
+#include "upscale_frag.h"
+#include "rcas_frag.h"
 #include "terrain_vert.h"
 #include "terrain_frag.h"
 
@@ -30,6 +32,7 @@ struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
     SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
+    SDL_GPUGraphicsPipeline *upscale_pipeline, *rcas_pipeline;
     SDL_GPUGraphicsPipeline *terrain_pipeline, *particle_pipeline;
     SDL_GPUSampler *sampler;
     SDL_GPUTexture *depth, *normal, *ao;
@@ -147,6 +150,85 @@ done:
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer)
 {
     return SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, NULL);
+}
+
+SDL_Texture *tv_gpu_texture_enhance(SDL_Renderer *renderer, SDL_Texture *original, int factor)
+{
+    /* The GPU texture enhancement: the edge-directed upscale pass followed
+       by the RCAS sharpening pass, both rendering from the original GPU
+       texture into a factor-times target. Returns NULL (with a message) so
+       callers can fall back to the CPU xBRZ chain. */
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_GPUTexture *source, *upscaled = NULL, *final = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    SDL_Texture *texture = NULL;
+    int width, height;
+    if (!scene || !original || factor < 2 || factor > 6) {
+        SDL_SetError("GPU texture enhancement requires a 3D scene and a 2-6 factor");
+        return NULL;
+    }
+    SDL_PropertiesID properties = SDL_GetTextureProperties(original);
+    width = (int)SDL_GetNumberProperty(properties, SDL_PROP_TEXTURE_WIDTH_NUMBER, 0);
+    height = (int)SDL_GetNumberProperty(properties, SDL_PROP_TEXTURE_HEIGHT_NUMBER, 0);
+    source = native_texture(original);
+    if (!source || width < 1 || height < 1) {
+        SDL_SetError("GPU texture enhancement requires a sized texture");
+        return NULL;
+    }
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .width = (Uint32)width * factor, .height = (Uint32)height * factor,
+        .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1
+    };
+    upscaled = SDL_CreateGPUTexture(scene->device, &info);
+    final = upscaled ? SDL_CreateGPUTexture(scene->device, &info) : NULL;
+    if (!upscaled || !final) goto done;
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    {
+        struct {
+            float source[4];
+            float params[4];
+        } uniforms = {{(float)width, (float)height, 0, 0}, {factor, 10.0f, 0, 0}};
+        SDL_GPUColorTargetInfo target = {
+            .texture = upscaled, .load_op = SDL_GPU_LOADOP_DONT_CARE,
+            .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
+        };
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+        if (!pass) goto done;
+        SDL_BindGPUGraphicsPipeline(pass, scene->upscale_pipeline);
+        SDL_GPUTextureSamplerBinding sample = {source, scene->sampler};
+        SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+        SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof(uniforms));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        target.texture = final;
+        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+        if (!pass) goto done;
+        SDL_BindGPUGraphicsPipeline(pass, scene->rcas_pipeline);
+        sample.texture = upscaled;
+        SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+        /* The RCAS pass runs over the upscaled target, so its wrap modulus
+           is the upscaled size, not the source size. */
+        uniforms.source[0] = (float)width * factor;
+        uniforms.source[1] = (float)height * factor;
+        uniforms.params[0] = 0.5f;  /* The mild 0.5-stop RCAS sharpness. */
+        SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof(uniforms));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) { commands = NULL; goto done; }
+    commands = NULL;
+    texture = wrap_texture(renderer, scene->device, final, width * factor, height * factor);
+    final = NULL;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (upscaled) SDL_ReleaseGPUTexture(scene->device, upscaled);
+    if (final) SDL_ReleaseGPUTexture(scene->device, final);
+    if (!texture) gpu_error("Cannot enhance texture on the GPU");
+    return texture;
 }
 
 static SDL_GPUGraphicsPipeline *postprocess_pipeline(SDL_GPUDevice *device, const void *code,
@@ -280,7 +362,12 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
         sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    scene->upscale_pipeline = postprocess_pipeline(scene->device, tv_upscale_frag_shader,
+        sizeof(tv_upscale_frag_shader), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    scene->rcas_pipeline = postprocess_pipeline(scene->device, tv_rcas_frag_shader,
+        sizeof(tv_rcas_frag_shader), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
+        || !scene->upscale_pipeline || !scene->rcas_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -325,6 +412,8 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
     if (scene->fog_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->fog_pipeline);
+    if (scene->upscale_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->upscale_pipeline);
+    if (scene->rcas_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rcas_pipeline);
     free(scene->vertices);
     free(scene->draws);
     free(scene);

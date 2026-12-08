@@ -72,9 +72,39 @@ TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
     (void)first;
     (void)last;
     (void)radar;
-    /* The bar stays at its original resolution: ClearReality is tuned for
-       terrain textures and distorts the pixel art of the HUD, so the GPU
-       scales the crisp 1x texture instead. */
+    /* The xBRZ build upscales the status bar as well; the dial
+       interior stays transparent through the mask. */
+    {
+        extern unsigned char *tv_texture_xbrz_enhance(const unsigned char *source, int width,
+                                                      int height, int factor,
+                                                      const unsigned char palette[768],
+                                                      int masked);
+        extern int tv_texture_scale(int factor);
+        unsigned char *enhanced = tv_texture_xbrz_enhance(pixels, HUD_WIDTH, HUD_HEIGHT,
+                                                          tv_texture_scale(0), hud->palette, 1);
+        if (enhanced) {
+            hud->bar_width = HUD_WIDTH * 4;
+            hud->bar_height = HUD_HEIGHT * 4;
+            surface = SDL_CreateSurfaceFrom(hud->bar_width, hud->bar_height,
+                                            SDL_PIXELFORMAT_RGBA32, enhanced,
+                                            hud->bar_width * 4);
+            if (!surface) {
+                fprintf(stderr, "Cannot allocate upscaled HUD surface: %s\n", SDL_GetError());
+                free(enhanced);
+                goto fail;
+            }
+            hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
+            SDL_DestroySurface(surface);
+            surface = NULL;
+            free(enhanced);
+            if (!hud->bar) {
+                fprintf(stderr, "Cannot create upscaled HUD texture: %s\n", SDL_GetError());
+                goto fail;
+            }
+        }
+    }
+    if (!hud->bar) {
+    /* The bar stays at its original resolution when no upscaler ran. */
     surface = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
     if (!surface) {
         fprintf(stderr, "Cannot allocate HUD surface: %s\n", SDL_GetError());
@@ -100,6 +130,7 @@ TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
     }
     hud->bar_width = HUD_WIDTH;
     hud->bar_height = HUD_HEIGHT;
+    }
     if (!SDL_SetTextureBlendMode(hud->bar, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(hud->bar, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot prepare HUD texture: %s\n", SDL_GetError());
@@ -242,19 +273,27 @@ static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, const BarView *v
         int n = 0;
         for (j = 1; j + 1 < face->corner_count; ++j) {
             size_t indices[3] = {0, j, j + 1}, k;
+            double sx[3], sy[3];
             for (k = 0; k < 3; ++k) {
                 const TvModelCorner *corner = &face->corners[indices[k]];
                 const TvModelVertex *vertex = &hud->nav_model.vertices[corner->vertex];
                 double px = -vertex->x * scale, py = -vertex->y * scale;
+                sx[k] = bar_x(view, 282) + (float)((px * c - py * s) * view->k);
+                sy[k] = bar_y(view, 30) + (float)((px * s + py * c) * view->k);
                 triangles[n++] = (SDL_Vertex){
-                    {bar_x(view, 282) + (float)((px * c - py * s) * view->k),
-                     bar_y(view, 30) + (float)((px * s + py * c) * view->k)},
+                    {(float)sx[k], (float)sy[k]},
                     {255, 255, 255, 255},
                     {(float)(corner->u / 16777216.0), (float)(corner->v / 16777216.0)}
                 };
             }
+            /* The model faces are single-sided: skip the back-facing triangles
+               so the mirrored back of each part does not draw over the front. */
+            if ((sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]) >= 0) {
+                n = 0;
+                continue;
+            }
         }
-        if (!SDL_RenderGeometry(renderer, hud->nav_texture, triangles, n, NULL, 0)) return 0;
+        if (n && !SDL_RenderGeometry(renderer, hud->nav_texture, triangles, n, NULL, 0)) return 0;
     }
     if (fabs(remainder(bearing, 6.283185307179586)) < 3.141592653589793 / 16) {
         int row, x;

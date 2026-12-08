@@ -67,7 +67,7 @@ static void load_version(TvFrontend *f)
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
-        .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .enhanced_textures = 1};
+        .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .enhanced_textures = 4};
     load_version(f);
 }
 
@@ -335,7 +335,9 @@ static TvFrontendAction choose(TvFrontend *f)
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
         else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
-        else if (f->selection == 3) f->enhanced_textures = !f->enhanced_textures;
+        else if (f->selection == 3)  /* The scaling cycle: 1x, 2x, 4x, 6x. */
+            f->enhanced_textures = f->enhanced_textures == 1 ? 2
+                : f->enhanced_textures == 2 ? 4 : f->enhanced_textures == 4 ? 6 : 1;
         else if (f->selection == 4) tv_frontend_controls(f);
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:

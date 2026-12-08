@@ -60,15 +60,31 @@ after ambient occlusion and fog (the particles themselves are not fogged).
 The outdoor cloud deck follows the game data: levels whose descriptor names
 a sky map (SKY.RAW, NEWSKY.RAW or CLOUDX.RAW) get the deck, while levels
 with the STARS.VOX star sky (the alien, asteroid, mine and Geiger worlds)
-have no atmosphere and no deck. The flight HUD is the original STATBAR
+have no atmosphere and no deck. As a research alternative, `tools/scalefx_preview.c`
+renders a texture four ways at 4x: nearest, bilinear, a ScaleFX-style
+edge-directed pass and the xBRZ reference. Texture upscaling is the xBRZ
+reference (GPL-3.0, Zenju, vendored in `src/photex/render/xbrz/`) followed by
+a mild RCAS sharpening (the AMD FSR1 Robust Contrast Adaptive Sharpening,
+ported from FsrRcasH) for terrain, models, frontend artwork and the status
+bar; F5/F6 cycle the upscale factor (1x original, 2x, 4x, 6x). The project
+is licensed under GPL-3.0 to cover the vendored scaler.
+The options menu carries the default scaling as "TEXTURES: 1X/2X/4X/6X"
+(persisted in `textures-ai.cfg`); F5 steps the factor down and F6 up during
+flight. An experimental GPU alternative (the edge-directed upscale and RCAS
+passes in `assets/shaders/upscale.frag` and `rcas.frag`) exists but loses
+visible quality against the CPU xBRZ reference and is only active with
+`TV_GPU_UPSCALE=1`; the CPU chain serves every texture.
+The flight HUD is the original STATBAR
 status bar from the startup archive, stretched over the full window width
-at the top of the screen; it stays at its original resolution because
-ClearReality distorts the pixel art. The radar content (the dial fill, the
+at the top of the screen; xBRZ upscales it 4x while the transparent dial
+interior stays masked. The radar content (the dial fill, the
 navtarg marker and the outlined blips) is drawn first and the status bar
 goes over it, so only the dial interior shows through the transparent hole.
 The boss gauge is the original paintBossBar (a palette-8 box around the
 label and the dithered 0x68 ramp) at the bottom of the view while the
-route's point is type 5.
+route's point is type 5. The radar's navtarg marker renders with back-face
+culling: the model faces are single-sided, so the mirrored backs of the
+arrow parts do not draw over the front.
 Tunnel and software rendering retain their existing sliced/ordered paths.
 Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
 only tiles in the terrain window are submitted. Original terrain, caves and the
@@ -164,29 +180,11 @@ directory containing the AppImage. Tag the current tip of `main`, otherwise
 the version bump cannot be pushed as a fast-forward. The build uses Ubuntu
 24.04, so the AppImage needs a similarly recent glibc on the player's system.
 
-## Optional enhanced-texture setup
+## Enhanced textures
 
-Release AppImages bundle the pinned Upscayl runtime and ClearRealityV1 model
-so enhanced textures work out of the box; the game still asks for consent at
-startup. Source builds do not include the component. The installer uses the
-pinned runtime and model, preserves provenance/notices and converts locally
-using pnnx. Review their [licensing caveats](THIRD_PARTY_NOTICES.md) before
-redistributing anything.
-
-Download `upscayl-bin-20251207-174704-linux.zip` from the
-[official release](https://github.com/upscayl/upscayl-ncnn/releases/tag/20251207-174704).
-Provide a recent pnnx with ONNX support (tested: `20261020`), then run:
-
-```sh
-cmake -DARCHIVE=/path/to/upscayl-bin-20251207-174704-linux.zip \
-  -DPNNX=/absolute/path/to/pnnx \
-  -DDESTINATION="$HOME/.local/share/Velocitor/Velocitor" \
-  -P tools/install_ai.cmake
-```
-
-Use the actual SDL preference directory if relocated by Flatpak. Alternatively,
-set absolute `TV_AI_RUNTIME` and `TV_AI_MODELS` paths; the model directory must
-contain `clearreality-v1.bin` and `.param`. A Vulkan-capable GPU is required.
-Startup asks for consent; preparation is local, cancellable and cached.
-Original mode needs neither runtime nor model. Settings and caches normally
-live in `~/.local/share/Velocitor/Velocitor/`; keep extracted/enhanced assets local.
+Enhanced textures are built in: the CPU xBRZ+RCAS chain upscales terrain,
+models, frontend artwork and the status bar, and F5/F6 cycle the upscale
+factor (1x original, 2x, 4x, 6x) with a level reload. The texture mode
+preference persists in `textures-ai.cfg` inside the SDL preference
+directory (normally `~/.local/share/Velocitor/Velocitor/`); F6 toggles
+between Enhanced and Original.

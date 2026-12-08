@@ -202,7 +202,7 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     }
     original = tv_gpu_texture_from_surface(renderer, surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) goto done;
-    /* ClearReality keeps the density ramp as luminance; convert the 4x
+    /* The upscaler keeps the density ramp as luminance; convert the 4x
        upscale back into white with the ramp as alpha. The blurred density is
        re-encoded into the ramp so the inference sees the soft cloud shapes. */
     if (tv_texture_available()) {
@@ -225,7 +225,7 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
         improved = tv_gpu_texture_from_surface(renderer, surface);
         if (!improved || !SDL_SetTextureScaleMode(improved, SDL_SCALEMODE_NEAREST)) goto done;
     }
-    if (improved && !tv_texture_pair(original, improved)) goto done;
+    if (improved && !tv_texture_pair(original, improved, 0)) goto done;
     effects->cloud = original;
     original = NULL;
     ok = 1;

@@ -12,7 +12,7 @@
 #include <string.h>
 
 /* Menu artwork joins the enhanced texture mechanism: tv_texture_indexed keeps
-   the original texture as the handle and attaches a 4x ClearReality pair that
+   the original texture as the handle and attaches an xBRZ-upscaled pair that
    tv_texture_resolve() swaps in while enhanced textures are enabled. */
 static SDL_Texture *picture(const char *path, const TvPod *pod, SDL_Renderer *renderer,
                              const char *name, const unsigned char *palette, int width, int height)
