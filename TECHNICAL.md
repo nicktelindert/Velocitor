@@ -94,7 +94,12 @@ a later tunnel frame; add `--third-person` for the chase camera.
 
 Rounded terrain is enabled by default on all surface levels. F7 toggles it for
 the current session. Rendering, collision, objects and portal orientation use
-the same surface; flat terrain stays flat.
+the same surface; flat terrain stays flat. Rounding applies to natural ground
+only: the MARK, CANYON, LAVA, TEXT and ASTRO ground families plus GOODSAND and
+GBUBBLE. Constructed tiles such as base floors, pads, roads, walls and tunnel
+holes keep their original faceted shape, so structures and cave entrances sit
+exactly where the original data puts them. Unknown textures count as
+constructed and stay unrounded.
 
 The experimental pilot navigates and fights but is not a verified campaign
 completion tool. `--pilot-level artic6.lvl` selects a campaign starting level;

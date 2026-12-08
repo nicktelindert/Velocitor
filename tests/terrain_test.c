@@ -54,7 +54,7 @@ fail:
 int main(void)
 {
     static const unsigned char level[] = "4\r\ninfo.txt\r\nmap.raw\r\nmap.clr\r\npal.act\r\nmap.tex\r\n";
-    static const unsigned char list[] = "2\r\none.raw\r\ntwo.raw\r\n";
+    static const unsigned char list[] = "2\r\nmark0.raw\r\napanel1.raw\r\n";
     unsigned char map[65536] = {0}, tiles[65536] = {0};
     unsigned char palette[768] = {0}, one[4096] = {0}, two[65536] = {0};
     Resource resources[] = {
@@ -62,7 +62,7 @@ int main(void)
         {"DATA\\MAP.RAW", map, sizeof(map)}, {"DATA\\MAP.CLR", tiles, sizeof(tiles)},
         {"ART\\PAL.ACT", palette, sizeof(palette)},
         {"DATA\\MAP.TEX", list, sizeof(list) - 1},
-        {"ART\\ONE.RAW", one, sizeof(one)}, {"ART\\TWO.RAW", two, sizeof(two)}
+        {"ART\\MARK0.RAW", one, sizeof(one)}, {"ART\\APANEL1.RAW", two, sizeof(two)}
     };
     static const unsigned char mission_level[] =
         "4\nbrief.txt\nmap.raw\nmap.clr\npal.act\nmap.tex\nqke\npup\nani\ntdf\n"
@@ -149,8 +149,8 @@ int main(void)
     CHECK(terrain->textures[5] == 1);
     CHECK(terrain->textures[4096 + 64 + 2] == 42);
     CHECK(!terrain->texture_sources[0] && terrain->texture_sources[1]);
-    CHECK(!strcmp(terrain->texture_names[0], "ART\\ONE.RAW"));
-    CHECK(!strcmp(terrain->texture_names[1], "ART\\TWO.RAW"));
+    CHECK(!strcmp(terrain->texture_names[0], "ART\\MARK0.RAW"));
+    CHECK(!strcmp(terrain->texture_names[1], "ART\\APANEL1.RAW"));
     CHECK(!memcmp(terrain->texture_sources[1], two, sizeof(two)));
     {
         unsigned char sky_palette[768] = {0};
@@ -164,7 +164,14 @@ int main(void)
     CHECK(!terrain->texture_sources[1] && !terrain->textures && !terrain->texture_count);
     {
         double dx, dz, x = .375, z = .3125, epsilon = 1e-5;
+        CHECK(tv_terrain_load(path, terrain));
+        CHECK(terrain->heights[123] == 77 && terrain->tiles[123] == 1);
         terrain->heights[TV_MAP_SIZE + 1] = 128;
+        /* Cell (123, 0) uses the constructed APANEL1 texture; give it uneven
+           corners so its faceted surface differs from a rounded one. */
+        terrain->heights[124] = 200;
+        terrain->heights[TV_MAP_SIZE + 123] = 50;
+        terrain->heights[TV_MAP_SIZE + 124] = 230;
         double old_center = tv_terrain_height(terrain, .5, .5);
         CHECK(tv_terrain_smooth(terrain));
         CHECK(tv_terrain_height(terrain, 1, 1) == 4);
@@ -184,6 +191,17 @@ int main(void)
         }
         CHECK(fabs(tv_terrain_height(terrain, x, z)
                    - tv_terrain_height(terrain, x + TV_MAP_SIZE, z - TV_MAP_SIZE)) < 1e-8);
+        {
+            /* Constructed tiles keep the original two-triangle facet surface. */
+            double plain;
+            CHECK(tv_terrain_height(terrain, 123, 0) == 77 / 32.0);
+            CHECK(tv_terrain_height(terrain, 123.5, 0.5) == 125 / 32.0);
+            terrain->smooth_enabled = 0;
+            plain = tv_terrain_height(terrain, 123.5, 0.5);
+            terrain->smooth_enabled = 1;
+            CHECK(plain == 125 / 32.0);
+            CHECK(tv_terrain_height(terrain, 123.5, 0.5) == plain);
+        }
         {
             size_t stride = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
             double a = terrain->smooth_heights[stride + 1];
