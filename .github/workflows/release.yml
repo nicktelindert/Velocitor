@@ -1,0 +1,107 @@
+name: Release
+
+# Runs when a tag is pushed (typically tagging the tip of main). The tag is
+# written into src/version.txt and committed back to main, the project is
+# built, packaged as an AppImage and the AppImage is attached to a GitHub
+# release named after the tag.
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+env:
+  # SDL is built from source because the runners ship older versions than
+  # the sdl3 >= 3.4.0 required by CMakeLists.txt.
+  SDL_VERSION: 3.4.0
+
+jobs:
+  appimage:
+    name: Build and publish the AppImage
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+
+      - name: Write the tag into version.txt and commit it to main
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          echo "${VERSION}" > src/version.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/version.txt
+          if git diff --cached --quiet; then
+            echo "src/version.txt already contains ${VERSION}"
+          else
+            git commit -m "Set version to ${VERSION}"
+            git push origin HEAD:main
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config file \
+            libopenmpt-dev libfreetype-dev libpng-dev libvulkan-dev glslang-tools \
+            libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev libegl-dev libgl-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
+
+      - name: Build and install SDL3
+        run: |
+          curl -fL -o SDL.tar.gz \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          tar xzf SDL.tar.gz
+          cmake -S "SDL3-${SDL_VERSION}" -B SDL-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF
+          cmake --build SDL-build --parallel
+          sudo cmake --install SDL-build
+          sudo ldconfig
+
+      - name: Configure and build Velocitor
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+      - name: Assemble the AppDir
+        run: |
+          mkdir -p AppDir/usr/bin
+          cp -r assets AppDir/assets
+          cp src/version.txt AppDir/version.txt
+          cp src/version.txt AppDir/usr/bin/version.txt
+          install -m 755 packaging/AppRun AppDir/AppRun
+
+      - name: Build the AppImage
+        run: |
+          mkdir .tools
+          curl -fL -o .tools/linuxdeploy.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x .tools/linuxdeploy.AppImage
+          VERSION="${GITHUB_REF_NAME}" .tools/linuxdeploy.AppImage --appimage-extract-and-run \
+            --appdir AppDir \
+            -e build/velocitor \
+            -d packaging/velocitor.desktop \
+            -i packaging/velocitor.png \
+            --output appimage
+          APPIMAGE_NAME="velocitor-${GITHUB_REF_NAME//./}.appimage"
+          mv ./*.AppImage "${APPIMAGE_NAME}"
+          echo "APPIMAGE_NAME=${APPIMAGE_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload the AppImage as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APPIMAGE_NAME }}
+          path: ${{ env.APPIMAGE_NAME }}
+
+      - name: Create the release and attach the AppImage
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" \
+            --title "${GITHUB_REF_NAME}" --generate-notes \
+            || gh release upload "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
