@@ -131,6 +131,16 @@ int main(int argc, char **argv)
     }
     TvEffects *effects = tv_effects_load("TV/STARTUP.POD", "TV/CDROM.POD", renderer, terrain);
     CHECK(effects);
+    CHECK(tv_effects_has_clouds(effects));
+    /* Space levels give the game data STARS.VOX instead of a sky map: the
+       game data gives them no cloud deck. */
+    terrain->star_sky = 1;
+    {
+        TvEffects *space = tv_effects_load("TV/STARTUP.POD", "TV/CDROM.POD", renderer, terrain);
+        CHECK(space && !tv_effects_has_clouds(space));
+        tv_effects_free(space);
+    }
+    terrain->star_sky = 0;
     CHECK(begin(renderer, &camera) && finish(renderer, &camera, background));
     tv_effects_add(effects, &impact);
     tv_effects_step(effects, .2);

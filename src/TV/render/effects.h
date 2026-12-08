@@ -19,6 +19,9 @@ int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer,
                     const TvFlightCamera *camera, int clouds);
 int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
                           const TvFighterShot *shot, const TvTerrain *terrain);
+/* True when the level's game data provides a cloud deck: space levels with a
+   star sky have none. */
+int tv_effects_has_clouds(const TvEffects *effects);
 void tv_effects_free(TvEffects *effects);
 
 #endif

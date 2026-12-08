@@ -57,6 +57,10 @@ Player energy bolts and enemy shots use particles synchronized with the
 gameplay projectiles; missiles retain their models with particle exhaust.
 The outdoor GPU path blends them against scene depth without writing depth,
 after ambient occlusion and fog (the particles themselves are not fogged).
+The outdoor cloud deck follows the game data: levels whose descriptor names
+a sky map (SKY.RAW, NEWSKY.RAW or CLOUDX.RAW) get the deck, while levels
+with the STARS.VOX star sky (the alien, asteroid, mine and Geiger worlds)
+have no atmosphere and no deck.
 Tunnel and software rendering retain their existing sliced/ordered paths.
 Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
 only tiles in the terrain window are submitted. Original terrain, caves and the

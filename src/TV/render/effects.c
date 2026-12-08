@@ -128,7 +128,8 @@ done:
 /* The cloud texture stores a density ramp in palette indices 240-254; the
    game palettes leave those entries black because the engine blended the
    ramp itself. The ramp therefore becomes the alpha of a white puff. */
-static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *renderer)
+static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *renderer,
+                      const TvTerrain *terrain)
 {
     /* One 512x512 density map covers the entire map with unique clouds: the
        64x64 CLOUDX.RAW noise tiled 8x8, blurred far past the tile size (the
@@ -143,6 +144,9 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     unsigned char density[512 * 512], blurred[512 * 512], low = 255, high = 0;
     size_t i;
     int x, y, k, pass, tx, ty, ok = 0;
+    /* Space levels give the game data STARS.VOX instead of a sky map: they
+       have no atmosphere and no cloud deck. */
+    if (terrain->star_sky) return 1;
     if (!tv_pod_read(archive, &pod)) {
         fprintf(stderr, "Cannot open cloud archive: %s\n", archive); goto done;
     }
@@ -337,7 +341,7 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     } else if (!load_frames(effects, startup, renderer, terrain)) {
         fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
     }
-    if (archive && !load_cloud(effects, archive, renderer))
+    if (archive && !load_cloud(effects, archive, renderer, terrain))
         fprintf(stderr, "Cloud layer unavailable; continuing without clouds\n");
     surface = SDL_CreateSurface(64 * PARTICLE_SPRITES, 64, SDL_PIXELFORMAT_RGBA32);
     if (!surface) goto fail;
@@ -604,6 +608,7 @@ static int draw_clouds(const TvEffects *effects, SDL_Renderer *renderer,
                        const TvFlightCamera *camera)
 {
     int gx, gz, sx, sz;
+    if (!effects->cloud) return 1;
     for (gx = 0; gx < TV_CLOUD_CELLS; ++gx) for (gz = 0; gz < TV_CLOUD_CELLS; ++gz) {
         double x = camera->x + remainder(gx * TV_CLOUD_TILE - camera->x, 256);
         double z = camera->z + remainder(gz * TV_CLOUD_TILE - camera->z, 256);
@@ -648,6 +653,11 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
     PhotexParticle particles[2];
     enemy_particles(shot, terrain, particles);
     return draw_particles(effects, renderer, camera, particles, SDL_arraysize(particles), NULL, 0);
+}
+
+int tv_effects_has_clouds(const TvEffects *effects)
+{
+    return effects && effects->cloud != NULL;
 }
 
 void tv_effects_free(TvEffects *effects)
