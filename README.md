@@ -90,7 +90,7 @@ the original game.
 
 I am still experimenting with how i want the game to work and look. For the first versions i replaced the menu with a more modern look.
 With the new version i used a modified version of the original menu but upscaled for higher resolutions. 
-I am still working on the explosions, i tried replacing them using my own particle system but it did not work out. 
+The original explosions are replaced with explosions i created with blender. 
 I now only use my own particle system for the shooting effect but the original explosions for now.
 
 **Saving, loading saved games and high scores are not available yet.**

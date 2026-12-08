@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Velocitor
+Comment=Terminal Velocity re-implementation for modern systems
+Exec=velocitor
+Icon=velocitor
+Categories=Game;ActionGame;
+Keywords=flight;shooter;arcade;simulator;
+Terminal=false
+StartupWMClass=velocitor

@@ -137,6 +137,7 @@ set(VELOCITOR_SOURCES
     src/TV/gameplay/tunnel_flight.c
     src/TV/render/cinematic.c
     src/TV/render/effects.c
+    src/TV/render/explosion_frames.c
     src/TV/render/model_render.c
     src/TV/render/player_weapon.c
     src/TV/ui/frontend.c
@@ -216,7 +217,8 @@ target_sources(game_combat_test PRIVATE src/TV/gameplay/enemy_shots.c src/TV/gam
     src/TV/gameplay/fighter.c src/TV/gameplay/cave.c)
 target_link_libraries(game_combat_test PRIVATE tvgame)
 add_test(NAME game_combat_test COMMAND game_combat_test)
-add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c src/TV/render/effects.c)
+add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c src/TV/render/effects.c
+    src/TV/render/explosion_frames.c)
 target_link_libraries(effects_test PRIVATE tvdata tvtexture photex_particles PkgConfig::SDL3 m)
 add_test(NAME effects_test COMMAND effects_test)
 set_tests_properties(effects_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

@@ -1,4 +1,6 @@
 TV/*
 build/
 velocitor*
+!packaging/velocitor.desktop
+!packaging/velocitor.png
 *.webm

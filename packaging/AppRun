@@ -1,0 +1,41 @@
+#!/bin/sh
+# AppRun for the Velocitor AppImage.
+#
+# The engine resolves every data path relative to the current working
+# directory: the bundled "assets/" folder, "version.txt" and the
+# user-provided "TV/" game data. An AppImage mount is read-only, so this
+# script assembles a small writable workspace of symlinks and starts the
+# game from there:
+#
+#   assets/     -> bundled inside the AppImage
+#   version.txt -> bundled inside the AppImage
+#   TV/         -> user-provided game data, looked up in this order:
+#                  1. $VELOCITOR_TV_DIR (when set)
+#                  2. the directory the AppImage was started from
+#                  3. the directory that contains the AppImage
+set -e
+
+APPDIR="$(dirname "$(readlink -f "$0")")"
+
+WORK="${XDG_CACHE_HOME:-$HOME/.cache}/Velocitor/run"
+mkdir -p "$WORK"
+
+ln -sfn "$APPDIR/assets" "$WORK/assets"
+ln -sfn "$APPDIR/version.txt" "$WORK/version.txt"
+
+TV_SOURCE=""
+if [ -n "$VELOCITOR_TV_DIR" ] && [ -d "$VELOCITOR_TV_DIR" ]; then
+    TV_SOURCE="$VELOCITOR_TV_DIR"
+elif [ -d "$PWD/TV" ]; then
+    TV_SOURCE="$PWD/TV"
+elif [ -n "$APPIMAGE" ] && [ -d "$(dirname "$APPIMAGE")/TV" ]; then
+    TV_SOURCE="$(dirname "$APPIMAGE")/TV"
+fi
+if [ -n "$TV_SOURCE" ]; then
+    ln -sfn "$TV_SOURCE" "$WORK/TV"
+else
+    rm -f "$WORK/TV"
+fi
+
+cd "$WORK"
+exec "$APPDIR/usr/bin/velocitor" "$@"

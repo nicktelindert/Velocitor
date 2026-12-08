@@ -877,6 +877,33 @@ fail:
     return NULL;
 }
 
+SDL_Surface *tv_surface_from_png(const char *path)
+{
+    png_image image = {0};
+    SDL_Surface *surface = NULL;
+    image.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_file(&image, path)) {
+        fprintf(stderr, "Cannot read %s: %s\n", path, image.message);
+        png_image_free(&image);
+        return NULL;
+    }
+    surface = SDL_CreateSurface(image.width, image.height, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        fprintf(stderr, "Cannot allocate surface for %s: %s\n", path, SDL_GetError());
+        png_image_free(&image);
+        return NULL;
+    }
+    image.format = PNG_FORMAT_RGBA;
+    if (!png_image_finish_read(&image, NULL, surface->pixels, surface->pitch, NULL)) {
+        fprintf(stderr, "Cannot decode %s: %s\n", path, image.message);
+        SDL_DestroySurface(surface);
+        png_image_free(&image);
+        return NULL;
+    }
+    png_image_free(&image);
+    return surface;
+}
+
 void tv_texture_shutdown(void)
 {
     while (state.pairs) tv_texture_destroy(state.pairs->original);

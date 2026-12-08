@@ -1,5 +1,6 @@
 #include <SDL3/SDL_main.h>
 #include "effects.h"
+#include "explosion_frames.h"
 #include "particle.h"
 #include "render_readback.h"
 #include "tv_data.h"
@@ -75,6 +76,29 @@ int main(int argc, char **argv)
     photex_particles_clear(a);
     CHECK(a->count == 0);
     free(a); free(b);
+
+    /* The generated high-resolution explosion frames exist, have the expected
+       size and actually contain fire; the final frame of every animation may
+       be empty because the original animations fade out completely too. */
+    {
+        SDL_Surface **frames = tv_explosion_frames_generate();
+        CHECK(frames);
+        for (int i = 0; i < TV_EXPLOSION_KINDS * TV_EXPLOSION_FRAMES; ++i) {
+            CHECK(frames[i] && frames[i]->w == 256 && frames[i]->h == 256);
+            size_t opaque = 0;
+            const unsigned char *pixels = frames[i]->pixels;
+            for (size_t j = 0; j < (size_t)frames[i]->w * frames[i]->h; ++j)
+                if (pixels[4 * j + 3]) ++opaque;
+            if (i % TV_EXPLOSION_FRAMES == TV_EXPLOSION_FRAMES - 1) {
+                if (opaque) fprintf(stderr, "frame %d unexpectedly opaque: %zu\n", i, opaque);
+                CHECK(opaque == 0);
+            } else {
+                if (opaque <= 100) fprintf(stderr, "frame %d too dim: %zu\n", i, opaque);
+                CHECK(opaque > 100);
+            }
+        }
+        tv_explosion_frames_free(frames);
+    }
 
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     if (gpu) {

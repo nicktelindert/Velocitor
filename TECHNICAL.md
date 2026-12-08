@@ -43,6 +43,16 @@ GPU object models are submitted once per object within the terrain window;
 the depth buffer handles terrain occlusion. The software path retains tile slicing.
 Explosion particles use the reusable simulation in `src/photex/particle/`;
 procedural animated flame sprites share an atlas with the smoke and sparks.
+With enhanced textures enabled, explosions play high-resolution frames:
+each animation first tries a Blender-rendered PNG sequence in
+`assets/explosions/blast`, `assets/explosions/bigexp` or
+`assets/explosions/billow` (frames named `0000.png` upward, any count up to
+128), falling back to the 256x256 frames generated in
+`src/TV/render/explosion_frames.c` that recreate the original BLAST, BIGEX
+and BILLOW animations without upscaling the blocky 64x64 sprites; classic
+textures keep the original indexed frames. `tools/preview_explosions.c` and
+`tools/dump_explosions.c` render the generated and original frames to PNG for
+comparison.
 Player energy bolts and enemy shots use particles synchronized with the
 gameplay projectiles; missiles retain their models with particle exhaust.
 The outdoor GPU path blends them against scene depth without writing depth,
@@ -119,6 +129,23 @@ ffmpeg -n -i /path/to/video.webm -f s16le -ar 44100 -ac 2 \
   -i /path/to/audio.pcm -c:v copy -c:a libopus -b:a 128k \
   -shortest recovered.webm
 ```
+
+## Releases
+
+Tagging `main` (for example `0.3`) starts the release workflow in
+`.github/workflows/release.yml`. The workflow writes the tag into
+`src/version.txt`, commits that change back to `main` so the version stays in
+sync, builds the project on GitHub runners, packages it as an AppImage and
+attaches it to a GitHub release for the tag. The AppImage is named
+`velocitor-<tag without dots>.appimage`; tag `0.2` becomes
+`velocitor-02.appimage`.
+
+The AppImage bundles `assets/` and `version.txt` next to the executable. The
+user-provided `TV/` game data is never packaged; at startup it is picked up
+from `$VELOCITOR_TV_DIR`, the directory the AppImage was started from, or the
+directory containing the AppImage. Tag the current tip of `main`, otherwise
+the version bump cannot be pushed as a fast-forward. The build uses Ubuntu
+24.04, so the AppImage needs a similarly recent glibc on the player's system.
 
 ## Optional enhanced-texture setup
 
