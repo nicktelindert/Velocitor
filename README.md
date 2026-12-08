@@ -9,7 +9,7 @@ product endorsed by the original game's rights holders.
 
 ## Gameplay
 
-[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=nKZ54SLXNcw).
+[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=ljVVhmUBPt8&list=PLdHwmn0dPJMU).
 
 ## Screenshots
 
