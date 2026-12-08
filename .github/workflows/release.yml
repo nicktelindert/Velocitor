@@ -46,7 +46,8 @@ jobs:
             build-essential cmake ninja-build pkg-config file \
             libopenmpt-dev libfreetype-dev libpng-dev libvulkan-dev glslang-tools \
             libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxss-dev libxkbcommon-dev \
+            libxi-dev libxss-dev libxtst-dev libxrender-dev libxinerama-dev \
+            libxkbcommon-dev \
             libwayland-dev libegl-dev libgl-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
 
