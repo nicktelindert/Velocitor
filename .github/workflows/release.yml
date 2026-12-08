@@ -91,6 +91,26 @@ jobs:
           cp src/version.txt AppDir/usr/bin/version.txt
           install -m 755 packaging/AppRun AppDir/AppRun
 
+      # Bundles the optional AI upscaling component so enhanced textures work
+      # out of the box. tools/install_ai.cmake verifies the pinned Upscayl
+      # runtime (AGPL-3.0) and ClearRealityV1 model (Apache-2.0 per the
+      # author's model card) and converts the model with pnnx. The game still
+      # asks for consent at startup. See THIRD_PARTY_NOTICES.md first.
+      - name: Bundle the AI upscaling component
+        run: |
+          curl -fL -o pnnx.zip \
+            "https://github.com/pnnx/pnnx/releases/download/${PNNX_VERSION}/pnnx-${PNNX_VERSION}-linux.zip"
+          unzip -q pnnx.zip
+          chmod +x "pnnx-${PNNX_VERSION}-linux/pnnx"
+          curl -fL -o upscayl.zip \
+            "https://github.com/upscayl/upscayl-ncnn/releases/download/20251207-174704/upscayl-bin-20251207-174704-linux.zip"
+          cmake -DARCHIVE=upscayl.zip \
+            -DPNNX="$PWD/pnnx-${PNNX_VERSION}-linux/pnnx" \
+            -DDESTINATION="$PWD/AppDir" \
+            -P tools/install_ai.cmake
+        env:
+          PNNX_VERSION: 20261020
+
       - name: Build the AppImage
         run: |
           mkdir .tools

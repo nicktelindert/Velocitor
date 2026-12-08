@@ -149,10 +149,12 @@ the version bump cannot be pushed as a fast-forward. The build uses Ubuntu
 
 ## Optional enhanced-texture setup
 
-The game does not download the runtime or model. The installer uses a pinned
-Upscayl runtime and ClearRealityV1 model, preserves provenance/notices and
-converts locally using pnnx. Review their [licensing caveats](THIRD_PARTY_NOTICES.md)
-before redistributing anything.
+Release AppImages bundle the pinned Upscayl runtime and ClearRealityV1 model
+so enhanced textures work out of the box; the game still asks for consent at
+startup. Source builds do not include the component. The installer uses the
+pinned runtime and model, preserves provenance/notices and converts locally
+using pnnx. Review their [licensing caveats](THIRD_PARTY_NOTICES.md) before
+redistributing anything.
 
 Download `upscayl-bin-20251207-174704-linux.zip` from the
 [official release](https://github.com/upscayl/upscayl-ncnn/releases/tag/20251207-174704).

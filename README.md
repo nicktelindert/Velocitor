@@ -72,11 +72,13 @@ If your shields run out, **Game Over** lets you retry the level.
 **Options** lets you adjust music and sound effects separately, switch between
 fullscreen and windowed play, and select **Original** or **Enhanced** textures.
 
-Original textures work without additional downloads. Enhanced textures require
-an optional, separately installed AI enhancement component and your permission
-to use it. Processing happens on your own computer; game textures are not
-uploaded. First-time preparation can take several minutes and can be cancelled.
-Your original game files are never modified.
+Original textures work without additional downloads. Enhanced textures use an
+optional AI enhancement component, which is already included in the release
+AppImage; the game asks for your permission before using it. When building
+from source, install the component yourself with the
+[technical notes](TECHNICAL.md). Processing happens on your own computer;
+game textures are not uploaded. First-time preparation can take several
+minutes and can be cancelled. Your original game files are never modified.
 
 The texture choice is remembered between launches. Other options currently last
 only for the running session.
