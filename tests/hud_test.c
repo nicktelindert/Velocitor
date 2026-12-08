@@ -46,6 +46,12 @@ int main(int argc, char **argv)
     hud.bar = SDL_CreateTextureFromSurface(renderer, bar);
     CHECK(hud.bar != NULL);
     CHECK(SDL_FillSurfaceRect(bar, NULL, SDL_MapSurfaceRGBA(bar, 255, 255, 255, 255)));
+    /* The radar dial is a transparent hole in the real status bar; the radar
+       content is drawn under it. */
+    {
+        SDL_Rect hole = {254, 7, 57, 47};
+        CHECK(SDL_FillSurfaceRect(bar, &hole, SDL_MapSurfaceRGBA(bar, 0, 0, 0, 0)));
+    }
     hud.nav_texture = SDL_CreateTextureFromSurface(renderer, bar);
     CHECK(hud.nav_texture != NULL);
     hud.nav_model = (TvModel){.scale = 26, .vertices = vertices, .vertex_count = 3,

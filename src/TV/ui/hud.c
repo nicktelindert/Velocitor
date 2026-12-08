@@ -1,6 +1,5 @@
 #include "hud.h"
 #include "tv_data.h"
-#include "texture.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -67,86 +66,40 @@ TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
         fprintf(stderr, "Unexpected HUD radar background\n");
         goto fail;
     }
-    queue[last++] = 31 * HUD_WIDTH + 282;
-    radar[queue[0]] = 1;
-    while (first < last) {
-        int pos = queue[first++], px = pos % HUD_WIDTH, py = pos / HUD_WIDTH;
-        const int ox[4] = {-1, 1, 0, 0}, oy[4] = {0, 0, -1, 1};
-        int direction;
-        for (direction = 0; direction < 4; ++direction) {
-            int nx = px + ox[direction], ny = py + oy[direction], n;
-            if (nx < 254 || nx >= 311 || ny < 7 || ny >= 54) continue;
-            n = ny * HUD_WIDTH + nx;
-            if (!radar[n] && pixels[n] == 0) {
-                radar[n] = 1;
-                queue[last++] = n;
-            }
+    /* The dial interior stays transparent: the radar content is drawn first
+       and the status bar goes over it, so only the dial shows through. */
+    (void)queue;
+    (void)first;
+    (void)last;
+    (void)radar;
+    /* The bar stays at its original resolution: ClearReality is tuned for
+       terrain textures and distorts the pixel art of the HUD, so the GPU
+       scales the crisp 1x texture instead. */
+    surface = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        fprintf(stderr, "Cannot allocate HUD surface: %s\n", SDL_GetError());
+        goto fail;
+    }
+    for (y = 0; y < HUD_HEIGHT; ++y) {
+        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
+        for (x = 0; x < HUD_WIDTH; ++x) {
+            int source_x = x == 0 ? 1 : x;
+            unsigned index = pixels[y * HUD_WIDTH + source_x];
+            row[4 * x] = hud->palette[index * 3];
+            row[4 * x + 1] = hud->palette[index * 3 + 1];
+            row[4 * x + 2] = hud->palette[index * 3 + 2];
+            row[4 * x + 3] = index ? 255 : 0;
         }
     }
-    for (y = 0; y < HUD_HEIGHT; ++y)
-        for (x = 0; x < HUD_WIDTH; ++x)
-            if (radar[y * HUD_WIDTH + x]) pixels[y * HUD_WIDTH + x] = 44;
-    if (tv_texture_available()) {
-        /* The ClearReality pipeline turns the indexed bar into a 4x RGBA
-           texture; index 0 stays transparent. */
-        unsigned char *enhanced = tv_texture_enhance(pixels, HUD_WIDTH, HUD_HEIGHT,
-                                                     hud->palette, 0);
-        if (enhanced) {
-            for (y = 0; y < HUD_HEIGHT; ++y)
-                for (x = 0; x < HUD_WIDTH; ++x)
-                    if (!pixels[y * HUD_WIDTH + x]) {
-                        int ex, ey;
-                        for (ey = 0; ey < 4; ++ey)
-                            for (ex = 0; ex < 4; ++ex)
-                                enhanced[((y * 4 + ey) * HUD_WIDTH * 4 + x * 4 + ex) * 4 + 3] = 0;
-                    }
-            hud->bar_width = HUD_WIDTH * 4;
-            hud->bar_height = HUD_HEIGHT * 4;
-            surface = SDL_CreateSurfaceFrom(hud->bar_width, hud->bar_height,
-                                            SDL_PIXELFORMAT_RGBA32, enhanced,
-                                            hud->bar_width * 4);
-            if (!surface) {
-                fprintf(stderr, "Cannot allocate upscaled HUD surface: %s\n", SDL_GetError());
-                free(enhanced);
-                goto fail;
-            }
-            hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
-            SDL_DestroySurface(surface);
-            surface = NULL;
-            free(enhanced);
-            if (!hud->bar) {
-                fprintf(stderr, "Cannot create upscaled HUD texture: %s\n", SDL_GetError());
-                goto fail;
-            }
-        }
-    }
+    hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_DestroySurface(surface);
+    surface = NULL;
     if (!hud->bar) {
-        surface = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
-        if (!surface) {
-            fprintf(stderr, "Cannot allocate HUD surface: %s\n", SDL_GetError());
-            goto fail;
-        }
-        for (y = 0; y < HUD_HEIGHT; ++y) {
-            unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-            for (x = 0; x < HUD_WIDTH; ++x) {
-                int source_x = x == 0 ? 1 : x;
-                unsigned index = pixels[y * HUD_WIDTH + source_x];
-                row[4 * x] = hud->palette[index * 3];
-                row[4 * x + 1] = hud->palette[index * 3 + 1];
-                row[4 * x + 2] = hud->palette[index * 3 + 2];
-                row[4 * x + 3] = index ? 255 : 0;
-            }
-        }
-        hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
-        SDL_DestroySurface(surface);
-        surface = NULL;
-        if (!hud->bar) {
-            fprintf(stderr, "Cannot create HUD texture: %s\n", SDL_GetError());
-            goto fail;
-        }
-        hud->bar_width = HUD_WIDTH;
-        hud->bar_height = HUD_HEIGHT;
+        fprintf(stderr, "Cannot create HUD texture: %s\n", SDL_GetError());
+        goto fail;
     }
+    hud->bar_width = HUD_WIDTH;
+    hud->bar_height = HUD_HEIGHT;
     if (!SDL_SetTextureBlendMode(hud->bar, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(hud->bar, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot prepare HUD texture: %s\n", SDL_GetError());
@@ -331,11 +284,6 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         view.k = width / (float)HUD_WIDTH;
         view.x = 0;
         view.y = 0;
-        {
-            SDL_FRect dst = {0, 0, width, HUD_HEIGHT * view.k};
-            HUD_STEP(1);
-            if (!SDL_RenderTexture(renderer, hud->bar, NULL, &dst)) goto error;
-        }
     }
     has_target = state->waypoint < state->mission->waypoint_count
                   && tv_route_target_position(&state->mission->waypoints[state->waypoint],
@@ -345,6 +293,62 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         target_x = state->tunnel_exit_x;
         target_y = state->tunnel_exit_y;
         target_z = state->tunnel_exit_z;
+    }
+    /* The radar content is drawn first: the status bar goes over it, so only
+       the dial interior shows through the transparent hole in the bitmap. */
+    {
+        SDL_FRect dial = {bar_x(&view, 254), bar_y(&view, 7), 57 * view.k, 47 * view.k};
+        HUD_STEP(1);
+        if (!color(hud, renderer, 44) || !SDL_RenderFillRect(renderer, &dial)) goto error;
+    }
+    if (has_target) {
+        double dx = target_x - state->player->x;
+        double dz = target_z - state->player->z;
+        double bearing;
+        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
+        bearing = atan2(dx, dz) - state->player->yaw;
+        HUD_STEP(2);
+        if (!nav_marker(hud, renderer, &view, bearing)) goto error;
+    }
+    HUD_STEP(3);
+    for (i = 0; !state->tunnel_active && i < state->objects->object_count; ++i) {
+        const TvObject *obj = &state->objects->objects[i];
+        const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
+        double dx, dz, dy, right, forward;
+        int bx, by, j;
+        if (obj->strength <= 0 || obj->destroyed || (def->logic != 7 && def->logic != 10)) continue;
+        dx = tv_world_offset_to_map(obj->x, def->offset_x);
+        dz = tv_world_offset_to_map(obj->z, def->offset_z);
+        dy = obj->y / 1048576.0;
+        if (state->fighters && state->fighters[i].enabled) {
+            dx = state->fighters[i].x; dz = state->fighters[i].z; dy = state->fighters[i].y;
+        } else if (state->tanks && state->tanks[i].pose.enabled) {
+            dx = state->tanks[i].pose.x; dz = state->tanks[i].pose.z; dy = state->tanks[i].pose.y;
+        }
+        dx = wrap_delta(dx - state->player->x); dz = wrap_delta(dz - state->player->z);
+        right = dx * cos(state->player->yaw) - dz * sin(state->player->yaw);
+        forward = dx * sin(state->player->yaw) + dz * cos(state->player->yaw);
+        bx = (int)lround(282 + right * 57 / 8);
+        by = (int)lround(30 - forward * 47 / 8);
+        if (fabs(right) >= 3.5 || fabs(forward) >= 3.5
+            || pow((bx - 282) / 24.0, 2) + pow((by - 30) / 19.0, 2) > 0.85) continue;
+        /* The original blips have a black outline: a plus for objects at or
+           above the player's height, a dash for those below. */
+        int above = dy >= state->player->y;
+        if (!color(hud, renderer, 0)) goto error;
+        for (j = -2; j <= 2; ++j) if (!pixel(renderer, &view, bx + j, by)) goto error;
+        if (above)
+            for (j = -2; j <= 2; ++j) if (!pixel(renderer, &view, bx, by + j)) goto error;
+        if (!color(hud, renderer, def->logic == 7 ? 148 : 63)) goto error;
+        for (j = -1; j <= 1; ++j) if (!pixel(renderer, &view, bx + j, by)) goto error;
+        if (above)
+            for (j = -1; j <= 1; ++j) if (!pixel(renderer, &view, bx, by + j)) goto error;
+    }
+    /* The status bar over the radar content. */
+    {
+        SDL_FRect dst = {0, 0, width, HUD_HEIGHT * view.k};
+        HUD_STEP(4);
+        if (!SDL_RenderTexture(renderer, hud->bar, NULL, &dst)) goto error;
     }
     length = state->health->shields * 73 / 65536;
     for (x = 0; x < length;) {
@@ -384,16 +388,12 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         double dz = target_z - state->player->z;
         double dy = (waypoint->type == 1 || state->tunnel_active) ? target_y - state->player->y : 0;
         static const char *names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
-        double bearing;
         if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
-        bearing = atan2(dx, dz) - state->player->yaw;
         snprintf(buf, sizeof(buf), "%.0f", 16 * hypot(hypot(dx, dz), dy));
         if (!bar_text(renderer, &view, 56, 17, buf)
             || !bar_text(renderer, &view, 52, 28,
                          waypoint->type >= 0 && waypoint->type <= 6 ? names[waypoint->type] : "---"))
             goto error;
-        HUD_STEP(5);
-        if (!nav_marker(hud, renderer, &view, bearing)) goto error;
     } else {
         if (!bar_text(renderer, &view, 56, 17, "---")
             || !bar_text(renderer, &view, 52, 28, "---")) goto error;
@@ -411,34 +411,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         if (!bar_text(renderer, &view, 153, 6, guns[state->weapon->selected])
             || !bar_text(renderer, &view, 131, 17, buf)) goto error;
     }
-    HUD_STEP(6);
-    for (i = 0; !state->tunnel_active && i < state->objects->object_count; ++i) {
-        const TvObject *obj = &state->objects->objects[i];
-        const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
-        double dx, dz, dy, right, forward;
-        int bx, by, j;
-        if (obj->strength <= 0 || obj->destroyed || (def->logic != 7 && def->logic != 10)) continue;
-        dx = tv_world_offset_to_map(obj->x, def->offset_x);
-        dz = tv_world_offset_to_map(obj->z, def->offset_z);
-        dy = obj->y / 1048576.0;
-        if (state->fighters && state->fighters[i].enabled) {
-            dx = state->fighters[i].x; dz = state->fighters[i].z; dy = state->fighters[i].y;
-        } else if (state->tanks && state->tanks[i].pose.enabled) {
-            dx = state->tanks[i].pose.x; dz = state->tanks[i].pose.z; dy = state->tanks[i].pose.y;
-        }
-        dx = wrap_delta(dx - state->player->x); dz = wrap_delta(dz - state->player->z);
-        right = dx * cos(state->player->yaw) - dz * sin(state->player->yaw);
-        forward = dx * sin(state->player->yaw) + dz * cos(state->player->yaw);
-        bx = (int)lround(282 + right * 57 / 8);
-        by = (int)lround(30 - forward * 47 / 8);
-        if (fabs(right) >= 3.5 || fabs(forward) >= 3.5
-            || pow((bx - 282) / 24.0, 2) + pow((by - 30) / 19.0, 2) > 0.85) continue;
-        if (!color(hud, renderer, def->logic == 7 ? 148 : 63)) goto error;
-        for (j = -1; j <= 1; ++j) if (!pixel(renderer, &view, bx + j, by)) goto error;
-        if (dy >= state->player->y)
-            for (j = -1; j <= 1; ++j) if (!pixel(renderer, &view, bx, by + j)) goto error;
-    }
-    HUD_STEP(7);
+    HUD_STEP(5);
     if (!state->tunnel_active && state->waypoint < state->mission->waypoint_count) {
         const TvWaypoint *waypoint = &state->mission->waypoints[state->waypoint];
         if (waypoint->type == 5 && waypoint->boss_id >= 0

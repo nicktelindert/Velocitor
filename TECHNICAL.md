@@ -61,9 +61,12 @@ The outdoor cloud deck follows the game data: levels whose descriptor names
 a sky map (SKY.RAW, NEWSKY.RAW or CLOUDX.RAW) get the deck, while levels
 with the STARS.VOX star sky (the alien, asteroid, mine and Geiger worlds)
 have no atmosphere and no deck. The flight HUD is the original STATBAR
-status bar from the startup archive, upscaled through the enhanced texture
-pipeline and stretched over the full window width at the top of the screen;
-the boss gauge is the original paintBossBar (a palette-8 box around the
+status bar from the startup archive, stretched over the full window width
+at the top of the screen; it stays at its original resolution because
+ClearReality distorts the pixel art. The radar content (the dial fill, the
+navtarg marker and the outlined blips) is drawn first and the status bar
+goes over it, so only the dial interior shows through the transparent hole.
+The boss gauge is the original paintBossBar (a palette-8 box around the
 label and the dithered 0x68 ramp) at the bottom of the view while the
 route's point is type 5.
 Tunnel and software rendering retain their existing sliced/ordered paths.

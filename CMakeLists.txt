@@ -237,7 +237,7 @@ target_link_libraries(tunnel_flight_test PRIVATE tvgame tvtexture PkgConfig::SDL
 add_test(NAME tunnel_flight_test COMMAND tunnel_flight_test)
 set_tests_properties(tunnel_flight_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(hud_test tests/hud_test.c src/TV/gameplay/route.c)
-target_link_libraries(hud_test PRIVATE tvgame tvtexture PkgConfig::SDL3 m)
+target_link_libraries(hud_test PRIVATE tvgame PkgConfig::SDL3 m)
 add_test(NAME hud_test COMMAND hud_test)
 set_tests_properties(hud_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(notice_test tests/notice_test.c)
