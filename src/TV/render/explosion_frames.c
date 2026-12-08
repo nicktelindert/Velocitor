@@ -211,6 +211,22 @@ static void render_frame(int kind, int frame, unsigned char *pixels)
     }
 }
 
+SDL_Surface **tv_explosion_frames_generate_kind(int kind)
+{
+    SDL_Surface **frames = malloc(TV_EXPLOSION_FRAMES * sizeof(*frames));
+    if (!frames) return NULL;
+    for (int i = 0; i < TV_EXPLOSION_FRAMES; ++i) {
+        frames[i] = SDL_CreateSurface(SIZE, SIZE, SDL_PIXELFORMAT_RGBA32);
+        if (!frames[i]) {
+            for (int j = 0; j < i; ++j) SDL_DestroySurface(frames[j]);
+            free(frames);
+            return NULL;
+        }
+        render_frame(kind, i, frames[i]->pixels);
+    }
+    return frames;
+}
+
 SDL_Surface **tv_explosion_frames_generate(void)
 {
     int count = TV_EXPLOSION_KINDS * TV_EXPLOSION_FRAMES, made = 0;

@@ -43,9 +43,13 @@ GPU object models are submitted once per object within the terrain window;
 the depth buffer handles terrain occlusion. The software path retains tile slicing.
 Explosion particles use the reusable simulation in `src/photex/particle/`;
 procedural animated flame sprites share an atlas with the smoke and sparks.
-With enhanced textures enabled, explosions play 256x256 frames generated in
-`src/TV/render/explosion_frames.c` that recreate the original BLAST, BIGEX and
-BILLOW animations without upscaling the blocky 64x64 sprites; classic
+With enhanced textures enabled, explosions play high-resolution frames:
+each animation first tries a Blender-rendered PNG sequence in
+`assets/explosions/blast`, `assets/explosions/bigexp` or
+`assets/explosions/billow` (frames named `0000.png` upward, any count up to
+128), falling back to the 256x256 frames generated in
+`src/TV/render/explosion_frames.c` that recreate the original BLAST, BIGEX
+and BILLOW animations without upscaling the blocky 64x64 sprites; classic
 textures keep the original indexed frames. `tools/preview_explosions.c` and
 `tools/dump_explosions.c` render the generated and original frames to PNG for
 comparison.

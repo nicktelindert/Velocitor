@@ -26,6 +26,8 @@ int tv_texture_terrain_detail(const TvTerrain *terrain, size_t index, unsigned c
 unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int wrap);
+/* Owned RGBA32 surface decoded from a PNG file, or NULL with a message. */
+SDL_Surface *tv_surface_from_png(const char *path);
 int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced);
 SDL_Texture *tv_texture_resolve(SDL_Texture *original);
 void tv_texture_destroy(SDL_Texture *original);

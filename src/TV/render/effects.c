@@ -10,14 +10,34 @@
 #include <string.h>
 
 /* Explosions play as camera-facing billboards: BLAST for air impacts, BIGEX
-   for ground impacts and BILLOW for organic targets, each sixteen frames.
-   With enhanced textures the frames are generated at 256x256 by
-   explosion_frames.c, recreating the original animations smoothly instead of
-   upscaling the blocky 64x64 sprites from STARTUP.POD; classic textures keep
-   the original indexed frames. Projectile trails keep the procedural glow
-   sprites introduced with the particle system. */
-enum { FRAMES = 16, EFFECT_LIMIT = 16,
+   for ground impacts and BILLOW for organic targets. With enhanced textures
+   every animation is either a Blender-rendered PNG sequence from
+   explosion_frame_dirs (any frame count) or, when that directory is absent,
+   the procedural 256x256 frames of explosion_frames.c; classic textures keep
+   the original sixteen indexed 64x64 frames from STARTUP.POD. Projectile
+   trails keep the procedural glow sprites introduced with the particle
+   system. */
+enum { EFFECT_LIMIT = 16,
        FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
+
+/* Blender art directories holding frames named 0000.png, 0001.png, ...
+   without gaps; a missing or empty directory keeps the procedural
+   animation for that kind. */
+static const char *const explosion_frame_dirs[TV_EXPLOSION_KINDS] = {
+    "assets/explosions/blast", "assets/explosions/bigexp", "assets/explosions/billow"
+};
+
+static int impact_kind(TvImpactType type)
+{
+    return type == TV_IMPACT_GROUND ? 1 : type == TV_IMPACT_BILLOW ? 2 : 0;
+}
+
+/* Playback seconds per animation: ground blasts burn longer, weapon hits
+   flash by. */
+static double explosion_duration(int kind, TvImpactType type)
+{
+    return kind == 1 ? 1.5 : type == TV_IMPACT_HIT ? 0.5 : 1.0;
+}
 
 /* The cloud deck: the original tiled CLOUDX.RAW over a plane at a fixed
    altitude so the map edges disappear once the player climbs above it. The
@@ -35,7 +55,9 @@ typedef struct {
 } Explosion;
 
 struct TvEffects {
-    SDL_Texture *frames[3][FRAMES];
+    SDL_Texture *frames[TV_EXPLOSION_KINDS][TV_EXPLOSION_MAX_FRAMES];
+    int frame_count[TV_EXPLOSION_KINDS];
+    int classic_frames; /* the original sprites are drawn with a vertical flip */
     Explosion explosions[EFFECT_LIMIT];
     PhotexParticles projectiles;
     SDL_Texture *sprite;
@@ -79,7 +101,7 @@ static int load_frames(TvEffects *effects, const char *path, SDL_Renderer *rende
     if (!tv_pod_read(path, &pod)) {
         fprintf(stderr, "Cannot open explosion archive: %s\n", path); return 0;
     }
-    for (kind = 0; kind < 3; ++kind) for (i = 0; i < FRAMES; ++i) {
+    for (kind = 0; kind < TV_EXPLOSION_KINDS; ++kind) for (i = 0; i < TV_EXPLOSION_FRAMES; ++i) {
         char name[33];
         const TvPodEntry *entry;
         snprintf(name, sizeof(name), "ART\\%s%d.RAW", names[kind], i + 1);
@@ -93,7 +115,9 @@ static int load_frames(TvEffects *effects, const char *path, SDL_Renderer *rende
         if (!effects->frames[kind][i]) {
             fprintf(stderr, "Cannot create explosion texture: %s\n", SDL_GetError()); goto done;
         }
+        effects->frame_count[kind] = i + 1;
     }
+    effects->classic_frames = 1;
     ok = 1;
 done:
     tv_pod_free(&pod);
@@ -212,25 +236,75 @@ done:
     return ok;
 }
 
-/* The generated frames replace the originals whenever enhanced textures are
-   enabled; if generation fails the original sprites remain the fallback. */
-static int generate_frames(TvEffects *effects, SDL_Renderer *renderer)
+/* Destroy every loaded explosion frame; used before the classic fallback
+   and by tv_effects_free. */
+static void destroy_explosion_frames(TvEffects *effects)
 {
-    SDL_Surface **surfaces = tv_explosion_frames_generate();
-    int kind, i, ok = 1;
+    int kind, i;
+    for (kind = 0; kind < TV_EXPLOSION_KINDS; ++kind) {
+        for (i = 0; i < effects->frame_count[kind]; ++i)
+            if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
+        effects->frame_count[kind] = 0;
+    }
+    effects->classic_frames = 0;
+}
+
+/* Blender-rendered frames: load the numbered PNG sequence of one animation
+   kind. Returns the number of frames loaded; zero keeps the procedural
+   animation for that kind. */
+static int load_png_frames(TvEffects *effects, int kind, SDL_Renderer *renderer)
+{
+    char path[512];
+    int count = 0, width = 0, height = 0;
+    while (count < TV_EXPLOSION_MAX_FRAMES) {
+        SDL_Surface *surface;
+        SDL_Texture *texture;
+        snprintf(path, sizeof(path), "%s/%04d.png", explosion_frame_dirs[kind], count);
+        surface = tv_surface_from_png(path);
+        if (!surface) break;
+        if (count && (surface->w != width || surface->h != height))
+            fprintf(stderr, "Explosion frame %s changes size to %dx%d\n",
+                    path, surface->w, surface->h);
+        width = surface->w;
+        height = surface->h;
+        texture = tv_gpu_texture_from_surface(renderer, surface);
+        SDL_DestroySurface(surface);
+        if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)
+            || !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)) {
+            fprintf(stderr, "Cannot create explosion texture %s: %s\n", path, SDL_GetError());
+            if (texture) tv_texture_destroy(texture);
+            break;
+        }
+        effects->frames[kind][count] = texture;
+        effects->frame_count[kind] = ++count;
+    }
+    if (count == TV_EXPLOSION_MAX_FRAMES)
+        fprintf(stderr, "Explosion sequence %s stops at %d frames\n",
+                explosion_frame_dirs[kind], TV_EXPLOSION_MAX_FRAMES);
+    if (count) fprintf(stderr, "Loaded %d Blender frames from %s\n", count, explosion_frame_dirs[kind]);
+    return count;
+}
+
+/* Procedural fallback for one animation kind without Blender art. */
+static int upload_procedural_frames(TvEffects *effects, int kind, SDL_Renderer *renderer)
+{
+    SDL_Surface **surfaces = tv_explosion_frames_generate_kind(kind);
+    int i, ok = 1;
     if (!surfaces) return 0;
-    for (kind = 0; kind < 3 && ok; ++kind) for (i = 0; i < FRAMES; ++i) {
-        SDL_Texture *texture = tv_gpu_texture_from_surface(renderer, surfaces[kind * FRAMES + i]);
+    for (i = 0; i < TV_EXPLOSION_FRAMES && ok; ++i) {
+        SDL_Texture *texture = tv_gpu_texture_from_surface(renderer, surfaces[i]);
+        SDL_DestroySurface(surfaces[i]);
         if (texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)
-            && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))
+            && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)) {
             effects->frames[kind][i] = texture;
-        else ok = 0;
+            effects->frame_count[kind] = i + 1;
+        } else {
+            fprintf(stderr, "Cannot create procedural explosion texture: %s\n", SDL_GetError());
+            if (texture) tv_texture_destroy(texture);
+            ok = 0;
+        }
     }
-    tv_explosion_frames_free(surfaces);
-    if (!ok) for (kind = 0; kind < 3; ++kind) for (i = 0; i < FRAMES; ++i) {
-        if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
-        effects->frames[kind][i] = NULL;
-    }
+    free(surfaces);
     return ok;
 }
 
@@ -243,13 +317,20 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     if (!startup || !terrain) {
         fprintf(stderr, "Cannot load explosion effects\n"); goto fail;
     }
-    if (tv_texture_enabled() ? !generate_frames(effects, renderer)
-                             : !load_frames(effects, startup, renderer, terrain)) {
-        if (!tv_texture_enabled()
-            || !load_frames(effects, startup, renderer, terrain)) {
-            fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
+    if (tv_texture_enabled()) {
+        int kind, ok = 1;
+        for (kind = 0; kind < TV_EXPLOSION_KINDS && ok; ++kind)
+            if (!load_png_frames(effects, kind, renderer)
+                && !upload_procedural_frames(effects, kind, renderer)) ok = 0;
+        if (!ok) {
+            fprintf(stderr, "Cannot load enhanced explosion frames; using the originals\n");
+            destroy_explosion_frames(effects);
+            if (!load_frames(effects, startup, renderer, terrain)) {
+                fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
+            }
         }
-        fprintf(stderr, "Cannot generate explosion frames; using the originals\n");
+    } else if (!load_frames(effects, startup, renderer, terrain)) {
+        fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
     }
     if (archive && !load_cloud(effects, archive, renderer))
         fprintf(stderr, "Cloud layer unavailable; continuing without clouds\n");
@@ -319,8 +400,7 @@ void tv_effects_step(TvEffects *effects, double dt)
         Explosion *e = &effects->explosions[i];
         if (!e->active) continue;
         e->age += dt;
-        if (e->age >= (e->type == TV_IMPACT_GROUND ? 1.5
-                       : e->type == TV_IMPACT_HIT ? 0.5 : 1.0)) e->active = 0;
+        if (e->age >= explosion_duration(impact_kind(e->type), e->type)) e->active = 0;
     }
 }
 
@@ -336,11 +416,13 @@ static int draw_explosions(const TvEffects *effects, SDL_Renderer *renderer,
         const Explosion *e = &effects->explosions[i];
         TvFlightVertex vertices[4];
         double x, z, rx, ry, rz, ux, uy, uz;
-        int frame, kind;
+        int frame, kind, count;
         if (!e->active) continue;
         x = camera->x + remainder(e->x - camera->x, 256);
         z = camera->z + remainder(e->z - camera->z, 256);
-        kind = e->type == TV_IMPACT_GROUND ? 1 : e->type == TV_IMPACT_BILLOW ? 2 : 0;
+        kind = impact_kind(e->type);
+        count = effects->frame_count[kind];
+        if (count < 1) continue;
         rx = cy * e->size;
         ry = 0;
         rz = -sy * e->size;
@@ -352,10 +434,11 @@ static int draw_explosions(const TvEffects *effects, SDL_Renderer *renderer,
             double vertical = signs[j][1] + (kind == 1 ? 1 : kind == 2 ? 0.5 : 0);
             vertices[j] = (TvFlightVertex){x + signs[j][0] * rx + vertical * ux,
                 e->y + signs[j][0] * ry + vertical * uy,
-                z + signs[j][0] * rz + vertical * uz, uv[j][0], kind ? uv[j][1] : 1 - uv[j][1]};
+                z + signs[j][0] * rz + vertical * uz, uv[j][0],
+                kind || !effects->classic_frames ? uv[j][1] : 1 - uv[j][1]};
         }
-        frame = (int)(e->age * FRAMES / (kind == 1 ? 1.5 : e->type == TV_IMPACT_HIT ? 0.5 : 1.0));
-        if (frame >= FRAMES) frame = FRAMES - 1;
+        frame = (int)(e->age * count / explosion_duration(kind, e->type));
+        if (frame >= count) frame = count - 1;
         if (!tv_flight_particle_polygon(renderer, effects->frames[kind][frame], camera,
                                         vertices, 4, (SDL_Color){255, 255, 255, 255})) return 0;
     }
@@ -564,11 +647,8 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
 
 void tv_effects_free(TvEffects *effects)
 {
-    int i, kind;
     if (!effects) return;
-    for (kind = 0; kind < 3; ++kind)
-        for (i = 0; i < FRAMES; ++i)
-            if (effects->frames[kind][i]) tv_texture_destroy(effects->frames[kind][i]);
+    destroy_explosion_frames(effects);
     if (effects->sprite) SDL_DestroyTexture(effects->sprite);
     if (effects->cloud) tv_texture_destroy(effects->cloud);
     free(effects);
