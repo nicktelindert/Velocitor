@@ -207,18 +207,28 @@ build can keep them on).
 
 ## FSR1 frame upscale (the default render path)
 
-The GPU renderer upscales with frame-level FSR1 by default: the 3D view
-renders at half (quality) or quarter (performance) of the output resolution
-with the original textures, and the AMD FidelityFX-FSR1 reference passes
-(EASU upscale + RCAS sharpen, vendored under `assets/shaders/ffx/`, MIT)
-take the frame to the window size; the HUD composites on top at native
-resolution. The scene pass runs with 4x MSAA (the colour, normal and depth
-targets resolve into the 1x textures the postprocess passes sample; the
-depth also lands in an R32F colour target, since multisample textures
-cannot be sampled). The options menu carries the mode as
-"RENDER: OFF/PERFORMANCE/QUALITY" (persisted in `textures.cfg`, where the
-legacy factor values map onto it), F5 selects performance and F6 quality
-in-flight, and `TV_FSR1=performance|quality|off` overrides for the session.
+The GPU renderer upscales with frame-level FSR1 by default, in two presets:
+**Quality** renders the 3D view at half the output resolution with 8x MSAA
+and 16x anisotropic filtering; **Performance** renders at quarter
+resolution with 4x MSAA and 8x AF (both validated against the device, with
+fallbacks). The AMD FidelityFX-FSR1 reference passes (EASU upscale + RCAS
+sharpen, vendored under `assets/shaders/ffx/`, MIT) take the frame to the
+window size; the HUD composites on top at native resolution.
+
+The 3D geometry textures (the terrain atlas, the sky, the model and tunnel
+textures) upload with a full mip chain and sample through the surface
+sampler: bilinear filtering with mipmaps and anisotropy, which keeps the
+distant surfaces sharp and free of shimmer. The 2D layers (the frontend
+artwork, the HUD bar, the notices) keep nearest sampling without mipmaps,
+so the bitmap letters stay exact. The scene pass resolves its multisample
+colour, normal and depth targets into the 1x textures the postprocess
+passes sample; the depth also lands in an R32F colour target, since
+multisample textures cannot be sampled.
+
+The options menu carries the mode as "RENDER: OFF/PERFORMANCE/QUALITY"
+(persisted in `textures.cfg`, where the legacy factor values map onto it),
+F5 selects performance and F6 quality in-flight, and
+`TV_FSR1=performance|quality|off` overrides for the session.
 
 The per-texture xBRZ enhancement is retired: the textures stay original,
 which removes the level-load enhancement cost entirely and keeps the

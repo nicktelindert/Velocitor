@@ -65,6 +65,9 @@ int tv_gpu_scene_terrain_camera(TvGpuScene *scene, const TvGpuTerrainCamera *cam
 int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile);
 int tv_gpu_scene_end(TvGpuScene *scene);
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface);
+/* The same upload with a full mip chain, for the 3D geometry textures that
+   sample with the anisotropic surface sampler. */
+SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface);
 
 #endif
 

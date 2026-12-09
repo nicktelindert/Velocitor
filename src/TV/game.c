@@ -97,7 +97,7 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
         for (int i = 0; i < 256; ++i) memcpy(mapped + i * 3, palette + remap[i] * 3, 3);
         palette = mapped;
     }
-    return tv_texture_indexed(renderer, data, size, size, palette, 0, 0);
+    return tv_texture_indexed(renderer, data, size, size, palette, 0, 1);
 }
 
 /* Profiling timestamps (TV_PROFILE=1) for the waits the bug list tracks:
@@ -153,7 +153,7 @@ static SDL_Texture *terrain_atlas_enhanced(SDL_Renderer *renderer, const TvTerra
         }
         free(scaled);
     }
-    texture = tv_gpu_texture_from_surface(renderer, surface);
+    texture = tv_gpu_texture_from_surface_mips(renderer, surface);
     SDL_DestroySurface(surface);
     if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
@@ -203,7 +203,7 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
             }
         }
     }
-    original = tv_gpu_texture_from_surface(renderer, surface);
+    original = tv_gpu_texture_from_surface_mips(renderer, surface);
     SDL_DestroySurface(surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());

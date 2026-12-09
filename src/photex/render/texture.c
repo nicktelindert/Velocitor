@@ -764,13 +764,14 @@ void tv_texture_destroy(SDL_Texture *original)
 }
 
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
-                                const unsigned char palette[768], int masked, int wrap)
+                                const unsigned char palette[768], int masked, int mips)
 {
     SDL_Texture *original = NULL, *enhanced = NULL;
     SDL_Surface *surface = NULL;
     unsigned char *scaled = NULL;
     int passes = tv_texture_available() ? 2 : 1, original_ready = 0;
-    (void)wrap;
+    /* The mips flag marks 3D geometry textures: they sample with the
+       anisotropic surface sampler and need the mip chain against shimmer. */
     for (int pass = 0; pass < passes; ++pass) {
         int factor = pass ? state.scale : 1;
         if (pass) {
@@ -788,7 +789,8 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
                 row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
             }
         }
-        SDL_Texture *texture = tv_gpu_texture_from_surface(renderer, surface);
+        SDL_Texture *texture = mips ? tv_gpu_texture_from_surface_mips(renderer, surface)
+            : tv_gpu_texture_from_surface(renderer, surface);
         SDL_DestroySurface(surface); surface = NULL;
         if (pass) enhanced = texture; else original = texture;
         if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)

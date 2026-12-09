@@ -346,7 +346,7 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
         return NULL;
     }
     side = entry->size == 4096 ? 64 : 256;
-    texture = tv_texture_indexed(renderer, pixels, side, side, terrain->palette, masked, 0);
+    texture = tv_texture_indexed(renderer, pixels, side, side, terrain->palette, masked, 1);
     free(pixels);
     if (!texture) {
         fprintf(stderr, "Cannot create model texture: %s\n", SDL_GetError());

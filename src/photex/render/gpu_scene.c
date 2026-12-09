@@ -34,7 +34,7 @@ struct TvGpuScene {
     SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
     SDL_GPUGraphicsPipeline *terrain_pipeline, *particle_pipeline;
     SDL_GPUGraphicsPipeline *easu_pipeline, *rcas_pipeline;
-    SDL_GPUSampler *sampler;
+    SDL_GPUSampler *sampler, *surface_sampler;
     SDL_GPUTexture *depth, *normal, *ao;
     SDL_Texture *color, *composite, *fogged, *white;
     /* The FSR1 frame upscale targets at the output resolution; the scene
@@ -168,6 +168,66 @@ done:
     return texture;
 }
 
+/* The same upload with a full mip chain: the 3D geometry textures sample
+   with linear filtering and anisotropy, so the distant surfaces need the
+   levels to stay free of shimmer. The generation runs after the level 0
+   upload (the driver's filter; a custom kernel would be a CPU chain). */
+SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_GPUTexture *gpu = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    SDL_Surface *rgba = NULL;
+    SDL_Texture *texture = NULL;
+    size_t bytes;
+    if (!scene) return SDL_CreateTextureFromSurface(renderer, surface);
+    rgba = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+    if (!rgba) goto done;
+    bytes = (size_t)rgba->w * rgba->h * 4;
+    if (bytes > UINT32_MAX) { SDL_SetError("3D texture exceeds GPU transfer limit"); goto done; }
+    Uint32 levels = 1 + (Uint32)floor(log2((double)SDL_max(rgba->w, rgba->h)));
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+        .width = rgba->w, .height = rgba->h,
+        .layer_count_or_depth = 1, .num_levels = levels, .sample_count = SDL_GPU_SAMPLECOUNT_1
+    };
+    gpu = SDL_CreateGPUTexture(scene->device, &info);
+    SDL_GPUTransferBufferCreateInfo upload = {
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (Uint32)bytes
+    };
+    transfer = SDL_CreateGPUTransferBuffer(scene->device, &upload);
+    if (!gpu || !transfer) goto done;
+    unsigned char *pixels = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+    if (!pixels) goto done;
+    for (int y = 0; y < rgba->h; ++y)
+        memcpy(pixels + (size_t)y * rgba->w * 4,
+               (unsigned char *)rgba->pixels + (size_t)y * rgba->pitch, (size_t)rgba->w * 4);
+    SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    if (!copy) goto done;
+    SDL_GPUTextureTransferInfo source = {.transfer_buffer = transfer};
+    SDL_GPUTextureRegion destination = {.texture = gpu, .w = rgba->w, .h = rgba->h, .d = 1};
+    SDL_UploadToGPUTexture(copy, &source, &destination, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_GenerateMipmapsForGPUTexture(commands, gpu);
+    int submitted = SDL_SubmitGPUCommandBuffer(commands);
+    commands = NULL;
+    if (!submitted) goto done;
+    texture = wrap_texture(renderer, scene->device, gpu, rgba->w, rgba->h);
+    gpu = NULL;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (gpu) SDL_ReleaseGPUTexture(scene->device, gpu);
+    SDL_DestroySurface(rgba);
+    if (!texture) gpu_error("Cannot upload shared 3D texture");
+    return texture;
+}
+
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer)
 {
     return SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, NULL);
@@ -248,14 +308,22 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         }
     }, {.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT},
        {.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT}};
-    /* MSAA comes with the FSR1 frame upscale: TV_FSR1 enables 4 samples on
-       the scene targets (validated against the device). */
-    int msaa = SDL_GPU_SAMPLECOUNT_1;
+    /* MSAA and anisotropy come with the FSR1 frame upscale: the quality
+       preset renders at half resolution with 8 samples and 16x AF, the
+       performance preset at quarter resolution with 4 samples and 8x AF
+       (both validated against the device, with fallbacks). */
+    int msaa = SDL_GPU_SAMPLECOUNT_1, anisotropy = 0;
     const char *fsr1 = getenv("TV_FSR1");
-    if (fsr1 && strcmp(fsr1, "0") && strcmp(fsr1, "off")
-        && SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-                                             SDL_GPU_SAMPLECOUNT_4))
-        msaa = SDL_GPU_SAMPLECOUNT_4;
+    if (fsr1 && strcmp(fsr1, "0") && strcmp(fsr1, "off")) {
+        int quality = strcmp(fsr1, "performance") && strcmp(fsr1, "4");
+        SDL_GPUSampleCount wanted = quality ? SDL_GPU_SAMPLECOUNT_8 : SDL_GPU_SAMPLECOUNT_4;
+        SDL_GPUSampleCount fallback = quality ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_2;
+        if (SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, wanted))
+            msaa = wanted;
+        else if (SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, fallback))
+            msaa = fallback;
+        anisotropy = quality ? 16 : 8;
+    }
     scene->msaa = msaa;
     SDL_GPUGraphicsPipelineCreateInfo pipeline = {
         .vertex_shader = vertex, .fragment_shader = fragment,
@@ -315,6 +383,21 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
     };
     scene->sampler = SDL_CreateGPUSampler(scene->device, &sampler);
+    /* The surface sampler for the 3D geometry textures: bilinear with
+       mipmaps and anisotropic filtering, per the render preset. */
+    SDL_GPUSamplerCreateInfo surface_info = sampler;
+    surface_info.min_filter = SDL_GPU_FILTER_LINEAR;
+    surface_info.mag_filter = SDL_GPU_FILTER_LINEAR;
+    surface_info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    surface_info.enable_anisotropy = anisotropy > 0;
+    surface_info.max_anisotropy = (float)anisotropy;
+    scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
+    if (!scene->surface_sampler) {
+        /* The device may not expose the anisotropy feature; bilinear alone
+           still beats nearest for the 3D surfaces. */
+        surface_info.enable_anisotropy = false;
+        scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
+    }
     scene->ao_pipeline = postprocess_pipeline(scene->device, tv_ao_frag_shader,
         sizeof(tv_ao_frag_shader), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
     scene->composite_pipeline = postprocess_pipeline(scene->device, tv_ao_composite_frag_shader,
@@ -326,7 +409,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->rcas_pipeline = postprocess_pipeline(scene->device, tv_rcas_frag_shader,
         sizeof(tv_rcas_frag_shader), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->rcas_sharpness = 0.25f;
-    if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline || !scene->sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
+    if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline || !scene->sampler || !scene->surface_sampler || !scene->ao_pipeline || !scene->composite_pipeline || !scene->fog_pipeline
         || !scene->easu_pipeline || !scene->rcas_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
@@ -371,6 +454,7 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     tv_gpu_scene_terrain_clear(scene);
     if (scene->transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->transfer);
     if (scene->sampler) SDL_ReleaseGPUSampler(scene->device, scene->sampler);
+    if (scene->surface_sampler) SDL_ReleaseGPUSampler(scene->device, scene->surface_sampler);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
     if (scene->particle_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->particle_pipeline);
     if (scene->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_pipeline);
@@ -758,7 +842,10 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
             terrain_bound = draw->kind;
         }
-        SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
+        /* The anisotropic surface sampler belongs to the FSR1 render path;
+           the native resolution path keeps nearest for pixel-exact output. */
+        SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture),
+            scene->msaa > 1 ? scene->surface_sampler : scene->sampler};
         SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
         SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
     }

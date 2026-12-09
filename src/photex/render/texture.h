@@ -28,7 +28,7 @@ int tv_texture_terrain_detail(const TvTerrain *terrain, size_t index, unsigned c
 /* Owned 256x256 xBRZ terrain tile, with source joins and 50% material detail. */
 unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
-                                const unsigned char palette[768], int masked, int wrap);
+                                const unsigned char palette[768], int masked, int mips);
 /* Owned RGBA32 surface decoded from a PNG file, or NULL with a message. */
 SDL_Surface *tv_surface_from_png(const char *path);
 /* The xBRZ upscale factor: 1, 2, 4 or 6 (0 queries). Returns the previous factor.

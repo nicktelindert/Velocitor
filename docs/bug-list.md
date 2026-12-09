@@ -214,8 +214,21 @@ pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
   laadtijd-enhance-kost is weg en de bitmap-letters blijven origineel; de
   dormante xBRZ-code blijft testbaar via de factor-API). De menu-check
   flow is aangepast aan de nieuwe optie (de stage 61 escape-handling).
-  108/108 tests groen. Nog te doen: de speler's texture-ideeën
-  (aangekondigd) en de GUI-herinrichting (speler).
+  108/108 tests groen. **Texture-plan doorgevoerd (speler: bewezen
+  technieken)**: de 3D-geometry-textures (terrain-atlas, sky, model- en
+  tunnel-textures) uploaden met een volledige mip-keten en samplen via de
+  nieuwe surface-sampler — bilinear + mipmaps + anisotropische filtering
+  (Quality 16x, Performance 8x) — wat de verre oppervlakken scherp en
+  shimmer-vrij houdt; de presets zijn nu Quality = halve resolutie + MSAA
+  8x + AF 16x en Performance = kwart resolutie + MSAA 4x + AF 8x (met
+  device-validatie en fallbacks). De 2D-layers (frontend-art, HUD-balk,
+  notices) houden nearest zonder mipmaps zodat de bitmap-letters exact
+  blijven; de sharp-bilinear UI-shader is een volgende stap (de 2D-layers
+  renderen dan in een lage-resolutie target met een GPU-upscale-pass).
+  De native path houdt nearest voor de pixel-exacte checks. 108/108
+  tests groen. Nog te doen: de sharp-bilinear UI-pass, de GUI-
+  herinrichting (speler) en eventueel een Lanczos/Kaiser mip-kernel
+  i.p.v. de driver-generatie.
 
 ## Opgelost in eerdere sessies (ter referentie)
 
