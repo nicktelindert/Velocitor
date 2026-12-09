@@ -42,6 +42,9 @@
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
 static int ambient_occlusion = 1;
+/* The FSR1 frame upscale: 0 = off, 2 = quality (half resolution render),
+   4 = performance (quarter resolution render). Set from TV_FSR1. */
+static int fsr1_factor;
 
 static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Renderer *renderer, int sound
 #ifdef TV_FLIGHT_CHECK
@@ -418,6 +421,17 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
     view.light = space == TV_SPACE_CAVE ? NULL : &terrain->light;
+    /* FSR1 renders the 3D view below the output resolution; the focal and
+       the clipping follow the render size, so the field of view stays
+       identical and the frame is upscaled by EASU+RCAS at present time.
+       Only the full-window flight view qualifies: the frontend preview
+       draws into a sub-viewport, where the render scale would shift the
+       2D layers. */
+    int output_width = view.width, output_height = view.height;
+    if (fsr1_factor > 1 && tv_gpu_scene_get(renderer) && !SDL_RenderViewportSet(renderer)) {
+        view.width = (output_width + fsr1_factor / 2) / fsr1_factor;
+        view.height = (output_height + fsr1_factor / 2) / fsr1_factor;
+    }
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
@@ -440,6 +454,14 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     int sx, sy;
     view.gpu = tv_gpu_scene_get(renderer);
     if (view.gpu && !tv_gpu_scene_begin(view.gpu, width, height)) return 0;
+    /* The FSR1 2D layers (the sky, the stars and the CPU-clipped batches)
+       draw in render coordinates and scale up to the window. */
+    if (view.gpu && fsr1_factor > 1 && !SDL_RenderViewportSet(renderer)) {
+        tv_gpu_scene_output_size(view.gpu, output_width, output_height);
+        SDL_SetRenderScale(renderer, (float)fsr1_factor, (float)fsr1_factor);
+    } else if (view.gpu) {
+        tv_gpu_scene_output_size(view.gpu, 0, 0);
+    }
     /* Preserve the existing CPU-clipped result when terrain intersects the near frustum. */
     gpu_terrain = gpu_terrain && view.gpu && terrain->smooth_enabled && space != TV_SPACE_CAVE
         && terrain_near_plane_clear(terrain, camera, projection);
@@ -1380,6 +1402,15 @@ int tv_game_run(int argc, char **argv)
     TvGpuScene *gpu_scene = NULL;
     int software_check = 0;
     const char *texture_cache = NULL;
+    {
+        /* The FSR1 frame upscale is opt-in: TV_FSR1 selects the render
+           mode, performance (quarter resolution) or quality (half). */
+        const char *fsr1 = getenv("TV_FSR1");
+        if (fsr1 && (!strcmp(fsr1, "performance") || !strcmp(fsr1, "4"))) fsr1_factor = 4;
+        else if (fsr1 && (!strcmp(fsr1, "quality") || !strcmp(fsr1, "2"))) fsr1_factor = 2;
+        else if (fsr1 && strcmp(fsr1, "0") && strcmp(fsr1, "off"))
+            fprintf(stderr, "Unknown TV_FSR1 mode %s (performance or quality)\n", fsr1);
+    }
     SDL_Texture *textures = NULL, *sky = NULL;
     TvModelScene *models = NULL;
     TvModelScene *tunnel_models = NULL;
@@ -1675,6 +1706,9 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
+               if (ready && fsr1_factor) tv_texture_scale(1);
+               /* FSR1 renders with the original textures: the per-texture
+                  enhancement stays off, which removes the level-load cost. */
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -2808,6 +2842,18 @@ run_loop:
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && (event.key.key == SDLK_F5 || event.key.key == SDLK_F6)) {
+                static char notice[32];
+                if (fsr1_factor) {
+                    /* FSR1 renders below the output resolution: F5 selects
+                       the performance mode (quarter resolution), F6 the
+                       quality mode (half). The next frame picks the new
+                       size up and no texture re-enhancement is needed. */
+                    fsr1_factor = event.key.key == SDLK_F5 ? 4 : 2;
+                    status_notice = fsr1_factor == 4 ? "RENDER: PERFORMANCE"
+                        : (snprintf(notice, sizeof(notice), "RENDER: QUALITY"), notice);
+                    status_notice_time = 2.5;
+                    continue;
+                }
                 /* F5 steps the texture upscale factor down, F6 up:
                    1 (original), 2, 4, 6. The change applies in place: the
                    model and menu textures re-enhance from their stored
@@ -2819,7 +2865,6 @@ run_loop:
                 while (index < 4 && factors[index] != current) ++index;
                 index = (index + (event.key.key == SDLK_F6 ? 1 : 3)) % 4;
                 factor = factors[index];
-                static char notice[32];
                 status_notice = factor == 1 ? "TEXTURES: ORIGINAL"
                     : (snprintf(notice, sizeof(notice), "TEXTURES: %dX UPSCALED", factor), notice);
                 status_notice_time = 2.5;

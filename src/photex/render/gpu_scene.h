@@ -41,6 +41,12 @@ typedef struct {
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
 void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);
+/* The RCAS sharpness in stops for the FSR1 frame upscale (0 is maximum,
+   higher is milder). */
+void tv_gpu_scene_sharpness(TvGpuScene *scene, float stops);
+/* The output resolution the FSR1 frame upscale targets; 0x0 presents the
+   scene 1:1 at its own render size. */
+void tv_gpu_scene_output_size(TvGpuScene *scene, int width, int height);
 void tv_gpu_scene_destroy(TvGpuScene *scene);
 int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height);
 /* Enable AO for this view; begin resets it so other render paths stay unchanged. */

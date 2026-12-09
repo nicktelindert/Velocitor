@@ -6,6 +6,8 @@ layout(location = 1) in vec4 tint;
 layout(location = 2) in vec3 view;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 normal;
+/* The window-space depth as a colour output; see flight.frag. */
+layout(location = 2) out float depth_out;
 
 void main()
 {
@@ -16,5 +18,7 @@ void main()
     normal = vec4(n, 1.0);
     color = texture(image, uv) * tint;
     if (color.a == 0.0) discard;
-    gl_FragDepth = 0.001 / view.z;
+    float depth = 0.001 / view.z;
+    gl_FragDepth = depth;
+    depth_out = depth;
 }

@@ -204,3 +204,16 @@ lasts for the session.
 The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
 registers them (the release workflow builds without them; a development
 build can keep them on).
+
+## FSR1 frame upscale (prototype)
+
+`TV_FSR1=performance` or `TV_FSR1=quality` switches the GPU renderer to
+frame-level FSR1: the 3D view renders at a quarter (performance) or half
+(quality) of the output resolution with the original textures, and the AMD
+FidelityFX-FSR1 reference passes (EASU upscale + RCAS sharpen, vendored
+under `assets/shaders/ffx/`, MIT) take the frame to the window size; the
+HUD composites on top at native resolution. F5/F6 switch the render mode
+in-game. The per-texture enhancement stays off in this mode, which removes
+the level-load enhancement cost entirely. The software renderer and the
+default GPU path are unchanged; MSAA on the scene pass is the planned
+follow-up (nothing anti-aliases today).

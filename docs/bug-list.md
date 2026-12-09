@@ -161,6 +161,56 @@ pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
   helemaal schrappen (scheelt een volledige pass per texture in de
   laadtijd). De scherpte is instelbaar via `tv_texture_rcas_sharpness`
   ([`xbrz_enhance.cpp`](../src/photex/render/xbrz_enhance.cpp)).
+- **Volledig FSR1 op frame-niveau + MSAA, volledig op de GPU (voorstellen
+  speler, verfijnd).** EASU niet per texture maar op de **3D-output**:
+  render de flight-view op een lage interne resolutie (320×200 zoals het
+  origineel, of 640×400) met de originele textures en **MSAA op het
+  color-target** (resolve na de scene-pass; depth/normal blijven 1x voor
+  AO/fog), daarna EASU+RCAS naar de venstergrootte; de HUD wordt op native
+  resolutie over de geupscalede frame gecompositeerd. Dit is FSR1's
+  ontworpen gebruik plus de standaard moderne deployment (render laag + AA
+  -> EASU -> RCAS), en het lost in één slag op: de laadtijd (geen
+  texture-enhance meer — de tilecache en dynamische tilegrootte worden
+  overbodig), F5/F6 (wordt interne-resolutie-wissel), de de-dither-vraag
+  (EASU blend de dither weg zoals de CRT dat deed), de jaggies (MSAA
+  anti-aliast de geometrie-randen; EASU krijgt schone zachte randen om
+  mee te werken) en de performance (rasterizer 4-16x goedkoper, MSAA is
+  op lage resolutie nagenoeg gratis, EASU+RCAS zijn triviale GPU-passes).
+  Voors: authentieke 320x200-render, grote laadtijd-winst, GPU-breed
+  haalbaar (ook Steam Deck), vereenvoudigd texture-systeem, MIT-licentie
+  (xBRZ/GPL kan weg). Tegens/kanttekeningen: MSAA verzacht de retro
+  pixel-look (test 320x200+MSAA4x vs 640x400 zonder), de CPU
+  vertex-batch-building blijft onveranderd (resolutie-onafhankelijke
+  kost), sample-counts moeten gqueryd worden, en het is een
+  architectuur-wijziging die renderer, texture-systeem en options-model
+  raakt; de software-renderer blijft de huidige native-resolutie-path als
+  fallback. **Prototype-status**: gebouwd, werkend en met MSAA — de AMD
+  FSR1-referentie (MIT) is gevendor in `assets/shaders/ffx/`, `easu.frag` +
+  `rcas.frag` draaien als GPU-postprocess-passes in `gpu_scene.c` (alpha
+  gaat via passthrough/bilinear mee voor de sky-compositing), de render-size
+  volgt de view (identieke FOV), de 2D-layers schalen via
+  SDL_SetRenderScale, en `TV_FSR1=performance|quality` kiest de modus
+  (F5/F6 wisselt ze in-game). In FSR1-modus staat de texture-enhance uit
+  (geen laadtijd). **MSAA 4x** op de scene-pass: de color/normal/depth
+  targets zijn multisample met resolve; de diepte landt ook in een
+  R32F-color-target (MRT) zodat AO/fog een samplebare diepte houden (MSAA
+  textures zijn niet samplebaar); de particles tekenen in de scene-pass
+  (MSAA) i.p.v. na de fog; de fog's portal-vlag checkt op exact 0 (de
+  geresolveerde vlag bij randen is anders gemiddeld en spikkelt de
+  silhouetten). Onderweg gefixte crashes/bugs: de FSR1-target-grootte werd
+  overschreven door de output-size-setter vóór de recreate-check (segfault
+  in VULKAN_BeginRenderPass), de frontend-preview's sub-viewport brak met
+  de render-scale (nu alleen de full-window flight view), en de
+  Blender-explosies vielen uit bij factor 1 (de PNG-frames laden nu altijd,
+  ze omzeilen de scaler toch). Verificatie (offscreen Vulkan): quality
+  wijkt op 5 van 12288 samples >40 af van de referentie; de volledige
+  ctest-run is 108/108 groen. Vergelijkingen: `build/fsr1-compare.png` +
+  `-zoom.png` + `build/fsr1-msaa-zoom.png`. Nog te doen: de
+  options-koppeling (Performance/Quality i.p.v. het TEXTURES-item), het
+  menu in FSR1-modus (de frontend rendert op native resolutie met
+  ongeenhancede art — zie de opmerking hieronder) en de
+  migratie-beslissing.
+
 ## Opgelost in eerdere sessies (ter referentie)
 
 - Graphics stuk vóór de eerste level-load: de RCAS-pass kreeg de

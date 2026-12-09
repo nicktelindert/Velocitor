@@ -31,7 +31,10 @@ void main()
     ivec2 size = textureSize(depth_image, 0);
     color = texelFetch(color_image, pixel, 0);
     float depth = texelFetch(depth_image, pixel, 0).r;
-    if (depth > 0.0 && texelFetch(normal_image, pixel, 0).w < 0.5) return;
+    /* Only pure portal pixels skip the outdoor fog: with MSAA the resolved
+       flag at geometry edges lands between the portal and outdoor values,
+       and a hard threshold there speckles the silhouettes. */
+    if (depth > 0.0 && texelFetch(normal_image, pixel, 0).w <= 0.0) return;
     if (camera_density.w == 0.0) return;
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     vec3 view = vec3((uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0)) * projection.xy, 1.0);

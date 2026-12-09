@@ -363,7 +363,9 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     if (!startup || !terrain) {
         fprintf(stderr, "Cannot load explosion effects\n"); goto fail;
     }
-    if (tv_texture_enabled()) {
+    /* The Blender frames bypass the scaler, so they load whatever the
+       texture factor is: they are the shipping explosion art. */
+    {
         int kind, ok = 1;
         for (kind = 0; kind < TV_EXPLOSION_KINDS && ok; ++kind)
             if (!load_png_frames(effects, kind, renderer)
@@ -375,8 +377,6 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
                 fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
             }
         }
-    } else if (!load_frames(effects, startup, renderer, terrain)) {
-        fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
     }
     if (archive && !load_cloud(effects, archive, renderer, terrain))
         fprintf(stderr, "Cloud layer unavailable; continuing without clouds\n");
