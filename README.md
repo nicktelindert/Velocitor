@@ -57,7 +57,7 @@ Your aircraft moves forward automatically.
 | C | Switch cockpit / third-person view |
 | X | Toggle the flight sight |
 | F1 | Open controls and pause flight |
-| F6 | Switch Original / Enhanced textures, when available |
+| F5 / F6 | Step the texture scaling down / up (1x, 2x, 4x, 6x) |
 | F7 | Switch rounded / original terrain |
 | Esc | Open the return-to-menu confirmation |
 | Q | Quit immediately during flight |
@@ -67,21 +67,18 @@ Follow the highlighted navigation marker and mission messages to find your
 objectives. Keep an eye on shields, ammunition and afterburner fuel.
 If your shields run out, **Game Over** lets you retry the level.
 
-## Options and enhanced textures
+## Replaced AI upscaling with xBRZ scaling combined with RCAS sharpening
+There is too much risk for hallucinations which make the game look wrong.
+The game now upscales the original graphics with the CPU xBRZ scaler
+followed by a mild RCAS sharpening pass. **Options** carries the default
+scaling as TEXTURES: 1X/2X/4X/6X, and F5/F6 step the scaling down and up
+during flight. An experimental Vulkan shader upscaler still exists behind
+`TV_GPU_UPSCALE=1`, but the CPU xBRZ chain is the default and looks better.
 
-**Options** lets you adjust music and sound effects separately, switch between
-fullscreen and windowed play, and select **Original** or **Enhanced** textures.
-
-Original textures work without additional downloads. Enhanced textures use an
-optional AI enhancement component, which is already included in the release
-AppImage; the game asks for your permission before using it. When building
-from source, install the component yourself with the
-[technical notes](TECHNICAL.md). Processing happens on your own computer;
-game textures are not uploaded. First-time preparation can take several
-minutes and can be cancelled. Your original game files are never modified.
-
-The texture choice is remembered between launches. Other options currently last
-only for the running session.
+## Brought back original artwork
+I moved to changing the original artwork as little as possible and only add mild changes.
+The explosions for example are replaced with explosions created in blender. The weapon effects are done with our own particle system.
+The menu is slightly tweaked and sharper. 
 
 ## Work in progress
 

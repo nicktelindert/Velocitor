@@ -185,6 +185,20 @@ static int pair_reenhance(TexturePair *pair, int factor)
     return 1;
 }
 
+/* Optional profiling timestamps (TV_PROFILE=1): the level load, the factor
+   switch and the shutdown dominate the perceived waits. */
+int tv_texture_profile(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) enabled = getenv("TV_PROFILE") != NULL;
+    return enabled;
+}
+
+double tv_texture_profile_ms(void)
+{
+    return (double)SDL_GetPerformanceCounter() * 1000.0 / SDL_GetPerformanceFrequency();
+}
+
 /* The xBRZ upscale factor: 1 (original), 2, 4 or 6 (0 queries). Returns the
    previous factor. Factor changes re-enhance the pairs in place; factor 1
    keeps every pair and tv_texture_enabled hides them. */
@@ -194,6 +208,8 @@ int tv_texture_scale(int factor)
     if (factor >= 1 && factor <= 6 && factor != previous) {
         state.scale = factor;
         if (factor > 1) {
+            double started = tv_texture_profile_ms();
+            int reenhanced = 0, gpu_pairs = 0;
             TexturePair **link = &state.pairs;
             while (*link) {
                 TexturePair *pair = *link;
@@ -205,8 +221,15 @@ int tv_texture_scale(int factor)
                     free(pair);
                     continue;
                 }
+                if (pair->gpu || pair->source) {
+                    ++reenhanced;
+                    gpu_pairs += pair->gpu;
+                }
                 link = &pair->next;
             }
+            if (tv_texture_profile())
+                fprintf(stderr, "[profile] factor %d: %d pairs re-enhanced (%d gpu) in %.0f ms\n",
+                        factor, reenhanced, gpu_pairs, tv_texture_profile_ms() - started);
         }
     }
     return previous;
@@ -356,11 +379,18 @@ static uint32_t grass_random(uint32_t *seed)
     return *seed;
 }
 
+/* The procedural grass-blade field: the seed is fixed, so the field is
+   deterministic and generated once, shared by every vegetation tile and
+   every atlas rebuild. */
+static float *grass_cache;
+
 static float *grass_detail(void)
 {
     enum { SIDE = 256 };
-    float *detail = calloc(SIDE * SIDE, sizeof(*detail));
     uint32_t seed = UINT32_C(0x47524153);
+    float *detail;
+    if (grass_cache) return grass_cache;
+    detail = calloc(SIDE * SIDE, sizeof(*detail));
     if (!detail) {
         fprintf(stderr, "Cannot allocate procedural grass detail\n"); return NULL;
     }
@@ -504,7 +534,6 @@ static unsigned char *terrain_procedural(const TvTerrain *terrain, size_t index)
         }
         rgba[(y * 256 + x) * 4 + 3] = 255;
     }
-    free(blades);
     return rgba;
 }
 
@@ -723,6 +752,7 @@ SDL_Surface *tv_surface_from_png(const char *path)
 void tv_texture_shutdown(void)
 {
     while (state.pairs) tv_texture_destroy(state.pairs->original);
+    free(grass_cache); grass_cache = NULL;
     SDL_free(state.directory);
     memset(&state, 0, sizeof(state));
 }

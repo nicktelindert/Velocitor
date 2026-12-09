@@ -97,10 +97,15 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
     return tv_texture_indexed(renderer, data, size, size, palette, 0, 0);
 }
 
+/* Profiling timestamps (TV_PROFILE=1) for the waits the bug list tracks:
+   the level load, the factor switch and the shutdown teardown. */
+#define PROFILE_STEP(name) \
+    do { if (tv_texture_profile()) \
+        fprintf(stderr, "[profile] %8.1f ms %s\n", tv_texture_profile_ms(), name); } while (0)
+
 /* Build the enhanced terrain atlas alone (the xBRZ tiles with the material
-   detail and the per-level fog); used at level load and on an F5/F6 factor
-   change. *columns receives the tile layout so the original atlas can share
-   it. Returns NULL on failure. */
+   detail and the per-level fog); used at level load. *columns receives the
+   tile layout so the original atlas can share it. Returns NULL on failure. */
 static SDL_Texture *terrain_atlas_enhanced(SDL_Renderer *renderer, const TvTerrain *terrain,
                                            int fog_enabled, int *columns_out)
 {
@@ -1575,6 +1580,18 @@ load_level:
     boss_music_changed = 0;
     if (!menu_start) {
     printf("Loading level: %s\n", level_name);
+    if (renderer) {
+        /* The load blocks for a while; show it instead of a frozen frame. */
+        int lw, lh;
+        if (SDL_GetCurrentRenderOutputSize(renderer, &lw, &lh)) {
+            float ls = (float)fmin(lw / 1280.0, lh / 720.0);
+            float text_width = (float)strlen("LOADING LEVEL") * 21 * ls;
+            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
+                && tv_hud_draw_text(renderer, lw / 2.0f - text_width / 2, lh / 2.0f - 10 * ls,
+                                    3 * ls, "LOADING LEVEL", (SDL_Color){226, 137, 65, 255}))
+                SDL_RenderPresent(renderer);
+        }
+    }
     if (!tv_terrain_load_level(path, level_name, terrain) || !tv_mission_load(path, level_name, &mission)
         || !tv_objects_load(path, level_name, &objects)
         || !tv_objects_validate_targets(&objects, &mission)) goto done;
@@ -1694,13 +1711,15 @@ load_level:
         }
     }
     if (menu_start) {
-        /* The ship-selection preview models load with the menu palette. */
+        /* The ship-selection preview scene is created here; its model loads
+           below, once the menu palette has arrived (the preview textures
+           need a real palette to convert their indices). */
         models = tv_model_scene_create(path, renderer, terrain, &objects);
         if (!models) goto done;
-        if (!tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
     }
     if (!menu_start) {
     if (!sky_load(path, level_name, renderer, terrain, &sky)) goto done;
+    PROFILE_STEP("level: sky loaded");
     terrain->light.enabled = skylight_enabled;
     if (!sunlight_enabled) terrain->light.sunlight = 0;
     if (!tv_pickups_load(path, level_name, &surface_pickups)) goto done;
@@ -1715,6 +1734,7 @@ load_level:
     }
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;
+    PROFILE_STEP("level: pickup models loaded");
     {
         size_t n, v;
         for (n = 0; n < TV_PICKUP_TYPES; ++n) {
@@ -1756,11 +1776,14 @@ load_level:
     }
     effects = tv_effects_load(startup_path, path, renderer, terrain);
     if (!effects) goto done;
+    PROFILE_STEP("level: effects loaded");
     textures = terrain_atlas(renderer, terrain, fog_enabled);
     if (!textures) goto done;
+    PROFILE_STEP("level: terrain atlas built");
     if (gpu_scene && gpu_terrain_enabled && !upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
     models = tv_model_scene_create(path, renderer, terrain, &objects);
     if (!models) goto done;
+    PROFILE_STEP("level: object models loaded");
     if (!tv_model_scene_load_projectiles(models, startup_path, renderer, terrain,
                                          tv_game_projectile_models, TV_PROJECTILE_MODELS)) goto done;
     {
@@ -1870,10 +1893,12 @@ load_level:
     }
     if ((frontend_enabled || check_level)
         && !tv_frontend_load(&front, startup_path, path, level_name, renderer)) goto done;
-    if (menu_start)
+    if (menu_start) {
         /* The ship-selection preview converts its textures with the menu
            palette until a level load provides the level palette. */
         memcpy(terrain->palette, front.movie_palette, sizeof(front.movie_palette));
+        if (!tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
+    }
     if ((frontend_enabled || check_level)
         && front.briefing_model[0] && !tv_model_scene_load_briefing(models, startup_path, path, renderer, terrain,
                                          front.briefing_model, front.briefing_texture)) goto done;
@@ -2786,7 +2811,9 @@ run_loop:
                 /* F5 steps the texture upscale factor down, F6 up:
                    1 (original), 2, 4, 6. The change applies in place: the
                    model and menu textures re-enhance from their stored
-                   sources and the terrain atlas is rebuilt here. */
+                   sources and the HUD bar and cloud deck rebuild from
+                   their stored pixels; the terrain atlas needs nothing,
+                   its tiles keep the 4x design factor. */
                 static const int factors[] = {1, 2, 4, 6};
                 int current = tv_texture_scale(0), index = 0, factor;
                 while (index < 4 && factors[index] != current) ++index;
@@ -2797,11 +2824,31 @@ run_loop:
                     : (snprintf(notice, sizeof(notice), "TEXTURES: %dX UPSCALED", factor), notice);
                 status_notice_time = 2.5;
                 if (factor != current) {
+                    /* Show the notice before the synchronous work: the
+                       re-enhancement can take a while and must not look
+                       like a hang. */
+                    double started = tv_texture_profile_ms();
+                    int nw, nh;
+                    if (SDL_GetCurrentRenderOutputSize(renderer, &nw, &nh)) {
+                        float nscale = (float)fmin(nw / 1280.0, nh / 720.0);
+                        float text_width = (float)strlen(status_notice) * 21 * nscale;
+                        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+                            && SDL_RenderFillRect(renderer,
+                                &(SDL_FRect){0, 0, (float)nw, (float)nh})
+                            && tv_hud_draw_text(renderer, nw / 2.0f - text_width / 2,
+                                                nh * .25f, 3 * nscale, status_notice,
+                                                (SDL_Color){226, 137, 65, 255}))
+                            SDL_RenderPresent(renderer);
+                    }
                     tv_texture_scale(factor);
                     front.enhanced_textures = factor;
-                    if (factor > 1)
-                        tv_texture_replace_enhanced(textures,
-                            terrain_atlas_enhanced(renderer, terrain, fog_enabled, NULL));
+                    if (hud && !tv_hud_reenhance(hud, renderer))
+                        fprintf(stderr, "Keeping the previous HUD scale\n");
+                    if (effects && !tv_effects_reenhance(effects, renderer))
+                        fprintf(stderr, "Keeping the previous cloud scale\n");
+                    if (tv_texture_profile())
+                        fprintf(stderr, "[profile] factor %d: overlays in %.0f ms\n",
+                                factor, tv_texture_profile_ms() - started);
                 }
                 continue;
             }
@@ -3594,6 +3641,7 @@ release_level:
     tv_model_scene_free(models);
     tv_model_scene_free(tunnel_models);
     tv_model_scene_free(pickup_models);
+    PROFILE_STEP("shutdown: model scenes freed");
     tv_pickups_free(&tunnel_pickups);
     tv_pickups_free(&surface_pickups);
     tv_tunnel_flight_free(&tunnel);
@@ -3611,6 +3659,7 @@ release_level:
     other_tunnels = NULL; found_tunnels = NULL;
     tunnel_count = current_tunnel = 0;
     world_space = TV_SPACE_SURFACE;
+    PROFILE_STEP("shutdown: world state freed");
     if (reload_level) {
         before = after = NULL;
         fighters = NULL; tanks = NULL;
@@ -3648,8 +3697,11 @@ release_level:
     tv_audio_free(audio);
     free(startup_path);
     tv_texture_shutdown();
+    PROFILE_STEP("shutdown: texture pairs freed");
     tv_gpu_scene_destroy(gpu_scene);
+    PROFILE_STEP("shutdown: gpu scene destroyed");
     app_shutdown(window, renderer);
+    PROFILE_STEP("shutdown: renderer destroyed");
     free(terrain);
     return ok ? 0 : 1;
 }

@@ -16,6 +16,9 @@ struct TvHud {
     SDL_Texture *bar, *nav_texture;
     TvModel nav_model;
     unsigned char palette[768];
+    /* The raw status-bar indices let an F5/F6 factor change rebuild the
+       bar in place. */
+    unsigned char bar_pixels[HUD_WIDTH * HUD_HEIGHT];
     int bar_width, bar_height;
 };
 
@@ -37,6 +40,75 @@ static int read_resource(const char *path, const TvPod *pod, const char *name,
         return 0;
     }
     return 1;
+}
+
+/* Build the status-bar texture from the raw indices at the current upscale
+   factor; NULL on failure. The dial interior stays transparent through the
+   mask, and the bar falls back to its original resolution when no upscaler
+   runs. */
+static SDL_Texture *bar_texture(const TvHud *hud, SDL_Renderer *renderer,
+                                int *width_out, int *height_out)
+{
+    extern unsigned char *tv_texture_xbrz_enhance(const unsigned char *source, int width,
+                                                  int height, int factor,
+                                                  const unsigned char palette[768],
+                                                  int masked);
+    extern int tv_texture_scale(int factor);
+    /* The bar upscales with the current global factor; the surface must
+       match the enhanced buffer, whatever the factor is. */
+    int factor = tv_texture_scale(0);
+    unsigned char *enhanced = NULL;
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    int x, y;
+    if (factor >= 2 && factor <= 6)
+        enhanced = tv_texture_xbrz_enhance(hud->bar_pixels, HUD_WIDTH, HUD_HEIGHT,
+                                           factor, hud->palette, 1);
+    if (enhanced) {
+        *width_out = HUD_WIDTH * factor;
+        *height_out = HUD_HEIGHT * factor;
+        surface = SDL_CreateSurfaceFrom(*width_out, *height_out, SDL_PIXELFORMAT_RGBA32,
+                                        enhanced, *width_out * 4);
+        if (!surface) {
+            fprintf(stderr, "Cannot allocate upscaled HUD surface: %s\n", SDL_GetError());
+            free(enhanced);
+            return NULL;
+        }
+    } else {
+        /* The bar stays at its original resolution when no upscaler ran. */
+        *width_out = HUD_WIDTH;
+        *height_out = HUD_HEIGHT;
+        surface = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
+        if (!surface) {
+            fprintf(stderr, "Cannot allocate HUD surface: %s\n", SDL_GetError());
+            return NULL;
+        }
+        for (y = 0; y < HUD_HEIGHT; ++y) {
+            unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
+            for (x = 0; x < HUD_WIDTH; ++x) {
+                int source_x = x == 0 ? 1 : x;
+                unsigned index = hud->bar_pixels[y * HUD_WIDTH + source_x];
+                row[4 * x] = hud->palette[index * 3];
+                row[4 * x + 1] = hud->palette[index * 3 + 1];
+                row[4 * x + 2] = hud->palette[index * 3 + 2];
+                row[4 * x + 3] = index ? 255 : 0;
+            }
+        }
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_DestroySurface(surface);
+    free(enhanced);
+    if (!texture) {
+        fprintf(stderr, "Cannot create HUD texture: %s\n", SDL_GetError());
+        return NULL;
+    }
+    if (!SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)
+        || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
+        fprintf(stderr, "Cannot prepare HUD texture: %s\n", SDL_GetError());
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    return texture;
 }
 
 TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
@@ -74,68 +146,9 @@ TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
     (void)radar;
     /* The xBRZ build upscales the status bar as well; the dial
        interior stays transparent through the mask. */
-    {
-        extern unsigned char *tv_texture_xbrz_enhance(const unsigned char *source, int width,
-                                                      int height, int factor,
-                                                      const unsigned char palette[768],
-                                                      int masked);
-        extern int tv_texture_scale(int factor);
-        unsigned char *enhanced = tv_texture_xbrz_enhance(pixels, HUD_WIDTH, HUD_HEIGHT,
-                                                          tv_texture_scale(0), hud->palette, 1);
-        if (enhanced) {
-            hud->bar_width = HUD_WIDTH * 4;
-            hud->bar_height = HUD_HEIGHT * 4;
-            surface = SDL_CreateSurfaceFrom(hud->bar_width, hud->bar_height,
-                                            SDL_PIXELFORMAT_RGBA32, enhanced,
-                                            hud->bar_width * 4);
-            if (!surface) {
-                fprintf(stderr, "Cannot allocate upscaled HUD surface: %s\n", SDL_GetError());
-                free(enhanced);
-                goto fail;
-            }
-            hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
-            SDL_DestroySurface(surface);
-            surface = NULL;
-            free(enhanced);
-            if (!hud->bar) {
-                fprintf(stderr, "Cannot create upscaled HUD texture: %s\n", SDL_GetError());
-                goto fail;
-            }
-        }
-    }
-    if (!hud->bar) {
-    /* The bar stays at its original resolution when no upscaler ran. */
-    surface = SDL_CreateSurface(HUD_WIDTH, HUD_HEIGHT, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) {
-        fprintf(stderr, "Cannot allocate HUD surface: %s\n", SDL_GetError());
-        goto fail;
-    }
-    for (y = 0; y < HUD_HEIGHT; ++y) {
-        unsigned char *row = (unsigned char *)surface->pixels + y * surface->pitch;
-        for (x = 0; x < HUD_WIDTH; ++x) {
-            int source_x = x == 0 ? 1 : x;
-            unsigned index = pixels[y * HUD_WIDTH + source_x];
-            row[4 * x] = hud->palette[index * 3];
-            row[4 * x + 1] = hud->palette[index * 3 + 1];
-            row[4 * x + 2] = hud->palette[index * 3 + 2];
-            row[4 * x + 3] = index ? 255 : 0;
-        }
-    }
-    hud->bar = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_DestroySurface(surface);
-    surface = NULL;
-    if (!hud->bar) {
-        fprintf(stderr, "Cannot create HUD texture: %s\n", SDL_GetError());
-        goto fail;
-    }
-    hud->bar_width = HUD_WIDTH;
-    hud->bar_height = HUD_HEIGHT;
-    }
-    if (!SDL_SetTextureBlendMode(hud->bar, SDL_BLENDMODE_BLEND)
-        || !SDL_SetTextureScaleMode(hud->bar, SDL_SCALEMODE_NEAREST)) {
-        fprintf(stderr, "Cannot prepare HUD texture: %s\n", SDL_GetError());
-        goto fail;
-    }
+    memcpy(hud->bar_pixels, pixels, sizeof(hud->bar_pixels));
+    hud->bar = bar_texture(hud, renderer, &hud->bar_width, &hud->bar_height);
+    if (!hud->bar) goto fail;
     surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
     if (!surface) {
         fprintf(stderr, "Cannot allocate navigation texture: %s\n", SDL_GetError());
@@ -170,6 +183,22 @@ fail:
     tv_pod_free(&pod);
     tv_hud_free(hud);
     return NULL;
+}
+
+/* Rebuild the status bar at the current upscale factor (an F5/F6 change);
+   the previous bar keeps rendering until the new one is ready. */
+int tv_hud_reenhance(TvHud *hud, SDL_Renderer *renderer)
+{
+    SDL_Texture *bar;
+    int width, height;
+    if (!hud || !hud->bar) return 1;
+    bar = bar_texture(hud, renderer, &width, &height);
+    if (!bar) return 0;
+    SDL_DestroyTexture(hud->bar);
+    hud->bar = bar;
+    hud->bar_width = width;
+    hud->bar_height = height;
+    return 1;
 }
 
 static double wrap_delta(double value)

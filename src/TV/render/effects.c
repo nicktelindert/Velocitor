@@ -62,6 +62,9 @@ struct TvEffects {
     PhotexParticles projectiles;
     SDL_Texture *sprite;
     SDL_Texture *cloud;
+    /* The blurred cloud density lets an F5/F6 factor change rebuild the
+       enhanced deck in place. */
+    unsigned char cloud_density[512 * 512];
     uint32_t random;
 };
 
@@ -128,6 +131,55 @@ done:
 /* The cloud texture stores a density ramp in palette indices 240-254; the
    game palettes leave those entries black because the engine blended the
    ramp itself. The ramp therefore becomes the alpha of a white puff. */
+/* The enhanced cloud texture: the blurred density is re-encoded into the
+   ramp so the upscaler sees the soft cloud shapes as luminance, upscaled,
+   then converted back into white with the ramp as alpha. Returns NULL when
+   no upscaler ran or the build failed; the original deck keeps working. */
+static SDL_Texture *cloud_improved(SDL_Renderer *renderer, const unsigned char *density)
+{
+    /* The ramp palette: the game palettes leave the ramp entries black. */
+    static unsigned char ramp[768];
+    static int ramp_ready;
+    int factor = tv_texture_scale(0), side;
+    unsigned char *encoded, *enhanced;
+    SDL_Surface *surface;
+    SDL_Texture *improved;
+    size_t i;
+    if (factor < 2 || factor > 6) return NULL;
+    if (!ramp_ready) {
+        memset(ramp, 0, sizeof(ramp));
+        for (i = 0; i < 15; ++i) {
+            unsigned char value = (unsigned char)(i * 255 / 14);
+            ramp[(240 + i) * 3] = ramp[(240 + i) * 3 + 1] = ramp[(240 + i) * 3 + 2] = value;
+        }
+        ramp_ready = 1;
+    }
+    encoded = malloc(512 * 512);
+    if (!encoded) return NULL;
+    for (i = 0; i < 512 * 512; ++i)
+        encoded[i] = (unsigned char)(240 + density[i] * 14 / 255);
+    enhanced = tv_texture_enhance(encoded, 512, 512, ramp, 0);
+    free(encoded);
+    if (!enhanced) return NULL;
+    side = 512 * factor;
+    for (i = 0; i < (size_t)side * side; ++i) {
+        unsigned char alpha = enhanced[i * 4];
+        enhanced[i * 4] = enhanced[i * 4 + 1] = enhanced[i * 4 + 2] = 255;
+        enhanced[i * 4 + 3] = alpha;
+    }
+    surface = SDL_CreateSurfaceFrom(side, side, SDL_PIXELFORMAT_RGBA32, enhanced, side * 4);
+    if (!surface) { free(enhanced); return NULL; }
+    improved = tv_gpu_texture_from_surface(renderer, surface);
+    SDL_DestroySurface(surface);
+    free(enhanced);
+    if (!improved) return NULL;
+    if (!SDL_SetTextureScaleMode(improved, SDL_SCALEMODE_NEAREST)) {
+        SDL_DestroyTexture(improved);
+        return NULL;
+    }
+    return improved;
+}
+
 static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *renderer,
                       const TvTerrain *terrain)
 {
@@ -137,8 +189,7 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
        re-stretched for contrast. */
     TvPod pod = {0};
     const TvPodEntry *entry;
-    unsigned char pixels[4096], palette[768];
-    unsigned char *enhanced = NULL;
+    unsigned char pixels[4096];
     SDL_Surface *surface = NULL;
     SDL_Texture *original = NULL, *improved = NULL;
     unsigned char density[512 * 512], blurred[512 * 512], low = 255, high = 0;
@@ -188,11 +239,6 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     }
     for (i = 0; i < 512 * 512; ++i)
         density[i] = high > low ? (unsigned char)((density[i] - low) * 255 / (high - low)) : 0;
-    memset(palette, 0, sizeof(palette));
-    for (i = 0; i < 15; ++i) {
-        unsigned char value = (unsigned char)(i * 255 / 14);
-        palette[(240 + i) * 3] = palette[(240 + i) * 3 + 1] = palette[(240 + i) * 3 + 2] = value;
-    }
     surface = SDL_CreateSurface(512, 512, SDL_PIXELFORMAT_RGBA32);
     if (!surface) goto done;
     for (i = 0; i < 512 * 512; ++i) {
@@ -202,30 +248,10 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     }
     original = tv_gpu_texture_from_surface(renderer, surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) goto done;
-    /* The upscaler keeps the density ramp as luminance; convert the 4x
-       upscale back into white with the ramp as alpha. The blurred density is
-       re-encoded into the ramp so the inference sees the soft cloud shapes. */
-    if (tv_texture_available()) {
-        unsigned char *encoded = malloc(512 * 512);
-        if (!encoded) goto done;
-        for (i = 0; i < 512 * 512; ++i)
-            encoded[i] = (unsigned char)(240 + density[i] * 14 / 255);
-        enhanced = tv_texture_enhance(encoded, 512, 512, palette, 0);
-        free(encoded);
-    }
-    if (enhanced) {
-        for (i = 0; i < 512 * 512 * 16; ++i) {
-            unsigned char alpha = enhanced[i * 4];
-            enhanced[i * 4] = enhanced[i * 4 + 1] = enhanced[i * 4 + 2] = 255;
-            enhanced[i * 4 + 3] = alpha;
-        }
-        SDL_DestroySurface(surface);
-        surface = SDL_CreateSurfaceFrom(2048, 2048, SDL_PIXELFORMAT_RGBA32, enhanced, 2048 * 4);
-        if (!surface) goto done;
-        improved = tv_gpu_texture_from_surface(renderer, surface);
-        if (!improved || !SDL_SetTextureScaleMode(improved, SDL_SCALEMODE_NEAREST)) goto done;
-    }
+    if (tv_texture_available())
+        improved = cloud_improved(renderer, density);
     if (improved && !tv_texture_pair(original, improved, 0)) goto done;
+    memcpy(effects->cloud_density, density, sizeof(density));
     effects->cloud = original;
     original = NULL;
     ok = 1;
@@ -235,9 +261,20 @@ done:
         SDL_DestroyTexture(improved);
     }
     SDL_DestroySurface(surface);
-    free(enhanced);
     tv_pod_free(&pod);
     return ok;
+}
+
+/* Re-enhance the cloud deck after an F5/F6 factor change; the previous
+   texture keeps rendering until the new one is ready. */
+int tv_effects_reenhance(TvEffects *effects, SDL_Renderer *renderer)
+{
+    SDL_Texture *improved;
+    if (!effects || !effects->cloud || !tv_texture_available()) return 1;
+    improved = cloud_improved(renderer, effects->cloud_density);
+    if (!improved) return 0;
+    tv_texture_replace_enhanced(effects->cloud, improved);
+    return 1;
 }
 
 /* Destroy every loaded explosion frame; used before the classic fallback

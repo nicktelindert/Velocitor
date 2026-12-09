@@ -30,6 +30,10 @@ SDL_Surface *tv_surface_from_png(const char *path);
 /* The xBRZ upscale factor: 1, 2, 4 or 6 (0 queries). Returns the previous factor.
    Factor changes re-enhance the stored-source pairs in place. */
 int tv_texture_scale(int factor);
+/* Optional profiling timestamps (TV_PROFILE=1) for the waits the bug list
+   tracks: the level load, the factor switch and the shutdown teardown. */
+int tv_texture_profile(void);
+double tv_texture_profile_ms(void);
 /* Swap one pair's enhanced side, taking ownership of the new texture (NULL
    drops the pair). The original texture is never touched. */
 void tv_texture_replace_enhanced(SDL_Texture *original, SDL_Texture *enhanced);

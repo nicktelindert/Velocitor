@@ -74,9 +74,16 @@ flight. An experimental GPU alternative (the edge-directed upscale and RCAS
 passes in `assets/shaders/upscale.frag` and `rcas.frag`) exists but loses
 visible quality against the CPU xBRZ reference and is only active with
 `TV_GPU_UPSCALE=1`; the CPU chain serves every texture.
+The terrain atlas keeps the 256px-per-tile 4x design factor regardless of
+the global factor, so the atlas geometry and the procedural detail stay
+valid and an F5/F6 change does not rebuild it. The first start loads only
+the menu and the ship-selection preview; the level loads when a game
+starts. Setting `TV_PROFILE=1` prints timestamps for the level-load
+phases, the factor switch and the shutdown teardown to stderr.
 The flight HUD is the original STATBAR
 status bar from the startup archive, stretched over the full window width
-at the top of the screen; xBRZ upscales it 4x while the transparent dial
+at the top of the screen; xBRZ upscales it with the current factor and the
+bar rebuilds in place on an F5/F6 change, while the transparent dial
 interior stays masked. The radar content (the dial fill, the
 navtarg marker and the outlined blips) is drawn first and the status bar
 goes over it, so only the dial interior shows through the transparent hole.
@@ -183,8 +190,14 @@ the version bump cannot be pushed as a fast-forward. The build uses Ubuntu
 ## Enhanced textures
 
 Enhanced textures are built in: the CPU xBRZ+RCAS chain upscales terrain,
-models, frontend artwork and the status bar, and F5/F6 cycle the upscale
-factor (1x original, 2x, 4x, 6x) with a level reload. The texture mode
-preference persists in `textures-ai.cfg` inside the SDL preference
-directory (normally `~/.local/share/Velocitor/Velocitor/`); F6 toggles
-between Enhanced and Original.
+models, frontend artwork, the status bar and the cloud deck. The options
+menu carries the default scaling as TEXTURES: 1X/2X/4X/6X, persisted in
+`textures-ai.cfg` inside the SDL preference directory (normally
+`~/.local/share/Velocitor/Velocitor/`) as `x1/x2/x4/x6`. F5 steps the
+factor down and F6 up during flight; the change applies in place (the
+stored-source pairs, the HUD bar and the cloud deck re-enhance, the
+terrain atlas keeps its 4x design factor) and lasts for the session.
+
+The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
+registers them (the release workflow builds without them; a development
+build can keep them on).
