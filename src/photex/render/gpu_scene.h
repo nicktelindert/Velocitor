@@ -38,6 +38,10 @@ typedef struct {
 #define DRAW_TERRAIN 1
 #define DRAW_PARTICLE 2
 
+/* The render preset for the next tv_gpu_scene_create: the MSAA sample count
+   and the anisotropy level that come with the FSR1 frame upscale (1/0 for
+   the native resolution path). */
+void tv_gpu_scene_preset(int msaa_samples, int anisotropy);
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
 void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);

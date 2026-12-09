@@ -1412,6 +1412,10 @@ int tv_game_run(int argc, char **argv)
         else if (!strcmp(fsr1, "off") || !strcmp(fsr1, "0")) fsr1_override = 0;
         else fprintf(stderr, "Unknown TV_FSR1 mode %s (performance, quality or off)\n", fsr1);
     }
+    /* The persisted mode loads once the texture directory exists; without
+       it (the standalone checks) only the override or the native path
+       applies. */
+    fsr1_factor = fsr1_override >= 0 ? fsr1_override : 0;
     SDL_Texture *textures = NULL, *sky = NULL;
     TvModelScene *models = NULL;
     TvModelScene *tunnel_models = NULL;
@@ -1712,9 +1716,9 @@ load_level:
                    the level-load enhancement cost is gone. */
                 if (ready) tv_texture_scale(1);
                 fsr1_factor = fsr1_override >= 0 ? fsr1_override : tv_render_mode_load();
-               /* The pixel-exact rendering checks stay on the native path
-                  unless TV_FSR1 explicitly selects the frame upscale. */
-               if (check && fsr1_override < 0) fsr1_factor = 0;
+                /* The pixel-exact rendering checks stay on the native path
+                   unless TV_FSR1 explicitly selects the frame upscale. */
+                if (check && fsr1_override < 0) fsr1_factor = 0;
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -1745,6 +1749,12 @@ load_level:
         }
         printf("Renderer: %s (%s)\n", name, software_check ? "software" : "Vulkan");
         if (!software_check && !gpu_scene) {
+            /* The scene preset follows the render mode: quality carries 8x
+               MSAA and 16x anisotropic filtering, performance 4x and 8x;
+               the native path renders without either. */
+            tv_gpu_scene_preset(fsr1_factor == 2 ? SDL_GPU_SAMPLECOUNT_8
+                : fsr1_factor == 4 ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_1,
+                fsr1_factor == 2 ? 16 : fsr1_factor == 4 ? 8 : 0);
             gpu_scene = tv_gpu_scene_create(renderer);
             if (!gpu_scene) goto done;
             puts("3D renderer: GPU perspective + D32 reverse-Z depth buffer");

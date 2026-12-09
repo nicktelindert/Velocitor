@@ -225,9 +225,17 @@ pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
   notices) houden nearest zonder mipmaps zodat de bitmap-letters exact
   blijven; de sharp-bilinear UI-shader is een volgende stap (de 2D-layers
   renderen dan in een lage-resolutie target met een GPU-upscale-pass).
-  De native path houdt nearest voor de pixel-exacte checks. 108/108
-  tests groen. Nog te doen: de sharp-bilinear UI-pass, de GUI-
-  herinrichting (speler) en eventueel een Lanczos/Kaiser mip-kernel
+  De native path houdt nearest voor de pixel-exacte checks. **Naderhand
+  gefixt**: de preset (MSAA/AF) volgde de TV_FSR1-env i.p.v. de persisted
+  modus — de scene-preset volgt nu de render mode via
+  `tv_gpu_scene_preset` (met de SDL_GPU_SAMPLECOUNT-enum-waarden; de ruwe
+  counts waren ongeldige enums en lieten alles naar 0 vallen), en de
+  particles kregen een eigen fragment-shader (`particle.frag`) met
+  neutrale normal/depth-outputs — de AO/fog behandelen de particles niet
+  meer als geometry (de schiet-glitches). 108/108 tests groen. Nog te
+  doen: de sharp-bilinear UI-pass, eventueel een Lanczos/Kaiser
+  mip-kernel i.p.v. de driver-generatie, en de GUI-herinrichting
+  (speler).
   i.p.v. de driver-generatie.
 
 ## Opgelost in eerdere sessies (ter referentie)

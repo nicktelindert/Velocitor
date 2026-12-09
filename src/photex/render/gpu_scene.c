@@ -16,6 +16,7 @@
 #include "fog_frag.h"
 #include "easu_frag.h"
 #include "rcas_frag.h"
+#include "particle_frag.h"
 #include "terrain_vert.h"
 #include "terrain_frag.h"
 
@@ -113,6 +114,18 @@ static SDL_GPUTexture *native_texture(SDL_Texture *texture)
 {
     return SDL_GetPointerProperty(SDL_GetTextureProperties(texture),
                                   SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
+}
+
+/* The render preset for the next tv_gpu_scene_create: the MSAA sample count
+   and the anisotropy level that come with the FSR1 frame upscale. */
+static struct {
+    int msaa_samples, anisotropy;
+} render_preset;
+
+void tv_gpu_scene_preset(int msaa_samples, int anisotropy)
+{
+    render_preset.msaa_samples = msaa_samples;
+    render_preset.anisotropy = anisotropy;
 }
 
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface)
@@ -266,7 +279,7 @@ static SDL_GPUGraphicsPipeline *postprocess_pipeline(SDL_GPUDevice *device, cons
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
 {
     TvGpuScene *scene = calloc(1, sizeof(*scene));
-    SDL_GPUShader *vertex = NULL, *fragment = NULL;
+    SDL_GPUShader *vertex = NULL, *fragment = NULL, *particle_fragment = NULL;
     if (!scene) { SDL_SetError("Cannot allocate 3D renderer"); goto fail; }
     scene->renderer = renderer;
     scene->device = SDL_GetGPURendererDevice(renderer);
@@ -281,7 +294,10 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     shader.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
     shader.num_samplers = 1;
     fragment = SDL_CreateGPUShader(scene->device, &shader);
-    if (!vertex || !fragment) goto fail;
+    shader.code = (const Uint8 *)tv_particle_frag_shader;
+    shader.code_size = sizeof(tv_particle_frag_shader);
+    particle_fragment = SDL_CreateGPUShader(scene->device, &shader);
+    if (!vertex || !fragment || !particle_fragment) goto fail;
     SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = sizeof(TvGpuVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
     };
@@ -308,21 +324,20 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         }
     }, {.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT},
        {.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT}};
-    /* MSAA and anisotropy come with the FSR1 frame upscale: the quality
-       preset renders at half resolution with 8 samples and 16x AF, the
-       performance preset at quarter resolution with 4 samples and 8x AF
-       (both validated against the device, with fallbacks). */
-    int msaa = SDL_GPU_SAMPLECOUNT_1, anisotropy = 0;
-    const char *fsr1 = getenv("TV_FSR1");
-    if (fsr1 && strcmp(fsr1, "0") && strcmp(fsr1, "off")) {
-        int quality = strcmp(fsr1, "performance") && strcmp(fsr1, "4");
-        SDL_GPUSampleCount wanted = quality ? SDL_GPU_SAMPLECOUNT_8 : SDL_GPU_SAMPLECOUNT_4;
-        SDL_GPUSampleCount fallback = quality ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_2;
-        if (SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, wanted))
-            msaa = wanted;
-        else if (SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, fallback))
-            msaa = fallback;
-        anisotropy = quality ? 16 : 8;
+    /* MSAA and anisotropy come with the FSR1 frame upscale preset (see
+       tv_gpu_scene_preset): the quality preset renders at half resolution
+       with 8 samples and 16x AF, the performance preset at quarter
+       resolution with 4 samples and 8x AF (validated against the device,
+       with fallbacks). */
+    int msaa = render_preset.msaa_samples, anisotropy = render_preset.anisotropy;
+    if (msaa > SDL_GPU_SAMPLECOUNT_1) {
+        SDL_GPUSampleCount wanted = msaa, fallback = msaa == SDL_GPU_SAMPLECOUNT_8
+            ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_1;
+        if (!SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, wanted)) {
+            msaa = SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                                                     fallback) ? fallback : SDL_GPU_SAMPLECOUNT_1;
+            anisotropy = msaa > SDL_GPU_SAMPLECOUNT_1 ? anisotropy : 0;
+        }
     }
     scene->msaa = msaa;
     SDL_GPUGraphicsPipelineCreateInfo pipeline = {
@@ -343,11 +358,17 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         /* Without MSAA the particles draw after the fog into the 1x target. */
         pipeline.target_info.num_color_targets = 1;
     }
+    /* The particle variant keeps the normal and depth outputs neutral: the
+       particles are transparent effects, and the AO and fog passes must not
+       treat them as geometry. */
+    pipeline.fragment_shader = particle_fragment;
     scene->particle_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    pipeline.fragment_shader = fragment;
     pipeline.depth_stencil_state.enable_depth_write = true;
     pipeline.target_info.num_color_targets = SDL_arraysize(colors);
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
+    SDL_ReleaseGPUShader(scene->device, particle_fragment); particle_fragment = NULL;
     shader.code = (const Uint8 *)tv_terrain_vert_shader;
     shader.code_size = sizeof(tv_terrain_vert_shader);
     shader.stage = SDL_GPU_SHADERSTAGE_VERTEX;
@@ -395,6 +416,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     if (!scene->surface_sampler) {
         /* The device may not expose the anisotropy feature; bilinear alone
            still beats nearest for the 3D surfaces. */
+        fprintf(stderr, "[fsr-debug] anisotropy %d failed: %s\n", anisotropy, SDL_GetError());
         surface_info.enable_anisotropy = false;
         scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
     }
