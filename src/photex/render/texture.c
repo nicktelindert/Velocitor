@@ -148,6 +148,44 @@ static void remove_ai_leftovers(void)
     closedir(dir);
 }
 
+/* The render mode replaces the old texture factor as the stored setting:
+   0 = off (the native resolution path), 2 = quality (half resolution
+   render), 4 = performance (quarter). The legacy factor values map onto
+   it. */
+int tv_render_mode_load(void)
+{
+    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    FILE *file;
+    int mode = 2;
+    if (!path) return mode;
+    file = fopen(path, "rb");
+    if (file) {
+        int ok = fgets(option, sizeof(option), file) && fgetc(file) == EOF && !ferror(file);
+        fclose(file);
+        if (ok) {
+            if (!strcmp(option, "off\n") || !strcmp(option, "original\n") || !strcmp(option, "x1\n"))
+                mode = 0;
+            else if (!strcmp(option, "performance\n") || !strcmp(option, "x4\n")
+                     || !strcmp(option, "x6\n") || !strcmp(option, "ai-clearreality\n")
+                     || !strcmp(option, "ai-x4plus\n"))
+                mode = 4;
+            else if (strcmp(option, "quality\n") && strcmp(option, "x2\n"))
+                fprintf(stderr, "Invalid render mode in %s\n", path);
+        }
+    }
+    free(path);
+    return mode;
+}
+
+int tv_render_mode_save(int mode)
+{
+    /* Without an initialised texture directory there is nothing to persist;
+       the session keeps the mode. */
+    if (!state.directory) return 1;
+    return save_setting(TEXTURE_SETTING,
+                        mode == 0 ? "off\n" : mode == 4 ? "performance\n" : "quality\n");
+}
+
 /* The texture setting moved from the AI-era textures-ai.cfg to
    textures.cfg: a stored factor survives the rename, and a stale legacy
    file next to the current one is just deleted. */
@@ -207,16 +245,12 @@ int tv_texture_init(const char *directory)
         fprintf(stderr, "Cannot create texture directory %s: %s\n", directory, strerror(errno)); return 0;
     }
     state.directory = SDL_strdup(directory);
-    state.scale = 4;
+    state.scale = 1;
     if (!state.directory) {
         fprintf(stderr, "Cannot initialize texture configuration\n");
         tv_texture_shutdown(); return 0;
     }
     migrate_setting();
-    if (!read_setting(TEXTURE_SETTING, &state.scale)) {
-        fprintf(stderr, "Cannot initialize texture configuration\n");
-        tv_texture_shutdown(); return 0;
-    }
     state.ready = 1;
     remove_ai_leftovers();
     return 1;

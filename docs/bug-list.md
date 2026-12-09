@@ -205,11 +205,17 @@ pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
   ze omzeilen de scaler toch). Verificatie (offscreen Vulkan): quality
   wijkt op 5 van 12288 samples >40 af van de referentie; de volledige
   ctest-run is 108/108 groen. Vergelijkingen: `build/fsr1-compare.png` +
-  `-zoom.png` + `build/fsr1-msaa-zoom.png`. Nog te doen: de
-  options-koppeling (Performance/Quality i.p.v. het TEXTURES-item), het
-  menu in FSR1-modus (de frontend rendert op native resolutie met
-  ongeenhancede art — zie de opmerking hieronder) en de
-  migratie-beslissing.
+  `-zoom.png` + `build/fsr1-msaa-zoom.png`. **Migratie doorgevoerd
+  (speler-beslissing: volledig FSR — de xBRZ-letters waren de reden)**:
+  FSR1 is de default render-path (quality), het TEXTURES-menu-item is
+  vervangen door "RENDER: OFF/PERFORMANCE/QUALITY" (persisted in
+  textures.cfg met de legacy-waarden gemapt), F5/F6 wisselt in-flight, en
+  de per-texture xBRZ-enhance is uitgezet (de factor blijft 1 — de
+  laadtijd-enhance-kost is weg en de bitmap-letters blijven origineel; de
+  dormante xBRZ-code blijft testbaar via de factor-API). De menu-check
+  flow is aangepast aan de nieuwe optie (de stage 61 escape-handling).
+  108/108 tests groen. Nog te doen: de speler's texture-ideeën
+  (aangekondigd) en de GUI-herinrichting (speler).
 
 ## Opgelost in eerdere sessies (ter referentie)
 

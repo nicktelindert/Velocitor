@@ -11,6 +11,10 @@ void tv_texture_shutdown(void);
 int tv_texture_enabled(void);
 int tv_texture_available(void);
 int tv_texture_select(int enhanced);
+/* The render mode (0 = off, 2 = quality, 4 = performance) replaces the old
+   texture factor as the stored setting; the legacy values map onto it. */
+int tv_render_mode_load(void);
+int tv_render_mode_save(int mode);
 int tv_texture_disable_enhanced(const char *reason);
 /* Set the default upscale factor (1, 2, 4 or 6): save it and apply it. */
 int tv_texture_default(int factor);

@@ -54,7 +54,10 @@ typedef struct {
     TvFrontendScreen screen;
     TvFrontendScreen controls_parent;
     int selection, page, has_game, controls_selection;
-    int sound_volume, music_volume, fullscreen, enhanced_textures;
+    int sound_volume, music_volume, fullscreen;
+    /* The render mode: 0 = off (native resolution), 2 = quality (half
+       resolution render), 4 = performance (quarter). */
+    int render_mode;
     int has_next;
     char level_name[64], briefing_file[64];
     char version[32];

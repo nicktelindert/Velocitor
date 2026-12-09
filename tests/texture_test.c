@@ -187,20 +187,43 @@ int main(void)
 {
     char directory[] = "/tmp/velocitor-texture-test-XXXXXX", path[1024];
     CHECK(!fog_checks());
-    /* The factory default is 4x; the setting persists across restarts. */
-    CHECK(mkdtemp(directory) && tv_texture_init(directory) && tv_texture_enabled());
-    CHECK(tv_texture_scale(0) == 4);
-    CHECK(tv_texture_select(0) && !tv_texture_enabled());
+    /* The texture factor stays at 1 (the xBRZ enhancement is retired in
+       favour of the FSR1 frame upscale); the render mode is the stored
+       setting now, with the legacy factor values mapped onto it. */
+    CHECK(mkdtemp(directory) && tv_texture_init(directory) && !tv_texture_enabled());
+    CHECK(tv_texture_scale(0) == 1);
+    CHECK(tv_render_mode_save(4) && tv_render_mode_load() == 4);
+    CHECK(tv_render_mode_save(0) && tv_render_mode_load() == 0);
+    CHECK(tv_render_mode_save(2) && tv_render_mode_load() == 2);
+    snprintf(path, sizeof(path), "%s/textures.cfg", directory);
+    {
+        FILE *legacy = fopen(path, "wb");
+        CHECK(legacy && fwrite("x4\n", 1, 3, legacy) == 3 && !fclose(legacy));
+    }
+    CHECK(tv_render_mode_load() == 4);
+    {
+        FILE *legacy = fopen(path, "wb");
+        CHECK(legacy && fwrite("original\n", 1, 9, legacy) == 9 && !fclose(legacy));
+    }
+    CHECK(tv_render_mode_load() == 0);
+    {
+        FILE *legacy = fopen(path, "wb");
+        CHECK(legacy && fwrite("ai-clearreality\n", 1, 16, legacy) == 16 && !fclose(legacy));
+    }
+    CHECK(tv_render_mode_load() == 4);
     tv_texture_shutdown();
     CHECK(tv_texture_init(directory) && !tv_texture_enabled());
-    CHECK(tv_texture_select(1) && tv_texture_enabled());
+    /* The dormant xBRZ path still works when the factor is raised. */
+    CHECK(tv_texture_scale(4) == 1 && tv_texture_available());
     CHECK(!tv_texture_enhance(NULL, 0, 0, NULL, 0));
     CHECK(!enhance_checks(directory));
     CHECK(!terrain_checks());
     CHECK(!style_checks());
     CHECK(!indexed_checks());
+    tv_texture_scale(1);
     tv_texture_shutdown();
-    /* The AI-era setting name migrates to textures.cfg with its factor. */
+    /* The AI-era setting name migrates to textures.cfg; its factor maps
+       onto the render mode. */
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     CHECK(!unlink(path));
     snprintf(path, sizeof(path), "%s/textures-ai.cfg", directory);
@@ -208,7 +231,7 @@ int main(void)
         FILE *legacy = fopen(path, "wb");
         CHECK(legacy && fwrite("x2\n", 1, 3, legacy) == 3 && !fclose(legacy));
     }
-    CHECK(tv_texture_init(directory) && tv_texture_scale(0) == 2);
+    CHECK(tv_texture_init(directory) && tv_render_mode_load() == 2);
     CHECK(gone(path));
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     CHECK(!access(path, F_OK));
@@ -232,7 +255,7 @@ int main(void)
     CHECK(!mkdir(path, 0700));
     snprintf(path, sizeof(path), "%s/ai-work-ab12cd34/input.png", directory);
     CHECK(touch(path));
-    CHECK(tv_texture_init(directory) && tv_texture_scale(0) == 2);
+    CHECK(tv_texture_init(directory) && tv_render_mode_load() == 2);
     snprintf(path, sizeof(path), "%s/ai-consent.cfg", directory);
     CHECK(gone(path));
     snprintf(path, sizeof(path), "%s/ai-clearreality", directory);

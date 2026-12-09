@@ -298,9 +298,9 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.fullscreen);
     key(&f, SDLK_DOWN);
-    CHECK(f.enhanced_textures == 4);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.enhanced_textures == 6);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.enhanced_textures == 1);
+    CHECK(f.render_mode == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 4);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);

@@ -1402,14 +1402,15 @@ int tv_game_run(int argc, char **argv)
     TvGpuScene *gpu_scene = NULL;
     int software_check = 0;
     const char *texture_cache = NULL;
-    {
-        /* The FSR1 frame upscale is opt-in: TV_FSR1 selects the render
-           mode, performance (quarter resolution) or quality (half). */
-        const char *fsr1 = getenv("TV_FSR1");
-        if (fsr1 && (!strcmp(fsr1, "performance") || !strcmp(fsr1, "4"))) fsr1_factor = 4;
-        else if (fsr1 && (!strcmp(fsr1, "quality") || !strcmp(fsr1, "2"))) fsr1_factor = 2;
-        else if (fsr1 && strcmp(fsr1, "0") && strcmp(fsr1, "off"))
-            fprintf(stderr, "Unknown TV_FSR1 mode %s (performance or quality)\n", fsr1);
+    /* The FSR1 frame upscale: TV_FSR1 overrides the persisted render mode
+       for the session (performance, quality or off). */
+    const char *fsr1 = getenv("TV_FSR1");
+    int fsr1_override = -1;
+    if (fsr1) {
+        if (!strcmp(fsr1, "performance") || !strcmp(fsr1, "4")) fsr1_override = 4;
+        else if (!strcmp(fsr1, "quality") || !strcmp(fsr1, "2")) fsr1_override = 2;
+        else if (!strcmp(fsr1, "off") || !strcmp(fsr1, "0")) fsr1_override = 0;
+        else fprintf(stderr, "Unknown TV_FSR1 mode %s (performance, quality or off)\n", fsr1);
     }
     SDL_Texture *textures = NULL, *sky = NULL;
     TvModelScene *models = NULL;
@@ -1706,9 +1707,14 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
-               if (ready && fsr1_factor) tv_texture_scale(1);
-               /* FSR1 renders with the original textures: the per-texture
-                  enhancement stays off, which removes the level-load cost. */
+                /* The xBRZ texture enhancement is retired: the FSR1 frame
+                   upscale replaces it, so the textures stay original and
+                   the level-load enhancement cost is gone. */
+                if (ready) tv_texture_scale(1);
+                fsr1_factor = fsr1_override >= 0 ? fsr1_override : tv_render_mode_load();
+               /* The pixel-exact rendering checks stay on the native path
+                  unless TV_FSR1 explicitly selects the frame upscale. */
+               if (check && fsr1_override < 0) fsr1_factor = 0;
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -1723,7 +1729,7 @@ load_level:
             }
         }
     }
-    front.enhanced_textures = tv_texture_scale(0);
+    front.render_mode = fsr1_factor;
     if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
     }
@@ -2369,7 +2375,7 @@ run_loop:
     chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
-        front.enhanced_textures = tv_texture_scale(0);
+        front.render_mode = fsr1_factor;
         SDL_Event event;
         const bool *keys;
         Uint64 now = SDL_GetPerformanceCounter();
@@ -2508,21 +2514,21 @@ run_loop:
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 6 && front.screen == TV_FRONT_OPTIONS) {
                 if (front.music_volume != 0) { fprintf(stderr, "Music option was not applied\n"); goto done; }
-                if (tv_texture_available()) {
-                    frontend_texture_mode = front.enhanced_textures;
-                    if (!frontend_check_key(SDLK_DOWN) || !frontend_check_key(SDLK_DOWN)) goto done;
-                    key = SDLK_RETURN; frontend_stage = 60;
-                } else { key = SDLK_ESCAPE; ++frontend_stage; }
+                frontend_texture_mode = front.render_mode;
+                if (!frontend_check_key(SDLK_DOWN) || !frontend_check_key(SDLK_DOWN)) goto done;
+                key = SDLK_RETURN; frontend_stage = 60;
             } else if (frontend_stage == 60 && front.screen == TV_FRONT_OPTIONS) {
-                /* The scaling option cycles 1x -> 2x -> 4x -> 6x -> 1x. */
-                if (tv_texture_enabled() != (front.enhanced_textures > 1)) {
-                    fprintf(stderr, "Texture scaling option was not applied\n"); goto done;
-                }
-                if (front.enhanced_textures == frontend_texture_mode) {
+                /* The render option cycles off -> performance -> quality -> off. */
+                if (front.render_mode == frontend_texture_mode) {
                     key = SDLK_ESCAPE; frontend_stage = 61;
                 } else key = SDLK_RETURN;
-            } else if (frontend_stage == 61 && front.screen == TV_FRONT_OPTIONS) {
-                key = SDLK_ESCAPE; frontend_stage = 7;
+            } else if (frontend_stage == 61 && (front.screen == TV_FRONT_OPTIONS
+                                                || front.screen == TV_FRONT_MAIN)) {
+                /* The stage 60 escape may already have closed the options; a
+                   second escape at the main menu would open the quit screen
+                   instead. */
+                if (front.screen == TV_FRONT_OPTIONS) key = SDLK_ESCAPE;
+                frontend_stage = 7;
             } else if (frontend_stage == 7 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 8 && front.screen == TV_FRONT_PLAY) {
@@ -2796,7 +2802,7 @@ run_loop:
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 int ww, wh;
                 int was_fullscreen = front.fullscreen;
-                int was_enhanced = front.enhanced_textures;
+                int was_render = front.render_mode;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
@@ -2811,13 +2817,14 @@ run_loop:
                     accumulator = 0;
                 }
                 if (action == TV_FRONT_SETTINGS) {
-                    if (front.enhanced_textures != was_enhanced) {
-                        if (!tv_texture_default(front.enhanced_textures)) {
-                            front.enhanced_textures = was_enhanced;
-                            if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Texture setting unavailable",
-                                "Could not change the default texture scaling. The previous setting is still active.\n"
+                    if (front.render_mode != was_render) {
+                        if (!tv_render_mode_save(front.render_mode)) {
+                            front.render_mode = was_render;
+                            if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
+                                "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
+                        fsr1_factor = front.render_mode;
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if (front.fullscreen != was_fullscreen
@@ -2843,58 +2850,14 @@ run_loop:
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && (event.key.key == SDLK_F5 || event.key.key == SDLK_F6)) {
                 static char notice[32];
-                if (fsr1_factor) {
-                    /* FSR1 renders below the output resolution: F5 selects
-                       the performance mode (quarter resolution), F6 the
-                       quality mode (half). The next frame picks the new
-                       size up and no texture re-enhancement is needed. */
-                    fsr1_factor = event.key.key == SDLK_F5 ? 4 : 2;
-                    status_notice = fsr1_factor == 4 ? "RENDER: PERFORMANCE"
-                        : (snprintf(notice, sizeof(notice), "RENDER: QUALITY"), notice);
-                    status_notice_time = 2.5;
-                    continue;
-                }
-                /* F5 steps the texture upscale factor down, F6 up:
-                   1 (original), 2, 4, 6. The change applies in place: the
-                   model and menu textures re-enhance from their stored
-                   sources and the HUD bar and cloud deck rebuild from
-                   their stored pixels; the terrain atlas needs nothing,
-                   its tiles keep the 4x design factor. */
-                static const int factors[] = {1, 2, 4, 6};
-                int current = tv_texture_scale(0), index = 0, factor;
-                while (index < 4 && factors[index] != current) ++index;
-                index = (index + (event.key.key == SDLK_F6 ? 1 : 3)) % 4;
-                factor = factors[index];
-                status_notice = factor == 1 ? "TEXTURES: ORIGINAL"
-                    : (snprintf(notice, sizeof(notice), "TEXTURES: %dX UPSCALED", factor), notice);
+                /* FSR1 renders below the output resolution: F5 selects the
+                   performance mode (quarter resolution), F6 the quality
+                   mode (half). The next frame picks the new size up and no
+                   texture re-enhancement is needed. */
+                fsr1_factor = event.key.key == SDLK_F5 ? 4 : 2;
+                status_notice = fsr1_factor == 4 ? "RENDER: PERFORMANCE"
+                    : (snprintf(notice, sizeof(notice), "RENDER: QUALITY"), notice);
                 status_notice_time = 2.5;
-                if (factor != current) {
-                    /* Show the notice before the synchronous work: the
-                       re-enhancement can take a while and must not look
-                       like a hang. */
-                    double started = tv_texture_profile_ms();
-                    int nw, nh;
-                    if (SDL_GetCurrentRenderOutputSize(renderer, &nw, &nh)) {
-                        float nscale = (float)fmin(nw / 1280.0, nh / 720.0);
-                        float text_width = (float)strlen(status_notice) * 21 * nscale;
-                        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
-                            && SDL_RenderFillRect(renderer,
-                                &(SDL_FRect){0, 0, (float)nw, (float)nh})
-                            && tv_hud_draw_text(renderer, nw / 2.0f - text_width / 2,
-                                                nh * .25f, 3 * nscale, status_notice,
-                                                (SDL_Color){226, 137, 65, 255}))
-                            SDL_RenderPresent(renderer);
-                    }
-                    tv_texture_scale(factor);
-                    front.enhanced_textures = factor;
-                    if (hud && !tv_hud_reenhance(hud, renderer))
-                        fprintf(stderr, "Keeping the previous HUD scale\n");
-                    if (effects && !tv_effects_reenhance(effects, renderer))
-                        fprintf(stderr, "Keeping the previous cloud scale\n");
-                    if (tv_texture_profile())
-                        fprintf(stderr, "[profile] factor %d: overlays in %.0f ms\n",
-                                factor, tv_texture_profile_ms() - started);
-                }
                 continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F7) {
@@ -3729,7 +3692,7 @@ release_level:
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
             front.fullscreen = saved_fullscreen;
-            front.enhanced_textures = tv_texture_scale(0);
+            front.render_mode = fsr1_factor;
             if (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)) goto done;
             front.screen = TV_FRONT_LEVEL_ERROR;
             SDL_strlcpy(front.load_error, level_name, sizeof(front.load_error));

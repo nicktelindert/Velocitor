@@ -329,7 +329,8 @@ static void option_lines(const TvFrontend *f, char option[4][96], const char *it
     snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
     snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
-    snprintf(option[3], 96, "TEXTURES: %dX", f->enhanced_textures);
+    snprintf(option[3], 96, "RENDER: %s", f->render_mode == 0 ? "Off"
+        : f->render_mode == 4 ? "Performance" : "Quality");
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];

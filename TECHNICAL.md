@@ -205,15 +205,24 @@ The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
 registers them (the release workflow builds without them; a development
 build can keep them on).
 
-## FSR1 frame upscale (prototype)
+## FSR1 frame upscale (the default render path)
 
-`TV_FSR1=performance` or `TV_FSR1=quality` switches the GPU renderer to
-frame-level FSR1: the 3D view renders at a quarter (performance) or half
-(quality) of the output resolution with the original textures, and the AMD
-FidelityFX-FSR1 reference passes (EASU upscale + RCAS sharpen, vendored
-under `assets/shaders/ffx/`, MIT) take the frame to the window size; the
-HUD composites on top at native resolution. F5/F6 switch the render mode
-in-game. The per-texture enhancement stays off in this mode, which removes
-the level-load enhancement cost entirely. The software renderer and the
-default GPU path are unchanged; MSAA on the scene pass is the planned
-follow-up (nothing anti-aliases today).
+The GPU renderer upscales with frame-level FSR1 by default: the 3D view
+renders at half (quality) or quarter (performance) of the output resolution
+with the original textures, and the AMD FidelityFX-FSR1 reference passes
+(EASU upscale + RCAS sharpen, vendored under `assets/shaders/ffx/`, MIT)
+take the frame to the window size; the HUD composites on top at native
+resolution. The scene pass runs with 4x MSAA (the colour, normal and depth
+targets resolve into the 1x textures the postprocess passes sample; the
+depth also lands in an R32F colour target, since multisample textures
+cannot be sampled). The options menu carries the mode as
+"RENDER: OFF/PERFORMANCE/QUALITY" (persisted in `textures.cfg`, where the
+legacy factor values map onto it), F5 selects performance and F6 quality
+in-flight, and `TV_FSR1=performance|quality|off` overrides for the session.
+
+The per-texture xBRZ enhancement is retired: the textures stay original,
+which removes the level-load enhancement cost entirely and keeps the
+bitmap letters untouched. The dormant xBRZ code path remains in
+`src/photex/render/texture.c` (raise the factor to exercise it). The
+software renderer and the pixel-exact rendering checks stay on the native
+resolution path.
