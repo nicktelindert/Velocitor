@@ -309,9 +309,11 @@ static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, const BarView *v
                 double px = -vertex->x * scale, py = -vertex->y * scale;
                 sx[k] = bar_x(view, 282) + (float)((px * c - py * s) * view->k);
                 sy[k] = bar_y(view, 30) + (float)((px * s + py * c) * view->k);
+                /* The vertex colour is a normalised float: 255 would saturate
+                   the texture multiply on the GPU renderer (a white arrow). */
                 triangles[n++] = (SDL_Vertex){
                     {(float)sx[k], (float)sy[k]},
-                    {255, 255, 255, 255},
+                    {1, 1, 1, 1},
                     {(float)(corner->u / 16777216.0), (float)(corner->v / 16777216.0)}
                 };
             }

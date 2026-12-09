@@ -23,11 +23,121 @@ static double rcas_luma(uint32_t p)
     return rcas_channel(p, 2) * 0.5 + (rcas_channel(p, 0) * 0.5 + rcas_channel(p, 1));
 }
 
+/* The RCAS sharpness in stops: 0 is maximum, higher is milder. The shipping
+   default is the 0.25-stop setting on top of the 50% denoise pre-pass; the
+   comparison tools override both. */
+static double rcas_sharpness = 0.25;
+
+extern "C" void tv_texture_rcas_sharpness(double stops)
+{
+    rcas_sharpness = stops;
+}
+
+/* The RCAS pass normally runs after the upscale (the FSR1 order: sharpen at
+   the output resolution). The comparison tool can move it before the scaler
+   to measure the difference. */
+static int rcas_before_scale;
+
+extern "C" void tv_texture_rcas_before(int before)
+{
+    rcas_before_scale = before;
+}
+
+/* The de-dither pre-pass: the DOS art builds its colour ramps from 2x2
+   checkerboards of two near palette colours, and those patterns read as
+   noise to the scaler's edge detection. An aligned 2x2 block that
+   alternates between two near colours becomes their average, so the scaler
+   sees smooth ramps and the real edges. Off by default; the comparison
+   tool turns it on. */
+/* The de-dither pre-pass defaults to the 50% denoise (mode 3); the
+   comparison tools override it. */
+static int dedither_mode = 3;
+
+extern "C" void tv_texture_dedither(int mode)
+{
+    dedither_mode = mode;
+}
+
+static bool near_colour(uint32_t a, uint32_t b)
+{
+    for (int shift = 0; shift < 24; shift += 8) {
+        int d = static_cast<int>((a >> shift) & 255) - static_cast<int>((b >> shift) & 255);
+        if (std::abs(d) > 48) return false;
+    }
+    return true;
+}
+
+static uint32_t average_colour(uint32_t a, uint32_t b)
+{
+    uint32_t mix = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        mix |= (((a >> shift) & 255) + ((b >> shift) & 255) + 1) / 2 << shift;
+    return mix;
+}
+
+/* The general pre-pass for the dense per-pixel palette jitter the art also
+   uses: an edge-preserving 3x3 smooth over the neighbours that stay within
+   the dither threshold, so jitter flattens while real edges survive. Mode 2
+   runs it at full strength after the checkerboard pass, mode 3 blends the
+   smoothed result 50/50 with the original for a gentler touch. */
+static void smooth_pass(std::vector<uint32_t> &pixels, int width, int height)
+{
+    if (dedither_mode < 2) return;
+    const double blend = dedither_mode >= 3 ? 0.5 : 1.0;
+    std::vector<uint32_t> source = pixels;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            uint32_t centre = source[static_cast<size_t>(y) * width + x];
+            double sum[3] = {0, 0, 0};
+            int weight = 0;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    uint32_t p = source[static_cast<size_t>((y + dy + height) % height)
+                                        * width + (x + dx + width) % width];
+                    if (!near_colour(p, centre)) continue;
+                    for (int shift = 0, c = 0; shift < 24; shift += 8, ++c)
+                        sum[c] += (int)((p >> shift) & 255);
+                    ++weight;
+                }
+            if (weight < 2) continue;  /* a genuinely isolated edge pixel stays */
+            uint32_t mix = 0;
+            for (int shift = 0, c = 0; shift < 24; shift += 8, ++c) {
+                double smoothed = sum[c] / weight + .5;
+                double value = smoothed * blend
+                             + (double)((centre >> shift) & 255) * (1.0 - blend);
+                mix |= static_cast<uint32_t>(value < 0 ? 0 : value > 255 ? 255 : value) << shift;
+            }
+            pixels[static_cast<size_t>(y) * width + x] = mix;
+        }
+}
+
+static void dedither_pass(std::vector<uint32_t> &pixels, int width, int height)
+{
+    if (!dedither_mode) return;
+    std::vector<uint32_t> source = pixels;
+    for (int y = 0; y + 1 < height; y += 2)
+        for (int x = 0; x + 1 < width; x += 2) {
+            uint32_t a = source[static_cast<size_t>(y) * width + x];
+            uint32_t b = source[static_cast<size_t>(y) * width + x + 1];
+            uint32_t c = source[static_cast<size_t>(y + 1) * width + x];
+            uint32_t d = source[static_cast<size_t>(y + 1) * width + x + 1];
+            if (a == d && b == c && a != b && near_colour(a, b)) {
+                uint32_t mix = average_colour(a, b);
+                pixels[static_cast<size_t>(y) * width + x] = mix;
+                pixels[static_cast<size_t>(y) * width + x + 1] = mix;
+                pixels[static_cast<size_t>(y + 1) * width + x] = mix;
+                pixels[static_cast<size_t>(y + 1) * width + x + 1] = mix;
+            }
+        }
+}
+
 static void rcas_pass(std::vector<uint32_t> &pixels, int width, int height)
 {
-    /* The sharpness in stops: 0 is maximum, higher is milder. */
-    const double sharpness = 0.5;
-    const double sharp = std::exp2(-sharpness);
+    /* The stops convention: 0 is the FSR maximum, higher is milder, (-1, 0)
+       sharpens past the FSR default, and -1 or less skips the pass entirely
+       (the plain xBRZ result). */
+    if (rcas_sharpness <= -1) return;
+    const double sharp = std::exp2(-rcas_sharpness);
     const double limit = 0.25 - 1.0 / 16.0;  /* FSR_RCAS_LIMIT */
     std::vector<uint32_t> source = pixels;
     for (int y = 0; y < height; ++y)
@@ -85,9 +195,12 @@ extern "C" unsigned char *tv_texture_xbrz_enhance(const unsigned char *source, i
                       | static_cast<uint32_t>(palette[index * 3 + 1] << 8)
                       | static_cast<uint32_t>(palette[index * 3 + 2]);
     }
+    dedither_pass(source_rgb, width, height);
+    smooth_pass(source_rgb, width, height);
+    if (rcas_before_scale) rcas_pass(source_rgb, width, height);
     xbrz::scale(factor, source_rgb.data(), target_rgb.data(), width, height,
                 xbrz::ColorFormat::rgb);
-    rcas_pass(target_rgb, width * factor, height * factor);
+    if (!rcas_before_scale) rcas_pass(target_rgb, width * factor, height * factor);
     output = static_cast<unsigned char *>(malloc(static_cast<size_t>(count) * factor * factor * 4));
     if (!output) return NULL;
     for (int y = 0; y < height * factor; ++y)

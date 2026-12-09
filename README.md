@@ -72,8 +72,9 @@ There is too much risk for hallucinations which make the game look wrong.
 The game now upscales the original graphics with the CPU xBRZ scaler
 followed by a mild RCAS sharpening pass. **Options** carries the default
 scaling as TEXTURES: 1X/2X/4X/6X, and F5/F6 step the scaling down and up
-during flight. An experimental Vulkan shader upscaler still exists behind
-`TV_GPU_UPSCALE=1`, but the CPU xBRZ chain is the default and looks better.
+during flight. The preference is stored in `textures.cfg`; any leftovers
+from the old AI pipeline (cache files, runtime directory, consent/log files)
+are deleted automatically at the next start.
 
 ## Brought back original artwork
 I moved to changing the original artwork as little as possible and only add mild changes.

@@ -250,7 +250,7 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) goto done;
     if (tv_texture_available())
         improved = cloud_improved(renderer, density);
-    if (improved && !tv_texture_pair(original, improved, 0)) goto done;
+    if (improved && !tv_texture_pair(original, improved)) goto done;
     memcpy(effects->cloud_density, density, sizeof(density));
     effects->cloud = original;
     original = NULL;

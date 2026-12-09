@@ -40,9 +40,6 @@ typedef struct {
 
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
-/* Render the edge-directed upscale + RCAS passes from a shared GPU texture
-   into a new factor-times texture; NULL (with a message) on failure. */
-SDL_Texture *tv_gpu_texture_enhance(SDL_Renderer *renderer, SDL_Texture *original, int factor);
 void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);
 void tv_gpu_scene_destroy(TvGpuScene *scene);
 int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height);

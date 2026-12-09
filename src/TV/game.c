@@ -207,7 +207,7 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
         SDL_DestroyTexture(original); SDL_DestroyTexture(enhanced);
         return NULL;
     }
-    if (enhanced && !tv_texture_pair(original, enhanced, 0)) {
+    if (enhanced && !tv_texture_pair(original, enhanced)) {
         SDL_DestroyTexture(enhanced); SDL_DestroyTexture(original);
         return NULL;
     }

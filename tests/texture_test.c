@@ -2,10 +2,12 @@
 #include "texture.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { \
@@ -168,6 +170,19 @@ static int indexed_checks(void)
     return 0;
 }
 
+/* Create an empty file; the AI leftovers are only deleted, never read. */
+static int touch(const char *path)
+{
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    return !fclose(file);
+}
+
+static int gone(const char *path)
+{
+    return access(path, F_OK) && errno == ENOENT;
+}
+
 int main(void)
 {
     char directory[] = "/tmp/velocitor-texture-test-XXXXXX", path[1024];
@@ -184,6 +199,50 @@ int main(void)
     CHECK(!terrain_checks());
     CHECK(!style_checks());
     CHECK(!indexed_checks());
+    tv_texture_shutdown();
+    /* The AI-era setting name migrates to textures.cfg with its factor. */
+    snprintf(path, sizeof(path), "%s/textures.cfg", directory);
+    CHECK(!unlink(path));
+    snprintf(path, sizeof(path), "%s/textures-ai.cfg", directory);
+    {
+        FILE *legacy = fopen(path, "wb");
+        CHECK(legacy && fwrite("x2\n", 1, 3, legacy) == 3 && !fclose(legacy));
+    }
+    CHECK(tv_texture_init(directory) && tv_texture_scale(0) == 2);
+    CHECK(gone(path));
+    snprintf(path, sizeof(path), "%s/textures.cfg", directory);
+    CHECK(!access(path, F_OK));
+    tv_texture_shutdown();
+    /* The removed AI pipeline leaves nothing behind: its cache binaries,
+       runtime directory, consent file, log and work directories are deleted
+       as soon as they turn up, and the texture setting survives them. */
+    snprintf(path, sizeof(path), "%s/ai-clearreality-v2-t32-0011223344556677-64x64-000-8899aabbccddeeff.bin", directory);
+    CHECK(touch(path));
+    snprintf(path, sizeof(path), "%s/ai-consent.cfg", directory);
+    CHECK(touch(path));
+    snprintf(path, sizeof(path), "%s/ai-inference.log", directory);
+    CHECK(touch(path));
+    snprintf(path, sizeof(path), "%s/ai-clearreality", directory);
+    CHECK(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/ai-clearreality/models", directory);
+    CHECK(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/ai-clearreality/models/clearreality-v1.bin", directory);
+    CHECK(touch(path));
+    snprintf(path, sizeof(path), "%s/ai-work-ab12cd34", directory);
+    CHECK(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/ai-work-ab12cd34/input.png", directory);
+    CHECK(touch(path));
+    CHECK(tv_texture_init(directory) && tv_texture_scale(0) == 2);
+    snprintf(path, sizeof(path), "%s/ai-consent.cfg", directory);
+    CHECK(gone(path));
+    snprintf(path, sizeof(path), "%s/ai-clearreality", directory);
+    CHECK(gone(path));
+    snprintf(path, sizeof(path), "%s/ai-work-ab12cd34", directory);
+    CHECK(gone(path));
+    snprintf(path, sizeof(path), "%s/ai-clearreality-v2-t32-0011223344556677-64x64-000-8899aabbccddeeff.bin", directory);
+    CHECK(gone(path));
+    snprintf(path, sizeof(path), "%s/textures.cfg", directory);
+    CHECK(!access(path, F_OK));
     tv_texture_shutdown();
     DIR *files = opendir(directory);
     struct dirent *entry;

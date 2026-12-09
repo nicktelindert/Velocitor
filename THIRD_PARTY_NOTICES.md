@@ -29,13 +29,6 @@ license texts, and other notices required by the exact versions distributed.
 Also check transitive dependencies and platform runtime libraries when
 packaging binaries.
 
-## Bundled fonts
-
-- **Anton** (`assets/fonts/Anton-Regular.ttf`): the modern menu typeface, an
-  Impact-style heavy condensed design by Vernon Adams, licensed under the
-  [SIL Open Font License 1.1](assets/fonts/OFL.txt). The license text ships
-  alongside the font and must accompany any redistribution of the font file.
-
 ## Vendored xBRZ
 
 - **xBRZ** (`src/photex/render/xbrz/`): the GPL-3.0 xBRZ image scaler by Zenju,

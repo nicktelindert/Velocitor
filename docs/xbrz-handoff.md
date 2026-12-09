@@ -41,25 +41,20 @@ remaining work. Written as the handoff for the follow-up session.
   vendored xBRZ and drops the removed Upscayl/ClearReality components, and
   the release workflow no longer bundles the AI runtime. The GPL-3 switch
   landed before any distribution of the xBRZ build.
-- **The GPU passes exist but are opt-in and NOT the default**: the
-  edge-directed upscale pass
-  ([`assets/shaders/upscale.frag`](../assets/shaders/upscale.frag), a GLSL
-  port of the ScaleFX-style research pass in `tools/scalefx_preview.c`) and
-  the RCAS pass ([`assets/shaders/rcas.frag`](../assets/shaders/rcas.frag),
-  an exact port of the verified CPU kernel) run via
-  [`tv_gpu_texture_enhance`](../src/photex/render/gpu_scene.c), but only
-  when `TV_GPU_UPSCALE=1` is set. Visual comparison showed the
-  ScaleFX-style pass is clearly worse than the CPU xBRZ reference on
-  artwork (rough, noisy edges), so the CPU xBRZ chain remains the default
-  for every texture. Making the GPU path match requires a faithful xBRZ
-  GLSL port, not the ScaleFX-style approximation.
+- **The GPU passes existed but were opt-in and NOT the default** (they are
+  removed now, see the third session results below): the edge-directed
+  upscale pass (`upscale.frag`, a GLSL port of the ScaleFX-style research
+  pass in `tools/scalefx_preview.c`) and the RCAS pass (`rcas.frag`, an
+  exact port of the verified CPU kernel) lost visible quality against the
+  CPU xBRZ reference on artwork (rough, noisy edges), so the CPU xBRZ chain
+  remained the default for every texture. Making a GPU path match requires
+  a faithful xBRZ GLSL port, not the ScaleFX-style approximation.
 - **The texture setting is the default upscale factor now**: the options
   menu item is "TEXTURES: 1X/2X/4X/6X" (the default scaling), persisted in
-  `textures-ai.cfg` as `x1/x2/x4/x6` (the legacy `original` and
+  `textures.cfg` as `x1/x2/x4/x6` (the legacy `original` and
   `ai-clearreality` values keep working as 1x and 4x). F5 steps the factor
-  down and F6 up during flight (1 = original); the change is per-session
-  and a level reload is only triggered when the GPU re-run cannot refresh
-  the pairs (`tv_texture_reload_needed`).
+  down and F6 up during flight (1 = original); the change applies in place
+  without a level reload.
 - The build is green: 108/108 tests pass (with the Vulkan tests enabled).
 
 ## The build
@@ -99,22 +94,70 @@ ctest --test-dir build
   large frontend artwork), and the shutdown teardown is ~80 ms.
 - 108/108 tests pass after these changes.
 
+## Fourth session results
+
+- **The dithering is analysed, not documented anywhere**: the new
+  `tools/dither_analyze.c` measures the alternation rate, the 2x2
+  checkerboard phases, the 4x4 two-colour blocks and the differ-map
+  autocorrelation. Verdict across every texture family (artic, lava,
+  desert, alien; 64x64 and 256x256-native): 49-89% of the neighbour pairs
+  alternate between near palette-ramp colours, but ordered patterns are
+  absent (0.5-2.8% checkerboards, no phase preference, autocorrelation ~0
+  at every lag). The dither is aperiodic error-diffusion noise from the
+  24-bit-to-256-colour quantization; there is no pattern to invert.
+- **The shipping chain gains a denoise pre-pass**: the 50% edge-preserving
+  3x3 smooth runs on the small source before the scaler
+  (`tv_texture_dedither` mode 3, threshold RGB-48), followed by the RCAS
+  sharpening at 0.25 stops after the upscale (the FSR1 order). RCAS before
+  the scaler was tested and rejected: the upscale smears the sharpening
+  and the edges come out softer. Both knobs stay settable
+  (`tv_texture_dedither`, `tv_texture_rcas_sharpness`,
+  `tv_texture_rcas_before`); the comparisons live in
+  `tools/dedither_compare.c` and `tools/rcas_compare.c`.
+- 108/108 tests pass with the new default.
+
+## Third session results
+
+- **The GPU passes are removed** (the decision above was executed):
+  `upscale.frag`, `rcas.frag`, `tv_gpu_texture_enhance` and the
+  `TV_GPU_UPSCALE` branch are gone, together with the `enhance_probe`
+  diagnostic tool. The CPU xBRZ chain is the only texture path.
+- **The texture setting moved to `textures.cfg`**: a legacy
+  `textures-ai.cfg` is renamed on the next start, and any leftovers from
+  the removed ClearReality AI pipeline (the `ai-clearreality-v2-*.bin`
+  cache binaries, the `ai-clearreality` runtime directory, `ai-consent.cfg`,
+  `ai-inference.log`, `ai-work-*` work directories) are deleted
+  automatically at startup (`tv_texture_init`).
+- **The original menu font is the shipping font again**: the Anton TTF
+  replacement (`font_ttf.c`, the FreeType dependency and the bundled font)
+  is removed; the frontend, briefing and notice text all use the game's own
+  `STARTUP\FONT.BIN` glyphs, smoothed with the Catmull-Rom 4x resample.
+  Visual comparison showed the original glyphs match the DOS front end
+  much more closely than the modern typeface.
+- **The white nav arrow is fixed**: the nav marker vertices carried a
+  vertex colour of 255 per channel (an unnormalized float colour). The
+  GPU renderer multiplies without clamping, so every lit texel saturated
+  to white; the software renderer clamped first. The colour is 1/1/1/1
+  now and the arrow shows its textured shading on every backend.
+- The Blender explosion frames bypass the scaler by design
+  (`load_png_frames` uploads the PNGs directly), so the high-quality
+  renderings are never re-upscaled; only the classic 64x64 POD frames
+  go through the enhanced pipeline.
+
 ## Remaining work
 
-1. **A faithful xBRZ GLSL port** if the GPU path is ever to become the
-   default: the current `upscale.frag` is the ScaleFX-style approximation
-   and loses visible quality against the CPU xBRZ. Port the xBRZ blend
-   rules from [`src/photex/render/xbrz/xbrz.cpp`](../src/photex/render/xbrz/xbrz.cpp)
-   (or drop the GPU passes and delete `upscale.frag`, `rcas.frag` and
-   `tv_gpu_texture_enhance` if the CPU route is fast enough).
-2. **A per-level terrain tile cache on disk** would remove the largest
+1. **A per-level terrain tile cache on disk** would remove the largest
    level-load cost: the 256px tiles are factor-independent and stable per
    level, so about 13 MB per level can be cached and reloaded instead of
    re-running the xBRZ + procedural pipeline at every load (key: level
    name, texture content, a cache version).
+2. **Dynamische terrain-tilegrootte** (the full 3-solution): 64*factor
+   tiles including the procedural detail resampling and the edge joins in
+   `tv_texture_terrain`, `tv_texture_terrain_detail` and
+   `terrain_atlas_enhanced`.
 
 ## The order recommendation
 
-The CPU xBRZ chain is the shipping path and the quality reference. Only
-pursue the GPU port if the CPU cost ever becomes a problem; otherwise
-remove the experimental GPU passes.
+The CPU xBRZ chain is the shipping path and the quality reference. The GPU
+passes are gone; only revisit them if a faithful xBRZ GLSL port is built
+and the CPU cost ever becomes a problem.

@@ -1,7 +1,6 @@
 /* Frontend resource loading: menu artwork, palettes, the original bitmap
    font and the briefing/story/closing text bodies, all from the game PODs. */
 #include "frontend_internal.h"
-#include "font_ttf.h"
 #include "text_resource.h"
 #include "texture.h"
 
@@ -154,11 +153,10 @@ static int load_font(TvFrontend *f, const char *startup, const TvPod *pod)
     f->font_data_4x = NULL;
     f->font_size = font_entry->size;
     free(index);
-    /* The modern menu font (Anton) replaces the bitmap glyphs when available;
-       otherwise the original font is smoothed with a 4x resample instead. */
-    if (!tv_font_ttf_load(f, "assets/fonts/Anton-Regular.ttf")
-        && !upscale_font(f->font_data, f->font_size, f->glyph_width, f->glyph_offset,
-                         &f->font_data_4x, f->glyph_offset_4x))
+    /* The game's own glyphs stay in place everywhere; a Catmull-Rom 4x
+       resample keeps them smooth at modern resolutions. */
+    if (!upscale_font(f->font_data, f->font_size, f->glyph_width, f->glyph_offset,
+                      &f->font_data_4x, f->glyph_offset_4x))
         fprintf(stderr, "Smooth font unavailable; using original bitmap glyphs\n");
     return 1;
 }

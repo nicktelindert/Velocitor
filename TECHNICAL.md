@@ -69,11 +69,12 @@ ported from FsrRcasH) for terrain, models, frontend artwork and the status
 bar; F5/F6 cycle the upscale factor (1x original, 2x, 4x, 6x). The project
 is licensed under GPL-3.0 to cover the vendored scaler.
 The options menu carries the default scaling as "TEXTURES: 1X/2X/4X/6X"
-(persisted in `textures-ai.cfg`); F5 steps the factor down and F6 up during
-flight. An experimental GPU alternative (the edge-directed upscale and RCAS
-passes in `assets/shaders/upscale.frag` and `rcas.frag`) exists but loses
-visible quality against the CPU xBRZ reference and is only active with
-`TV_GPU_UPSCALE=1`; the CPU chain serves every texture.
+(persisted in `textures.cfg` inside the SDL preference directory; a legacy
+`textures-ai.cfg` is renamed on the next start); F5 steps the factor down and
+F6 up during flight. The experimental GPU upscale/RCAS shader passes were
+removed: the CPU xBRZ chain serves every texture and leftovers from the old
+ClearReality AI pipeline (cache binaries, the `ai-clearreality` runtime
+directory, consent/log/work files) are deleted automatically at startup.
 The terrain atlas keeps the 256px-per-tile 4x design factor regardless of
 the global factor, so the atlas geometry and the procedural detail stay
 valid and an F5/F6 change does not rebuild it. The first start loads only
@@ -192,11 +193,13 @@ the version bump cannot be pushed as a fast-forward. The build uses Ubuntu
 Enhanced textures are built in: the CPU xBRZ+RCAS chain upscales terrain,
 models, frontend artwork, the status bar and the cloud deck. The options
 menu carries the default scaling as TEXTURES: 1X/2X/4X/6X, persisted in
-`textures-ai.cfg` inside the SDL preference directory (normally
-`~/.local/share/Velocitor/Velocitor/`) as `x1/x2/x4/x6`. F5 steps the
-factor down and F6 up during flight; the change applies in place (the
-stored-source pairs, the HUD bar and the cloud deck re-enhance, the
-terrain atlas keeps its 4x design factor) and lasts for the session.
+`textures.cfg` inside the SDL preference directory (normally
+`~/.local/share/Velocitor/Velocitor/`) as `x1/x2/x4/x6`; a leftover
+`textures-ai.cfg` from an older build is renamed automatically, and old AI
+pipeline leftovers are deleted. F5 steps the factor down and F6 up during
+flight; the change applies in place (the stored-source pairs, the HUD bar and
+the cloud deck re-enhance, the terrain atlas keeps its 4x design factor) and
+lasts for the session.
 
 The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
 registers them (the release workflow builds without them; a development

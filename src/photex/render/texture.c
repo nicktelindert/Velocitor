@@ -2,6 +2,7 @@
 #include "gpu_scene.h"
 
 #include <png.h>
+#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -11,10 +12,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define TEXTURE_SETTING "textures.cfg"
+#define TEXTURE_SETTING_LEGACY "textures-ai.cfg"
+
 typedef struct TexturePair {
     SDL_Texture *original, *enhanced;
     struct TexturePair *next;
-    int gpu;  /* The enhanced side is a pure upscale; the GPU passes can re-run it. */
     /* The indexed source pixels let a factor change re-enhance in place. */
     unsigned char *source;
     unsigned char palette[768];
@@ -98,6 +101,75 @@ static int save_setting(const char *name, const char *value)
     return ok;
 }
 
+/* Remove one file or directory tree; missing paths count as removed. */
+static int remove_tree(const char *path)
+{
+    DIR *dir = opendir(path);
+    struct dirent *entry;
+    int ok = 1;
+    if (!dir) return !unlink(path) || errno == ENOENT;
+    while ((entry = readdir(dir))) {
+        char *child;
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        child = join_path(path, entry->d_name);
+        if (child) {
+            ok = remove_tree(child) && ok;
+            free(child);
+        } else ok = 0;
+    }
+    closedir(dir);
+    if (rmdir(path) && errno != ENOENT) ok = 0;
+    return ok;
+}
+
+/* The ClearReality AI pipeline is gone; delete its leftovers (the cache
+   binaries, the runtime directory, the consent file, the inference log and
+   the work directories) whenever they are found in the texture directory. */
+static void remove_ai_leftovers(void)
+{
+    static const char *const exact[] = {"ai-clearreality", "ai-consent.cfg", "ai-inference.log"};
+    DIR *dir = opendir(state.directory);
+    struct dirent *entry;
+    if (!dir) return;
+    while ((entry = readdir(dir))) {
+        const char *name = entry->d_name;
+        char *path;
+        int unwanted = !strncmp(name, "ai-clearreality-v2-", 19)
+                    || !strncmp(name, "ai-work-", 8);
+        for (size_t i = 0; i < sizeof(exact) / sizeof(*exact); ++i)
+            unwanted |= !strcmp(name, exact[i]);
+        if (!unwanted) continue;
+        path = join_path(state.directory, name);
+        if (!path) continue;
+        if (remove_tree(path)) fprintf(stderr, "Deleted AI texture leftover %s\n", name);
+        else fprintf(stderr, "Cannot delete AI texture leftover %s: %s\n", name, strerror(errno));
+        free(path);
+    }
+    closedir(dir);
+}
+
+/* The texture setting moved from the AI-era textures-ai.cfg to
+   textures.cfg: a stored factor survives the rename, and a stale legacy
+   file next to the current one is just deleted. */
+static void migrate_setting(void)
+{
+    char *current = join_path(state.directory, TEXTURE_SETTING);
+    char *legacy = join_path(state.directory, TEXTURE_SETTING_LEGACY);
+    if (!current || !legacy) { free(current); free(legacy); return; }
+    if (!access(legacy, F_OK)) {
+        if (access(current, F_OK)) {
+            if (!rename(legacy, current))
+                fprintf(stderr, "Texture setting moved from %s to %s\n",
+                        TEXTURE_SETTING_LEGACY, TEXTURE_SETTING);
+            else
+                fprintf(stderr, "Cannot move %s to %s: %s\n",
+                        TEXTURE_SETTING_LEGACY, TEXTURE_SETTING, strerror(errno));
+        } else if (unlink(legacy))
+            fprintf(stderr, "Cannot delete %s: %s\n", TEXTURE_SETTING_LEGACY, strerror(errno));
+    }
+    free(current); free(legacy);
+}
+
 /* The setting is the default upscale factor: x1, x2, x4 or x6. The legacy
    values keep working: "original" is 1x, the old AI preferences are 4x. */
 static int read_setting(const char *name, int *factor)
@@ -136,11 +208,17 @@ int tv_texture_init(const char *directory)
     }
     state.directory = SDL_strdup(directory);
     state.scale = 4;
-    if (!state.directory || !read_setting("textures-ai.cfg", &state.scale)) {
+    if (!state.directory) {
+        fprintf(stderr, "Cannot initialize texture configuration\n");
+        tv_texture_shutdown(); return 0;
+    }
+    migrate_setting();
+    if (!read_setting(TEXTURE_SETTING, &state.scale)) {
         fprintf(stderr, "Cannot initialize texture configuration\n");
         tv_texture_shutdown(); return 0;
     }
     state.ready = 1;
+    remove_ai_leftovers();
     return 1;
 }
 
@@ -149,17 +227,15 @@ int tv_texture_enabled(void) { return state.ready && state.scale > 1 && !state.b
    the upscale factor exceeds 1. */
 int tv_texture_available(void) { return state.ready && state.scale > 1; }
 
-/* Re-render one pair's enhanced side at the new factor from its GPU texture
-   or its stored indexed source. Returns 0 on failure (the pair keeps its
-   old enhanced side). */
+/* Re-render one pair's enhanced side at the new factor from its stored
+   indexed source. Returns 0 on failure (the pair keeps its old enhanced
+   side). */
 static int pair_reenhance(TexturePair *pair, int factor)
 {
     SDL_Renderer *renderer = SDL_GetRendererFromTexture(pair->original);
     SDL_Texture *enhanced = NULL;
-    if (!renderer) return 0;
-    if (pair->gpu && tv_gpu_scene_get(renderer))
-        enhanced = tv_gpu_texture_enhance(renderer, pair->original, factor);
-    if (!enhanced && pair->source) {
+    if (!renderer || !pair->source) return 0;
+    {
         unsigned char *pixels = tv_texture_xbrz_enhance(pair->source, pair->width,
                                                         pair->height, factor, pair->palette,
                                                         pair->masked);
@@ -209,11 +285,12 @@ int tv_texture_scale(int factor)
         state.scale = factor;
         if (factor > 1) {
             double started = tv_texture_profile_ms();
-            int reenhanced = 0, gpu_pairs = 0;
+            int reenhanced = 0;
             TexturePair **link = &state.pairs;
             while (*link) {
                 TexturePair *pair = *link;
-                if ((pair->gpu || pair->source) && !pair_reenhance(pair, factor)) {
+                if (!pair->source) { link = &pair->next; continue; }
+                if (!pair_reenhance(pair, factor)) {
                     /* Drop the pair; the original shows until the next load. */
                     *link = pair->next;
                     SDL_DestroyTexture(pair->enhanced);
@@ -221,15 +298,12 @@ int tv_texture_scale(int factor)
                     free(pair);
                     continue;
                 }
-                if (pair->gpu || pair->source) {
-                    ++reenhanced;
-                    gpu_pairs += pair->gpu;
-                }
+                ++reenhanced;
                 link = &pair->next;
             }
             if (tv_texture_profile())
-                fprintf(stderr, "[profile] factor %d: %d pairs re-enhanced (%d gpu) in %.0f ms\n",
-                        factor, reenhanced, gpu_pairs, tv_texture_profile_ms() - started);
+                fprintf(stderr, "[profile] factor %d: %d pairs re-enhanced in %.0f ms\n",
+                        factor, reenhanced, tv_texture_profile_ms() - started);
         }
     }
     return previous;
@@ -256,7 +330,7 @@ void tv_texture_replace_enhanced(SDL_Texture *original, SDL_Texture *enhanced)
     if (enhanced) {
         TexturePair *pair = malloc(sizeof(*pair));
         if (!pair) { SDL_DestroyTexture(enhanced); return; }
-        *pair = (TexturePair){original, enhanced, state.pairs, 0, NULL, {0}, 0, 0, 0};
+        *pair = (TexturePair){original, enhanced, state.pairs, NULL, {0}, 0, 0, 0};
         state.pairs = pair;
     }
 }
@@ -287,7 +361,7 @@ int tv_texture_select(int enhanced)
     }
     int factor = enhanced ? (state.scale > 1 ? state.scale : 4) : 1;
     snprintf(value, sizeof(value), "x%d\n", factor);
-    if (!save_setting("textures-ai.cfg", value)) return 0;
+    if (!save_setting(TEXTURE_SETTING, value)) return 0;
     /* The pairs stay; tv_texture_resolve flips through tv_texture_enabled. */
     state.scale = factor;
     return 1;
@@ -299,7 +373,7 @@ int tv_texture_default(int factor)
     char value[16];
     if (!state.directory || (factor != 1 && factor != 2 && factor != 4 && factor != 6)) return 0;
     snprintf(value, sizeof(value), "x%d\n", factor);
-    if (!save_setting("textures-ai.cfg", value)) return 0;
+    if (!save_setting(TEXTURE_SETTING, value)) return 0;
     tv_texture_scale(factor);
     return 1;
 }
@@ -622,13 +696,13 @@ static void pair_attach_source(TexturePair *pair, const unsigned char *source, i
     }
 }
 
-int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced, int gpu_upscalable)
+int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced)
 {
     TexturePair *pair;
     if (!original || !enhanced) { fprintf(stderr, "Invalid enhanced texture pair\n"); return 0; }
     pair = malloc(sizeof(*pair));
     if (!pair) { fprintf(stderr, "Cannot allocate enhanced texture pair\n"); return 0; }
-    *pair = (TexturePair){original, enhanced, state.pairs, gpu_upscalable, NULL, {0}, 0, 0, 0};
+    *pair = (TexturePair){original, enhanced, state.pairs, NULL, {0}, 0, 0, 0};
     state.pairs = pair;
     return 1;
 }
@@ -661,27 +735,10 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
     SDL_Texture *original = NULL, *enhanced = NULL;
     SDL_Surface *surface = NULL;
     unsigned char *scaled = NULL;
-    /* The GPU passes (edge-directed upscale + RCAS) are an experimental
-       alternative with lower quality than the CPU xBRZ reference; the CPU
-       chain stays the default. */
-    int gpu_upscale = tv_texture_available() && getenv("TV_GPU_UPSCALE") != NULL;
     int passes = tv_texture_available() ? 2 : 1, original_ready = 0;
     (void)wrap;
     for (int pass = 0; pass < passes; ++pass) {
         int factor = pass ? state.scale : 1;
-        if (pass && gpu_upscale && tv_gpu_scene_get(renderer)) {
-            /* The GPU path: the original texture stays in the GPU memory and
-               the upscale + RCAS passes render the enhanced version. */
-            enhanced = tv_gpu_texture_enhance(renderer, original, state.scale);
-            if (enhanced) {
-                if (!SDL_SetTextureScaleMode(enhanced, SDL_SCALEMODE_NEAREST)
-                    || (masked && !SDL_SetTextureBlendMode(enhanced, SDL_BLENDMODE_BLEND))
-                    || !tv_texture_pair(original, enhanced, 1)) goto fail;
-                pair_attach_source(state.pairs, source, width, height, palette, masked);
-                return original;
-            }
-            /* Fall back to the CPU xBRZ chain. */
-        }
         if (pass) {
             scaled = tv_texture_enhance(source, width, height, palette, masked);
             if (!scaled) goto fail;
@@ -705,7 +762,7 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
         if (!pass) original_ready = 1;
     }
     free(scaled);
-    if (enhanced && !tv_texture_pair(original, enhanced, 0)) {
+    if (enhanced && !tv_texture_pair(original, enhanced)) {
         SDL_DestroyTexture(enhanced); SDL_DestroyTexture(original); return NULL;
     }
     if (enhanced) pair_attach_source(state.pairs, source, width, height, palette, masked);

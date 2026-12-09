@@ -1,12 +1,69 @@
 # Buglijst — vervolgsessie
 
-Status na de tweede vervolgsessie: de twee hangende fixes (terrain-clamp,
-HUD-signatuur) zijn gebouwd en getest, de F5/F6-wissel is gehalveerd, het
-schip-preview-palet is gefixt, de laad-feedback staat erin en de
-laadtijden zijn geprofileerd. De volledige ctest-run is groen (108/108)
-ná de lazy-load-wijziging en alle fixes van deze sessie.
+Status na de derde vervolgsessie: de GPU-passes en de probe zijn
+verwijderd, de texture-instelling heet `textures.cfg` en ruimt AI-resten
+automatisch op, het originele game-font is weer het menu-font overal
+(Anton is verwijderd), de witte navigatiepijl is gefixt, de
+Blender-explosies zijn bevestigd buiten de scaler, de dithering is
+geanalyseerd (aperiodiek) en de texture-chain heeft nu de 50%-denoise
+pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
+(108/108).
 
-## Opgelost deze sessie
+## Opgelost in de derde vervolgsessie
+
+12. **GPU-pad verwijderd (was item 5).** De beslissing uit
+    docs/xbrz-handoff.md is uitgevoerd: `upscale.frag`, `rcas.frag`,
+    `tv_gpu_texture_enhance` en de `TV_GPU_UPSCALE`-branch zijn weg
+    (shaders, gpu_scene, texture-pipeline, CMake). De CPU-xBRZ-chain is
+    het enige texture-pad.
+13. **Diagnostisch tool verwijderd (was item 9).** `tools/enhance_probe.c`
+    is samen met het GPU-pad verwijderd.
+14. **Witte navigatiepijl gefixt.** De nav-marker-vertices droegen een
+    vertexkleur van 255 per kanaal (ongenormaliseerde floatkleur). De
+    GPU-renderer vermenigvuldigt textuur × kleur zonder te klemmen, dus
+    elke lichte texel satureerde naar wit (de speler zag een witte pijl
+    zonder 3D-texture-effect); de software-renderer klemtte wel. De kleur
+    is 1/1/1/1 en de pijl toont zijn textuur op elke backend
+    (`src/TV/ui/hud.c`). Geverifieerd met `tools/hud_shot` onder de
+    offscreen-Vulkan-renderer t.o.v. de software-renderer.
+15. **Explosies buiten de scaler bevestigd.** De Blender-PNG-frames worden
+    direct geüpload (`load_png_frames` → `tv_gpu_texture_from_surface`) en
+    gaan nooit door de xBRZ-scaler; alleen de klassieke 64x64-POD-frames
+    lopen via het enhanced-pad. Niets veranderd.
+16. **Originele game-fonts overal in het menu.** Het Anton-TTF-verbatim is
+    verwijderd (font_ttf-module, FreeType-afhankelijkheid, de font-asset);
+    frontend, briefing en notices gebruiken allemaal de eigen glyphs uit
+    `STARTUP\FONT.BIN`, gladgemaakt met de Catmull-Rom 4x-resample.
+    Screenshots bevestigen dat de originele letters dichter bij de
+    DOS-frontend staan. POD-inventarisatie: `FONT.BIN/NDX` is de enige
+    font-data in het spel; de kleine statusbalk-letters en het menu-kader
+    zijn procedureel (de originele engine had daar ook geen data-resource
+    voor — geen frame-, panel- of kleine-font-artwork in de POD).
+17. **`textures.cfg` + AI-opruiming.** De instelling heet `textures.cfg`;
+    een legacy-`textures-ai.cfg` wordt bij de volgende start hernoemd
+    (de gekozen factor blijft bewaard), en resten van de ClearReality-
+    pipeline (`ai-clearreality-v2-*.bin`, `ai-clearreality/`,
+    `ai-consent.cfg`, `ai-inference.log`, `ai-work-*`) worden automatisch
+    verwijderd zodra ze worden gevonden (`tv_texture_init`). Testdekking
+    in `tests/texture_test.c`.
+18. **Dithering geanalyseerd + nieuwe texture-default.** De dithering is
+    nergens gedocumenteerd en uit de data gedetecteerd met
+    `tools/dither_analyze.c`: aperiodieke error-diffusion-jitter tussen
+    nabije palet-rampkleuren (geen ordered/Bayer-patroon, dus niets om te
+    inverteren). De enige werkende aanpak is rand-bewarende denoising.
+    Nieuwe shipping-default in
+    [`xbrz_enhance.cpp`](../src/photex/render/xbrz_enhance.cpp): de
+    50%-denoise pre-pass vóór de scaler (`tv_texture_dedither` mode 3,
+    drempel RGB-48) plus RCAS 0.25 stops ná de scaler. RCAS vóór de
+    scaler is getest en verworpen: de slijping wordt door de upscale
+    uitgesmeerd en geeft zachtere randen (FSR1's volgorde — slijpen op
+    output-resolutie — is inderdaad de juiste). Vergelijkingen:
+    `tools/dedither_compare.c` -> `build/dedither-compare.png` +
+    `build/dedither-compare-zoom.png`; de RCAS-sterkte-vergelijking staat
+    in `tools/rcas_compare.c`. Beide knoppen blijven instelbaar
+    (`tv_texture_dedither`, `tv_texture_rcas_sharpness`).
+
+## Opgelost in de tweede vervolgsessie
 
 0. **HUD stuk (gemeld door de speler).** Gefixt. De oorzaak was dubbel:
    het 5-param-prototype (al eerder gefixt) én de nieuwe fix gebruikte
@@ -78,25 +135,32 @@ ná de lazy-load-wijziging en alle fixes van deze sessie.
 
 ## Openstaand
 
-5. **GPU-pass kwaliteit.** Het experimentele GPU-pad (`TV_GPU_UPSCALE=1`,
-   `assets/shaders/upscale.frag` + `rcas.frag`) is zichtbaar slechter
-   dan de CPU-xBRZ-reference. Beslissing (vastgelegd in
-   docs/xbrz-handoff.md): de CPU-xBRZ-chain is de shipping-kwaliteit;
-   verwijder de GPU-passes (`upscale.frag`, `rcas.frag`,
-   `tv_gpu_texture_enhance`, de probe) tenzij een getrouwe xBRZ-GLSL-port
-   wordt gebouwd.
-9. **Diagnostisch tool.** `tools/enhance_probe.c` is een debug-tool voor
-   de GPU-enhance; samen met de GPU-passes verwijderen vóór een release,
-   of documenteren in TECHNICAL.md.
 - **Terrain-tilecache op schijf (nieuwe aanbeveling).** De 256px-tiles
-  zijn factor-onafhankelijk en per level stabiel; een cache per level
-  (~13 MB, sleutel: levelnaam + texture-inhoud + cache-versie) zou de
-  grootste laadkosten (~6,2 s bij 6x) naar een snelle read vervangen.
+   zijn factor-onafhankelijk en per level stabiel; een cache per level
+   (~13 MB, sleutel: levelnaam + texture-inhoud + cache-versie) zou de
+   grootste laadkosten (~6,2 s bij 6x) naar een snelle read vervangen.
 - **Dynamische terrain-tilegrootte** (de volledige 3-oplossing): 64*
-  factor inclusief de procedurele detailresampling en de edge-joins in
-  `tv_texture_terrain`, `tv_texture_terrain_detail` en
-  `terrain_atlas_enhanced`.
-
+   factor inclusief de procedurele detailresampling en de edge-joins in
+   `tv_texture_terrain`, `tv_texture_terrain_detail` en
+   `terrain_atlas_enhanced`.
+- **RCAS-sterkte bepalen (verbetering, laatste prioriteit).** De stops-
+  conventie loopt omgekeerd: 0 stops is de FSR-maximum, hoger is milder
+  (`sharp = 2^-stops`); (-1, 0) slijpt voorbij de FSR-default en ≤ -1
+  schakelt de pass uit. De tool bestaat nu:
+  `tools/rcas_compare.c` zet een gelabeld overzicht in
+  `build/rcas-compare.png` (rijen mild -> scherp: uit / 1.00 / 0.75 /
+  0.50-nu / 0.25 / 0.00-MAX / -0.50, met de gemeten gemiddelde verandering
+  per kanaal in het label; `tools/terrain_textures.c` somt de geldige
+  texture-namen op) plus een 2x-zoom (`build/rcas-compare-zoom.png`).
+  Metingen (MARK0/ICEG0/MARK16, 4x): 1.00 D0.4, 0.75 D0.5, 0.50-nu D0.7,
+  0.25 D1.0, 0.00 D1.6, -0.50 D12.6. Conclusie: binnen het FSR-bereik is
+  het effect op xBRZ-output zeer subtiel (xBRZ is al crisp en de
+  noise-detectie dempt ruisige textures extra); voorbij de limiet
+  (-0.50) ontstaan overschrijdartefacten (spikkels/ringing). Te nemen
+  beslissing: default houden op 0.5, verlagen naar 0.25, of de RCAS-pass
+  helemaal schrappen (scheelt een volledige pass per texture in de
+  laadtijd). De scherpte is instelbaar via `tv_texture_rcas_sharpness`
+  ([`xbrz_enhance.cpp`](../src/photex/render/xbrz_enhance.cpp)).
 ## Opgelost in eerdere sessies (ter referentie)
 
 - Graphics stuk vóór de eerste level-load: de RCAS-pass kreeg de

@@ -37,7 +37,7 @@ double tv_texture_profile_ms(void);
 /* Swap one pair's enhanced side, taking ownership of the new texture (NULL
    drops the pair). The original texture is never touched. */
 void tv_texture_replace_enhanced(SDL_Texture *original, SDL_Texture *enhanced);
-int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced, int gpu_upscalable);
+int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced);
 SDL_Texture *tv_texture_resolve(SDL_Texture *original);
 void tv_texture_destroy(SDL_Texture *original);
 
