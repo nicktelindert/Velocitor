@@ -1,13 +1,14 @@
 # Buglijst — vervolgsessie
 
-Status na de derde vervolgsessie: de GPU-passes en de probe zijn
-verwijderd, de texture-instelling heet `textures.cfg` en ruimt AI-resten
-automatisch op, het originele game-font is weer het menu-font overal
-(Anton is verwijderd), de witte navigatiepijl is gefixt, de
-Blender-explosies zijn bevestigd buiten de scaler, de dithering is
-geanalyseerd (aperiodiek) en de texture-chain heeft nu de 50%-denoise
-pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
-(108/108).
+Status na de derde vervolgsessie: de render-path is gemigreerd naar
+volledig FSR1 (frame-upscale met MSAA en anisotropische filtering; de
+per-texture xBRZ-enhance is uitgezet en het TEXTURES-item is RENDER
+geworden), de GPU-passes en de probe zijn verwijderd, de
+texture-instelling heet `textures.cfg` en ruimt AI-resten automatisch op,
+het originele game-font is weer het menu-font overal (Anton is
+verwijderd), de witte navigatiepijl is gefixt, de Blender-explosies zijn
+bevestigd buiten de scaler, de dithering is geanalyseerd (aperiodiek), en
+de volledige ctest-run is groen (108/108).
 
 ## Opgelost in de derde vervolgsessie
 
@@ -62,6 +63,24 @@ pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
     `build/dedither-compare-zoom.png`; de RCAS-sterkte-vergelijking staat
     in `tools/rcas_compare.c`. Beide knoppen blijven instelbaar
     (`tv_texture_dedither`, `tv_texture_rcas_sharpness`).
+
+19. **Volledig FSR1 op frame-niveau + MSAA + het texture-plan (speler).**
+    De migratie is doorgevoerd: FSR1 is de default render-path (Quality =
+    halve resolutie + MSAA 8x + AF 16x, Performance = kwart + 4x + 8x, met
+    device-validatie en fallbacks), het TEXTURES-item is vervangen door
+    "RENDER: OFF/PERFORMANCE/QUALITY" (persisted in textures.cfg, legacy
+    gemapt), de per-texture xBRZ-enhance is uitgezet (de bitmap-letters
+    blijven origineel en de laadtijd-enhance-kost is weg), de
+    3D-geometry-textures hebben een mip-keten met bilinear + AF via de
+    surface-sampler, en de particles tekenen in de scene-pass met neutrale
+    MRT-outputs. Onderweg gefixt: de FSR1-target-grootte (segfault), de
+    frontend-preview sub-viewport, de Blender-explosies bij factor 1, de
+    preset-enum-bug en de schiet-glitches. Vergelijkingen:
+    `build/fsr1-compare.png` + `-zoom.png` + `build/fsr1-msaa-zoom.png`.
+    108/108 tests groen. Obsolete geworden door deze migratie: de
+    terrain-tilecache op schijf, de dynamische terrain-tilegrootte en de
+    RCAS-sterkte-experimenten -- de per-texture xBRZ-kost waarop ze
+    reageerden bestaat niet meer.
 
 ## Opgelost in de tweede vervolgsessie
 
@@ -135,108 +154,29 @@ pre-pass + RCAS 0.25 als default, en de volledige ctest-run is groen
 
 ## Openstaand
 
-- **Terrain-tilecache op schijf (nieuwe aanbeveling).** De 256px-tiles
-   zijn factor-onafhankelijk en per level stabiel; een cache per level
-   (~13 MB, sleutel: levelnaam + texture-inhoud + cache-versie) zou de
-   grootste laadkosten (~6,2 s bij 6x) naar een snelle read vervangen.
-- **Dynamische terrain-tilegrootte** (de volledige 3-oplossing): 64*
-   factor inclusief de procedurele detailresampling en de edge-joins in
-   `tv_texture_terrain`, `tv_texture_terrain_detail` en
-   `terrain_atlas_enhanced`.
-- **RCAS-sterkte bepalen (verbetering, laatste prioriteit).** De stops-
-  conventie loopt omgekeerd: 0 stops is de FSR-maximum, hoger is milder
-  (`sharp = 2^-stops`); (-1, 0) slijpt voorbij de FSR-default en ≤ -1
-  schakelt de pass uit. De tool bestaat nu:
-  `tools/rcas_compare.c` zet een gelabeld overzicht in
-  `build/rcas-compare.png` (rijen mild -> scherp: uit / 1.00 / 0.75 /
-  0.50-nu / 0.25 / 0.00-MAX / -0.50, met de gemeten gemiddelde verandering
-  per kanaal in het label; `tools/terrain_textures.c` somt de geldige
-  texture-namen op) plus een 2x-zoom (`build/rcas-compare-zoom.png`).
-  Metingen (MARK0/ICEG0/MARK16, 4x): 1.00 D0.4, 0.75 D0.5, 0.50-nu D0.7,
-  0.25 D1.0, 0.00 D1.6, -0.50 D12.6. Conclusie: binnen het FSR-bereik is
-  het effect op xBRZ-output zeer subtiel (xBRZ is al crisp en de
-  noise-detectie dempt ruisige textures extra); voorbij de limiet
-  (-0.50) ontstaan overschrijdartefacten (spikkels/ringing). Te nemen
-  beslissing: default houden op 0.5, verlagen naar 0.25, of de RCAS-pass
-  helemaal schrappen (scheelt een volledige pass per texture in de
-  laadtijd). De scherpte is instelbaar via `tv_texture_rcas_sharpness`
-  ([`xbrz_enhance.cpp`](../src/photex/render/xbrz_enhance.cpp)).
-- **Volledig FSR1 op frame-niveau + MSAA, volledig op de GPU (voorstellen
-  speler, verfijnd).** EASU niet per texture maar op de **3D-output**:
-  render de flight-view op een lage interne resolutie (320×200 zoals het
-  origineel, of 640×400) met de originele textures en **MSAA op het
-  color-target** (resolve na de scene-pass; depth/normal blijven 1x voor
-  AO/fog), daarna EASU+RCAS naar de venstergrootte; de HUD wordt op native
-  resolutie over de geupscalede frame gecompositeerd. Dit is FSR1's
-  ontworpen gebruik plus de standaard moderne deployment (render laag + AA
-  -> EASU -> RCAS), en het lost in één slag op: de laadtijd (geen
-  texture-enhance meer — de tilecache en dynamische tilegrootte worden
-  overbodig), F5/F6 (wordt interne-resolutie-wissel), de de-dither-vraag
-  (EASU blend de dither weg zoals de CRT dat deed), de jaggies (MSAA
-  anti-aliast de geometrie-randen; EASU krijgt schone zachte randen om
-  mee te werken) en de performance (rasterizer 4-16x goedkoper, MSAA is
-  op lage resolutie nagenoeg gratis, EASU+RCAS zijn triviale GPU-passes).
-  Voors: authentieke 320x200-render, grote laadtijd-winst, GPU-breed
-  haalbaar (ook Steam Deck), vereenvoudigd texture-systeem, MIT-licentie
-  (xBRZ/GPL kan weg). Tegens/kanttekeningen: MSAA verzacht de retro
-  pixel-look (test 320x200+MSAA4x vs 640x400 zonder), de CPU
-  vertex-batch-building blijft onveranderd (resolutie-onafhankelijke
-  kost), sample-counts moeten gqueryd worden, en het is een
-  architectuur-wijziging die renderer, texture-systeem en options-model
-  raakt; de software-renderer blijft de huidige native-resolutie-path als
-  fallback. **Prototype-status**: gebouwd, werkend en met MSAA — de AMD
-  FSR1-referentie (MIT) is gevendor in `assets/shaders/ffx/`, `easu.frag` +
-  `rcas.frag` draaien als GPU-postprocess-passes in `gpu_scene.c` (alpha
-  gaat via passthrough/bilinear mee voor de sky-compositing), de render-size
-  volgt de view (identieke FOV), de 2D-layers schalen via
-  SDL_SetRenderScale, en `TV_FSR1=performance|quality` kiest de modus
-  (F5/F6 wisselt ze in-game). In FSR1-modus staat de texture-enhance uit
-  (geen laadtijd). **MSAA 4x** op de scene-pass: de color/normal/depth
-  targets zijn multisample met resolve; de diepte landt ook in een
-  R32F-color-target (MRT) zodat AO/fog een samplebare diepte houden (MSAA
-  textures zijn niet samplebaar); de particles tekenen in de scene-pass
-  (MSAA) i.p.v. na de fog; de fog's portal-vlag checkt op exact 0 (de
-  geresolveerde vlag bij randen is anders gemiddeld en spikkelt de
-  silhouetten). Onderweg gefixte crashes/bugs: de FSR1-target-grootte werd
-  overschreven door de output-size-setter vóór de recreate-check (segfault
-  in VULKAN_BeginRenderPass), de frontend-preview's sub-viewport brak met
-  de render-scale (nu alleen de full-window flight view), en de
-  Blender-explosies vielen uit bij factor 1 (de PNG-frames laden nu altijd,
-  ze omzeilen de scaler toch). Verificatie (offscreen Vulkan): quality
-  wijkt op 5 van 12288 samples >40 af van de referentie; de volledige
-  ctest-run is 108/108 groen. Vergelijkingen: `build/fsr1-compare.png` +
-  `-zoom.png` + `build/fsr1-msaa-zoom.png`. **Migratie doorgevoerd
-  (speler-beslissing: volledig FSR — de xBRZ-letters waren de reden)**:
-  FSR1 is de default render-path (quality), het TEXTURES-menu-item is
-  vervangen door "RENDER: OFF/PERFORMANCE/QUALITY" (persisted in
-  textures.cfg met de legacy-waarden gemapt), F5/F6 wisselt in-flight, en
-  de per-texture xBRZ-enhance is uitgezet (de factor blijft 1 — de
-  laadtijd-enhance-kost is weg en de bitmap-letters blijven origineel; de
-  dormante xBRZ-code blijft testbaar via de factor-API). De menu-check
-  flow is aangepast aan de nieuwe optie (de stage 61 escape-handling).
-  108/108 tests groen. **Texture-plan doorgevoerd (speler: bewezen
-  technieken)**: de 3D-geometry-textures (terrain-atlas, sky, model- en
-  tunnel-textures) uploaden met een volledige mip-keten en samplen via de
-  nieuwe surface-sampler — bilinear + mipmaps + anisotropische filtering
-  (Quality 16x, Performance 8x) — wat de verre oppervlakken scherp en
-  shimmer-vrij houdt; de presets zijn nu Quality = halve resolutie + MSAA
-  8x + AF 16x en Performance = kwart resolutie + MSAA 4x + AF 8x (met
-  device-validatie en fallbacks). De 2D-layers (frontend-art, HUD-balk,
-  notices) houden nearest zonder mipmaps zodat de bitmap-letters exact
-  blijven; de sharp-bilinear UI-shader is een volgende stap (de 2D-layers
-  renderen dan in een lage-resolutie target met een GPU-upscale-pass).
-  De native path houdt nearest voor de pixel-exacte checks. **Naderhand
-  gefixt**: de preset (MSAA/AF) volgde de TV_FSR1-env i.p.v. de persisted
-  modus — de scene-preset volgt nu de render mode via
-  `tv_gpu_scene_preset` (met de SDL_GPU_SAMPLECOUNT-enum-waarden; de ruwe
-  counts waren ongeldige enums en lieten alles naar 0 vallen), en de
-  particles kregen een eigen fragment-shader (`particle.frag`) met
-  neutrale normal/depth-outputs — de AO/fog behandelen de particles niet
-  meer als geometry (de schiet-glitches). 108/108 tests groen. Nog te
-  doen: de sharp-bilinear UI-pass, eventueel een Lanczos/Kaiser
-  mip-kernel i.p.v. de driver-generatie, en de GUI-herinrichting
-  (speler).
-  i.p.v. de driver-generatie.
+- **Particlesysteem herzien (speler: klopt nog niet helemaal — volgende
+ sessie).** De FSR/MSAA-migratie heeft de particle-rendering veranderd en
+ die heeft een eigen herziening nodig. Stand van nu: in MSAA-modus
+ tekenen de particles (projectiel-tracers, impacts) **in de scene-pass**
+ (vóór AO/fog, depth-getest) met de neutrale
+ [`particle.frag`](../assets/shaders/particle.frag)-outputs; zonder MSAA
+ tekenen ze na de fog in het 1x-target zoals voorheen. Aandachtspunten
+ voor de herziening: de fog past nu wél over de particles heen (een
+ visuele verandering t.o.v. het oude draw-after-fog), de AO/fog slaan de
+ particle-pixels via de portal-vlag over maar de **diepte van de
+ particles staat wel in de depth-color target** en kan de AO-berekening
+ in de buurt beïnvloeden, en de deeltjesvolgorde/blend in de scene-pass
+ verdient een check tegen het origineel (de tracers en impacts moeten
+ exact zo lezen als in de native path). Vergelijk in-game: schieten in
+ FSR-modus t.o.v. RENDER: OFF.
+- **Sharp-bilinear UI-pass.** De 2D-layers (frontend-art, HUD-balk,
+  notices) renderen dan in een 320x200-target met een GPU-upscale-pass --
+  het UI-equivalent van de FSR-frame-chain; de UI houdt nu nearest zonder
+  mipmaps zodat de bitmap-letters exact blijven.
+- **Eventueel: Lanczos/Kaiser mip-kernel** i.p.v. de driver-generatie
+  (`SDL_GenerateMipmapsForGPUTexture`) voor de 3D-geometry-textures.
+- **GUI-herinrichting (speler ontwerpt zelf).** Het RENDER-item is een
+  functionele placeholder.
 
 ## Opgelost in eerdere sessies (ter referentie)
 
