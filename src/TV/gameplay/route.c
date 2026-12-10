@@ -3,7 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <strings.h>
+#include <SDL3/SDL.h>
 
 static double delta(double x)
 {
@@ -146,7 +146,7 @@ void tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char 
     size_t i;
     for (i = 0; i < mission->waypoint_count; ++i) {
         if (mission->waypoints[i].type == 1
-            && strcasecmp(mission->waypoints[i].destination, level) == 0) {
+            && SDL_strcasecmp(mission->waypoints[i].destination, level) == 0) {
             route->waypoint = i + 1;
             return;
         }

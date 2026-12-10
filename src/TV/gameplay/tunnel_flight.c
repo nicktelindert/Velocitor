@@ -60,7 +60,10 @@ done:
 static int load_obstacle_models(TvTunnelFlight *flight, const char *path, SDL_Renderer *renderer)
 {
     TvPod pod = {0};
+    /* Either path separator style, so a Windows archive path also resolves. */
     const char *slash = strrchr(path, '/');
+    const char *backslash = strrchr(path, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
     size_t prefix = slash ? (size_t)(slash - path + 1) : 0, i, j;
     char *startup = malloc(prefix + sizeof("STARTUP.POD"));
     int ok = 0;

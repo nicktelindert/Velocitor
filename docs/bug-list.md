@@ -1,14 +1,157 @@
-# Buglijst — vervolgsessie
+## Openstaand — overdracht voor volgende sessie
 
-Status na de derde vervolgsessie: de render-path is gemigreerd naar
-volledig FSR1 (frame-upscale met MSAA en anisotropische filtering; de
-per-texture xBRZ-enhance is uitgezet en het TEXTURES-item is RENDER
-geworden), de GPU-passes en de probe zijn verwijderd, de
-texture-instelling heet `textures.cfg` en ruimt AI-resten automatisch op,
-het originele game-font is weer het menu-font overal (Anton is
-verwijderd), de witte navigatiepijl is gefixt, de Blender-explosies zijn
-bevestigd buiten de scaler, de dithering is geanalyseerd (aperiodiek), en
-de volledige ctest-run is groen (108/108).
+### A. UI-upscaling: ESRGAN AI-scaler via Vulkan (gebouwd en aangesloten; cache + afwerking volgt)
+
+De sharp-bilinear UI-pass is gebouwd, aangesloten en getest, en daarna
+**verworpen** (zie de vierde vervolgsessie, punt 28): het zichtbare
+verschil met de gewone renderer-schaal is verwaarloosbaar, de 4x-Catmull-Rom
+variant blies de dithering-ruis op tot grove spikkels, en de pass heeft een
+per-frame target-readback nodig (SDL's GPU-renderer stelt 2D-geschreven
+target-content niet bloot aan handmatig gesubmitte command buffers) die bij
+laag vliegen glitches gaf. De UI tekent nu weer direct op vensterresolutie.
+
+**Het besluit:** de UI-bitmaps (frontend-artwork 320x200, HUD-balk 320x64,
+notices) krijgen een echte AI-upscale **bij het laden** (eenmalig, niet per
+frame), met een ESRGAN-variant die geschikt is voor dit type getekende UI
+(de Riven-ESRGAN-richting), gedraaid via Vulkan, met een model dat we
+**mee mogen leveren** (de licentie moet dat expliciet toestaan; zo nodig het
+model converteren). Twee varianten zijn overwogen; **gekozen is variant 1**:
+
+1. **2x AI-scaler + de bestaande sharp-bilinear UI-pass eroverheen** (de
+   pass leeft nog in `gpu_scene.c`: `tv_gpu_ui_begin`/`tv_gpu_ui_end`,
+   `ui_sharp.frag`, `tv_gpu_ui_smooth_4x`; niet aangesloten). De keuze:
+   bij 4x vult het model ~94% van de output-pixels aan (15 van de 16 zijn
+   nieuw) en bij 2x 75% — het hallucinatierisico (verzonnen detail,
+   veranderde bitmap-letters) is bij 2x klein en **handmatig verifieerbaar**
+   (side-by-side per element), en de inferentie-kost is ~4x lager. Bovendien
+   is de AI-2x-output (640x400) een pure ncnn-GPU-texture die de UI-pass
+   **direct kan sampllen** — zonder de per-frame target-readback die de
+   glitches gaf: voor de statische artwork verdwijnt de glitch-bron dus
+   volledig. De dynamische HUD/tekst blijft bij de directe weergave.
+2. **4x AI-scaler en de UI-pass volledig verwijderen** — verworpen: meer
+   hallucinatierisico, moeilijker te verifiëren, en de 4x-output wordt toch
+   nog door de renderer naar het venster geschaald.
+
+**Gebouwd in de vijfde sessie:** ncnn 20261020 via FetchContent (statisch,
+Vulkan + CPU), het officiële MIT-model `realesr-animevideov3-x2` (1,2 MB)
+in `assets/ai/`, en de laadtijd-module
+[`ai_scale.cpp`](../src/photex/render/ai_scale.cpp)
+(`tv_ai_scale_2x`, Vulkan-device 0 met de CPU als fallback,
+`TV_AI_SCALE=0` als nooduitgang). Aangesloten op de frontend-artwork
+(`frontend_assets.c`), de HUD-balk (`hud.c`) en de notices (`notice.c`),
+met de originele bitmaps als fallback. De probe
+(`tools/ai_scale_probe.c`) schrijft de vergelijking naar
+`build/ai-scale-*-original.png` / `-ai.png` — het resultaat: glad, de
+dithering weg, de vormen exact behouden. De alpha reist apart mee: het
+model ziet alleen RGB, het transparantiemask (het HUD-dial-interieur, de
+notice-transparantie) schaalt met de Catmull-Rom-kernel in `tv_ai_scale_2x`
+— de dial blijft transparant (geverifieerd met de probe op
+`ART\STATBAR.RAW`). 106/106 tests groen (de pixel-exacte UI-tests draaien
+met `TV_AI_SCALE=0`).
+
+**Nog af te maken:**
+- **Schijf-cache** voor de AI-outputs in de preference-directory (de
+  CPU-fallback-machines laden anders ~10 s extra bij de eerste start; de
+  oude texture-cache-aanpak uit `docs/xbrz-handoff.md` is het voorbeeld).
+- **De UI-pass her-evalueren** op de AI-textures: de pass kan de
+  ncnn-output direct sampllen (geen 2D-target-readback); beoordeel of de
+  sharp-bilinear-stap van 640x400 naar het venster nog iets toevoegt boven
+  de renderer's eigen schaal, en ruim anders de ongebruikte pass-code op.
+- **De workflow's ncnn-build**: de drie jobs bouwen ncnn mee via
+  FetchContent; de build-paralleliteit is begrensd op 2 (de ncnn
+  CPU-kernels zijn multi-GB-compilatie-eenheden — een OOM-kill op een
+  32 GB-machine bij volle paralleliteit). Controleer de build-tijd in CI en
+  overweeg de ncnn-ISA-varianten te beperken.
+- **macOS**: de CPU-inferentie is de fallback (geen MoltenVK nodig);
+  overweeg MoltenVK (Apache-2.0, mee te leveren) als de CPU-laadtijd te
+  lang wordt.
+- **De Riven-ESRGAN-variant**: de architectuur is model-onafhankelijk; een
+  Riven-model (OpenModelDB, licentie checken) kan via `pnnx` geconverteerd
+  en naast het huidige model gelegd worden.
+
+### B. Overig openstaand
+
+- De `SDL_Delay(1)` onderaan de **frontend-lus** staat er nog (bewust gelaten:
+  alleen de vluchtlus hoefde het plafond niet te hebben).
+- De resterende dithering-ruis in de donkere hoeken van de menu-artwork is
+  met de handmatige denoise-drempel (RGB-48) niet volledig weg — de
+  AI-scaler neemt dit punt over.
+
+## Opgelost in de vierde vervolgsessie
+
+20. **CMakeLists.txt bijgewerkt.** `cloud.vert`, `cloud.frag` en
+    `ui_sharp.frag` zijn geregistreerd in de shader-lijst;
+    `find_package(Vulkan)`/`Vulkan::Vulkan` zijn verwijderd (de game spreekt
+    de loader alleen via SDL aan); `-lm` is conditioneel (`TV_LIBM`, leeg op
+    Windows); `_POSIX_C_SOURCE` is Linux-only; en op Apple genereert
+    `spirv-cross` per shader een `*_msl.h` C-string header
+    (`cmake/msl_header.cmake`) met `TV_ENABLE_MSL_SHADERS` op `tvgpu`.
+21. **GPU-terrein front-to-back + 1x overlay.** De GPU-terreintegels worden
+    in Chebyshev-ringen van 0 tot `range` rond de camera ingediend
+    (front-to-back voor Early-Z op 8x MSAA) in plaats van in de
+    achter-naar-voren painter-volgorde van de tegellijst; de
+    tunnel-mouth-overlay (`draw_surface_tunnel_mouths`) roept bij
+    `view.gpu != NULL` één keer per frame aan met het volledige
+    range-venster in plaats van 441x in de tegellus.
+22. **`terrain_near_plane_clear`-fallback verwijderd (met nuance).** De
+    fallback viel bij grondnabije duikvluchten terug op de CPU-pad en maakte
+    daarmee het terrein onzichtbaar voor het dieptebuffer — modellen waren
+    dan niet meer geoccludeerd ("in de modellen kijken" bij laag vliegen).
+    De GPU-path blijft nu altijd aan (smooth terrein) en `terrain.vert`
+    discardt de sub-near fragmenten; de synthetische graze-views in
+    `--check-terrain-buffer` (bijv. view 4 met clearance 0.03, of een heuvel
+    op alien.lvl) renderen per ontwerp anders dan de CPU-referentie en
+    worden met `terrain_near_plane_grazed` gedetecteerd en overgeslagen.
+23. **`SDL_Delay(1)` uit de GPU-vluchtlus.** De onvoorwaardelijke delay
+    onderaan de vluchtlus is weg (het ~600 fps-plafond); de frontend-lus
+    houdt zijn delay.
+24. **Metal + portabiliteit.** De GPU-driver-check accepteert op `__APPLE__`
+    ook `"metal"`; `app_create_renderer` gebruikt
+    `SDL_CreateRendererWithProperties` met
+    `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN` op macOS en
+    `..._SPIRV_BOOLEAN` elders, en forceert de Vulkan-driver-hint niet meer
+    op Apple; de resterende `strcasecmp`-gebruikers (`game.c`, `terrain.c`,
+    `route.c`, `test_pilot.c`, `test_recording.c`, `texture.c`) gebruiken
+    `SDL_strcasecmp`/`SDL_strncasecmp`; de `STARTUP.POD`/`TVI/`-padafleiding
+    accepteert `'/'` en `'\\'` (`game.c`, `tunnel_flight.c`);
+    `texture.c` gebruikt de SDL3-pad-API's (`SDL_CreateDirectory`,
+    `SDL_EnumerateDirectory`, `SDL_RemovePath`, `SDL_RenamePath`,
+    `SDL_GetPathInfo`, `SDL_IOFromFile`) in plaats van
+    `mkdir`/`opendir`/`mkstemp`/`unlink`/`rename`/`access`;
+    `test_recording.c` compileert op MinGW achter `#ifndef _WIN32` met een
+    nette stub.
+25. **xBRZ volledig verwijderd.** De bibliotheek (`xbrz/`, `xbrz_enhance.cpp`),
+    het stored-source pair-systeem, de factor-machinery
+    (`tv_texture_scale`/`select`/`default`/`enhance`/`pair`/`available`/
+    `enabled`), de enhanced terrain-atlas (xBRZ + procedureel detail), de
+    cloud-improved-ramp, `tv_hud_reenhance` en `tv_effects_reenhance` zijn
+    weg; `texture.c` is een slanke settings/IO-module; de F5/F6-toetsen
+    sturen het FSR1-renderprofiel; `textures.cfg` bewaart de rendermodus.
+    `THIRD_PARTY_NOTICES.md` is opgeschoond (xBRZ, FreeType en de
+    Vulkan-loader staan er niet meer in).
+26. **GitHub Actions uitgebreid.** `workflow_dispatch` voor test-artifacts;
+    naast de AppImage nu ook `windows-x64` (MSYS2 MinGW64, DLL-bundling via
+    `ntldd`) en `macos` (spirv-cross → MSL, ingebedde dylibs, ad-hoc
+    codesign, TV/-launcher); een `release`-job combineert de archieven bij
+    tags.
+27. **GPU-tests uitgebreid.** `tests/gpu_scene_test.c` dekt nu de post-fog
+    particles (eigen kleur ná fog, dieptetest tegen de scene) en de
+    sharp-bilinear UI-pass (dst-clip, clear_outside, achtergrondbehoud).
+    106/106 tests groen met `-DTV_ENABLE_VULKAN_TESTS=ON`.
+28. **Sharp-bilinear UI-pass gebouwd, aangesloten en verworpen.** De pass
+    (`ui_sharp.frag` + `tv_gpu_ui_begin`/`tv_gpu_ui_end`) is aangesloten op
+    de HUD/notices en de frontend-artwork, en werkte: het menu onder Vulkan
+    met de GPU-scene rendert correct. Bevindingen: (a) het zichtbare
+    verschil met de gewone renderer-schaal is verwaarloosbaar; (b) de
+    4x-Catmull-Rom-variant blies de dithering-ruis van de artwork op tot
+    grove spikkels (de handmatige rand-bewarende denoise dempt ze
+    grotendeels, maar niet volledig); (c) de pass vereist een per-frame
+    target-readback (SDL's GPU-renderer stelt 2D-geschreven target-content
+    niet bloot aan handmatig gesubmitte command buffers — de
+    readback+upload-route werkt, maar gaf bij laag vliegen glitches).
+    Conclusie: de UI-elementen krijgen een AI-upscale bij het laden (punt A
+    hierboven); de UI-pass-code blijft ongebruikt in `gpu_scene.c` voor de
+    definitieve keuze.
 
 ## Opgelost in de derde vervolgsessie
 
@@ -152,31 +295,7 @@ de volledige ctest-run is groen (108/108).
     `TV_ENABLE_VULKAN_TESTS` is een test-optie; de release-workflow
     bouwt zonder, een development-build mag hem aan houden.
 
-## Openstaand
 
-- **Particlesysteem herzien (speler: klopt nog niet helemaal — volgende
- sessie).** De FSR/MSAA-migratie heeft de particle-rendering veranderd en
- die heeft een eigen herziening nodig. Stand van nu: in MSAA-modus
- tekenen de particles (projectiel-tracers, impacts) **in de scene-pass**
- (vóór AO/fog, depth-getest) met de neutrale
- [`particle.frag`](../assets/shaders/particle.frag)-outputs; zonder MSAA
- tekenen ze na de fog in het 1x-target zoals voorheen. Aandachtspunten
- voor de herziening: de fog past nu wél over de particles heen (een
- visuele verandering t.o.v. het oude draw-after-fog), de AO/fog slaan de
- particle-pixels via de portal-vlag over maar de **diepte van de
- particles staat wel in de depth-color target** en kan de AO-berekening
- in de buurt beïnvloeden, en de deeltjesvolgorde/blend in de scene-pass
- verdient een check tegen het origineel (de tracers en impacts moeten
- exact zo lezen als in de native path). Vergelijk in-game: schieten in
- FSR-modus t.o.v. RENDER: OFF.
-- **Sharp-bilinear UI-pass.** De 2D-layers (frontend-art, HUD-balk,
-  notices) renderen dan in een 320x200-target met een GPU-upscale-pass --
-  het UI-equivalent van de FSR-frame-chain; de UI houdt nu nearest zonder
-  mipmaps zodat de bitmap-letters exact blijven.
-- **Eventueel: Lanczos/Kaiser mip-kernel** i.p.v. de driver-generatie
-  (`SDL_GenerateMipmapsForGPUTexture`) voor de 3D-geometry-textures.
-- **GUI-herinrichting (speler ontwerpt zelf).** Het RENDER-item is een
-  functionele placeholder.
 
 ## Opgelost in eerdere sessies (ter referentie)
 

@@ -6,7 +6,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
+#include <SDL3/SDL.h>
 
 void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_palette[256 * 3])
 {
@@ -107,20 +107,20 @@ static double cubic(double a, double b, double c, double d, double t)
 static int texture_series(const char *name, const char *prefix)
 {
     size_t length = strlen(prefix);
-    if (strncasecmp(name, prefix, length)) return 0;
+    if (SDL_strncasecmp(name, prefix, length)) return 0;
     name += length;
     if (*name < '0' || *name > '9') return 0;
     while (*name >= '0' && *name <= '9') ++name;
-    return !strcasecmp(name, ".RAW");
+    return !SDL_strcasecmp(name, ".RAW");
 }
 
 static int natural_ground_texture(const char *name)
 {
-    if (!strncasecmp(name, "ART\\", 4)) name += 4;
+    if (!SDL_strncasecmp(name, "ART\\", 4)) name += 4;
     return texture_series(name, "MARK") || texture_series(name, "CANYON")
         || texture_series(name, "LAVA") || texture_series(name, "TEXT")
         || texture_series(name, "ASTRO")
-        || !strcasecmp(name, "GOODSAND.RAW") || !strcasecmp(name, "GBUBBLE.RAW");
+        || !SDL_strcasecmp(name, "GOODSAND.RAW") || !SDL_strcasecmp(name, "GBUBBLE.RAW");
 }
 
 int tv_terrain_smooth(TvTerrain *terrain)

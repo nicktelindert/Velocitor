@@ -24,17 +24,44 @@ int app_create_renderer(int width, int height, int hidden, int software,
         fprintf(stderr, "Cannot create window: %s\n", SDL_GetError());
         return 0;
     }
-    if (!SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE)
-        || !SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, software ? "software" : "gpu",
-                                    SDL_HINT_OVERRIDE)) {
-        fprintf(stderr, "Cannot select Vulkan renderer: %s\n", SDL_GetError());
+#ifndef __APPLE__
+    /* The desktop targets run the GPU renderer on Vulkan; macOS has no Vulkan
+       ICD and comes up on Metal instead. */
+    if (!SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE)) {
+        fprintf(stderr, "Cannot select the Vulkan GPU driver: %s\n", SDL_GetError());
         return 0;
     }
-    *renderer = SDL_CreateRenderer(*window, software ? "software" : "gpu");
-    if (!*renderer) {
-        fprintf(stderr, "Cannot create %s renderer: %s\n",
-                software ? "test software" : "Vulkan GPU", SDL_GetError());
+#endif
+    if (!SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, software ? "software" : "gpu",
+                                 SDL_HINT_OVERRIDE)) {
+        fprintf(stderr, "Cannot select renderer driver: %s\n", SDL_GetError());
         return 0;
+    }
+    {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        int ok;
+        if (!props) {
+            fprintf(stderr, "Cannot create renderer properties: %s\n", SDL_GetError());
+            return 0;
+        }
+        ok = SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, *window)
+          && SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING,
+                                   software ? "software" : "gpu")
+          && (software
+              || SDL_SetBooleanProperty(props,
+#ifdef __APPLE__
+                  SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN, true)
+#else
+                  SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN, true)
+#endif
+          );
+        if (ok) *renderer = SDL_CreateRendererWithProperties(props);
+        SDL_DestroyProperties(props);
+        if (!ok || !*renderer) {
+            fprintf(stderr, "Cannot create %s renderer: %s\n",
+                    software ? "test software" : "GPU", SDL_GetError());
+            return 0;
+        }
     }
     return 1;
 }

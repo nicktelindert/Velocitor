@@ -1,6 +1,8 @@
 /* Frontend resource loading: menu artwork, palettes, the original bitmap
    font and the briefing/story/closing text bodies, all from the game PODs. */
 #include "frontend_internal.h"
+#include "ai_scale.h"
+#include "gpu_scene.h"
 #include "text_resource.h"
 #include "texture.h"
 
@@ -10,21 +12,31 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Menu artwork joins the enhanced texture mechanism: tv_texture_indexed keeps
-   the original texture as the handle and attaches an xBRZ-upscaled pair that
-   tv_texture_resolve() swaps in while enhanced textures are enabled. */
+/* Menu artwork loads through the AI 2x upscaler (once at load time); the
+   original bitmap is the fallback when the model is unavailable. */
 static SDL_Texture *picture(const char *path, const TvPod *pod, SDL_Renderer *renderer,
                              const char *name, const unsigned char *palette, int width, int height)
 {
     const TvPodEntry *entry = tv_pod_find(pod, name);
     unsigned char *pixels = NULL;
+    SDL_Surface *surface = NULL, *scaled = NULL;
     SDL_Texture *texture = NULL;
     if (!entry || entry->size != (unsigned)width * height) goto done;
     pixels = malloc(entry->size);
     if (!pixels || !tv_pod_read_entry(path, entry, pixels, entry->size)) goto done;
-    texture = tv_texture_indexed(renderer, pixels, width, height, palette, 0, 0);
+    surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) goto done;
+    for (int i = 0; i < width * height; ++i) {
+        unsigned char *px = (unsigned char *)surface->pixels + (size_t)i * 4;
+        memcpy(px, palette + (size_t)pixels[i] * 3, 3);
+        px[3] = 255;
+    }
+    scaled = tv_ai_scale_2x(surface);
+    texture = tv_gpu_texture_from_surface(renderer, scaled ? scaled : surface);
 done:
     if (!texture) fprintf(stderr, "Cannot load menu image %s: %s\n", name, SDL_GetError());
+    SDL_DestroySurface(scaled);
+    SDL_DestroySurface(surface);
     free(pixels);
     return texture;
 }

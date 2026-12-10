@@ -24,12 +24,8 @@ typedef struct {
     double tunnel_exit_x, tunnel_exit_y, tunnel_exit_z;
 } TvHudState;
 
-/* The original status bar from the startup archive, with the AI upscaled
-   texture when the enhanced texture pipeline is available. */
+/* The original status bar from the startup archive. */
 TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer);
-/* Rebuild the status bar at the current upscale factor (an F5/F6 change);
-   returns 0 when the rebuild failed and the previous bar is kept. */
-int tv_hud_reenhance(TvHud *hud, SDL_Renderer *renderer);
 int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *state);
 int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps);
 int tv_hud_draw_text(SDL_Renderer *renderer, float x, float y, float scale,

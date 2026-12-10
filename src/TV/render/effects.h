@@ -22,10 +22,6 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
 /* True when the level's game data provides a cloud deck: space levels with a
    star sky have none. */
 int tv_effects_has_clouds(const TvEffects *effects);
-/* Re-enhance the cloud deck at the current upscale factor (an F5/F6
-   change); returns 0 when the rebuild failed and the previous deck is
-   kept. */
-int tv_effects_reenhance(TvEffects *effects, SDL_Renderer *renderer);
 void tv_effects_free(TvEffects *effects);
 
 #endif

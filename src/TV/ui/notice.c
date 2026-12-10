@@ -1,4 +1,5 @@
 #include "notice.h"
+#include "ai_scale.h"
 #include "tv_data.h"
 
 #include <ctype.h>
@@ -98,6 +99,15 @@ static SDL_Texture *make_message(SDL_Renderer *renderer, const char *text, const
             }
         }
         x += (int)g->width;
+    }
+    {
+        /* AI-upscale the banner 2x at load time; the original bitmap is
+           the fallback when the model is unavailable. */
+        SDL_Surface *scaled = tv_ai_scale_2x(surface);
+        if (scaled) {
+            SDL_DestroySurface(surface);
+            surface = scaled;
+        }
     }
     texture = SDL_CreateTextureFromSurface(renderer, surface);
     SDL_DestroySurface(surface);

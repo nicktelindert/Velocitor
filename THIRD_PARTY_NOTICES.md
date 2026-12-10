@@ -1,8 +1,8 @@
 # Third-party licensing
 
 The [GNU GPL-3.0](LICENSE) applies to Velocitor's own source code, including
-Photex and the vendored xBRZ upscaler. It does not relicense third-party
-software or original Terminal Velocity game content.
+Photex. It does not relicense third-party software or original Terminal
+Velocity game content.
 
 ## Original game data
 
@@ -20,22 +20,25 @@ to redistribute and must not be bundled either.
 | SDL3 | zlib | [SDL license](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt) |
 | libopenmpt | BSD-3-Clause | [OpenMPT license](https://github.com/OpenMPT/openmpt/blob/master/LICENSE) |
 | libpng | PNG Reference Library License | [libpng license](https://github.com/pnggroup/libpng/blob/libpng16/LICENSE) |
-| FreeType | FTL/GPL-2.0 dual license | [FreeType license](https://github.com/freetype/freetype/blob/master/docs/FTL.TXT) |
-| Vulkan loader | Primarily Apache-2.0, with permissively licensed exceptions | [Vulkan loader license](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/LICENSE.txt) |
-| xBRZ (vendored) | GPL-3.0 | [xBRZ by Zenju](https://sourceforge.net/projects/xbrz/) |
+| ncnn (vendored via FetchContent) | BSD-3-Clause | [ncnn license](https://github.com/Tencent/ncnn/blob/master/LICENSE) |
+| Real-ESRGAN animevideov3 x2 model | MIT | [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) |
 
 These components retain their own licenses. Preserve the copyright notices,
 license texts, and other notices required by the exact versions distributed.
 Also check transitive dependencies and platform runtime libraries when
 packaging binaries.
 
-## Vendored xBRZ
+## AI upscaler
 
-- **xBRZ** (`src/photex/render/xbrz/`): the GPL-3.0 xBRZ image scaler by Zenju,
-  version 1.9, vendored unmodified with its `License.txt`. The project's
-  GPL-3.0 license covers the combined work; the scaler's own copyright notice
-  and license text ship alongside the source and must accompany any
-  redistribution.
+- **ncnn** (fetched at configure time from `github.com/Tencent/ncnn`): the
+  BSD-3-Clause high-performance inference framework by Tencent; statically
+  linked, with the Vulkan compute backend when a device is available and the
+  CPU path otherwise.
+- **Real-ESRGAN animevideov3 x2** (`assets/ai/realesr-animevideov3-x2.param/.bin`):
+  the MIT-licensed model by Xintao Wang (xinntao/Real-ESRGAN, ncnn conversion
+  from xinntao/Real-ESRGAN-ncnn-vulkan). It upscales the frontend artwork,
+  the status bar and the notice banners 2x once at load time. Preserve the
+  MIT copyright notice with any redistribution.
 
 ## External programs
 
@@ -54,14 +57,14 @@ packaging binaries.
 ## Release checklist
 
 - Exclude original game data and derived asset caches.
-- Ship the GPL-3.0 license text and the vendored xBRZ `License.txt` with any
-  binary release, and provide corresponding source for the combined work.
+- Ship the GPL-3.0 license text with any binary release, and provide
+  corresponding source for the combined work.
 - Inventory the exact third-party binaries, versions, build options, and
   transitive dependencies included in a release.
 - Ship their required license texts and notices and provide corresponding
   source or other compliance materials where required.
 - Verify the provenance and license of any imported source code separately;
-  the project's MIT license cannot override an upstream license.
+  the project's GPL-3.0 license cannot override an upstream license.
 
 This document is an inventory and packaging guide, not a complete license
 bundle for redistributed third-party binaries.

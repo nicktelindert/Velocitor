@@ -27,6 +27,7 @@
 #include "player_collision.h"
 #include "cinematic.h"
 #include "frontend.h"
+#include "ai_scale.h"
 #include "texture.h"
 #include "campaign.h"
 #include "movie.h"
@@ -37,9 +38,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 enum { WIDTH = 1024, HEIGHT = 768, RANGE = TV_FLIGHT_TERRAIN_RADIUS };
+
+/* The last path separator of a string, for either separator style. */
+static const char *last_separator(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    const char *back = strrchr(path, '\\');
+    return back && (!slash || back > slash) ? back : slash;
+}
 
 static int ambient_occlusion = 1;
 /* The FSR1 frame upscale: 0 = off, 2 = quality (half resolution render),
@@ -53,7 +61,7 @@ static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Rende
                                )
 {
     const char *name = front->screen == TV_FRONT_END_MOVIE ? "ENDG.TVI" : front->leave_movie;
-    const char *slash = strrchr(archive, '/');
+    const char *slash = last_separator(archive);
     size_t directory = slash ? (size_t)(slash - archive + 1) : 0;
     char *path = malloc(directory + sizeof("TVI/") + strlen(name));
     if (!path) {
@@ -106,83 +114,20 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
     do { if (tv_texture_profile()) \
         fprintf(stderr, "[profile] %8.1f ms %s\n", tv_texture_profile_ms(), name); } while (0)
 
-/* Build the enhanced terrain atlas alone (the xBRZ tiles with the material
-   detail and the per-level fog); used at level load. *columns receives the
-   tile layout so the original atlas can share it. Returns NULL on failure. */
-static SDL_Texture *terrain_atlas_enhanced(SDL_Renderer *renderer, const TvTerrain *terrain,
-                                           int fog_enabled, int *columns_out)
-{
-    SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
-    int max_texture_size = (int)SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
-    int columns = max_texture_size ? max_texture_size / (TV_TILE_SIZE * 4) : 64;
-    int side = TV_TILE_SIZE * 4;
-    int width, height;
-    SDL_Surface *surface;
-    SDL_Texture *texture;
-    if (columns > 64) columns = 64;
-    if (columns < 1) { fprintf(stderr, "Renderer cannot hold enhanced terrain tiles\n"); return NULL; }
-    width = columns * side;
-    height = (int)((terrain->texture_count + columns - 1) / columns) * TV_FOG_LEVELS * side;
-    if (max_texture_size && (width > max_texture_size || height > max_texture_size)) {
-        fprintf(stderr, "Terrain atlas %dx%d exceeds renderer limit %dx%d\n",
-                width, height, max_texture_size, max_texture_size); return NULL;
-    }
-    surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) { fprintf(stderr, "Cannot allocate terrain atlas: %s\n", SDL_GetError()); return NULL; }
-    for (size_t i = 0; i < terrain->texture_count; ++i) {
-        unsigned char *scaled = tv_texture_terrain(terrain, i);
-        if (!scaled) { SDL_DestroySurface(surface); return NULL; }
-        for (int level = 0; level < TV_FOG_LEVELS; ++level) {
-            unsigned char *fogged = NULL;
-            if (fog_enabled) {
-                fogged = malloc((size_t)side * side * 4);
-                if (!fogged) {
-                    fprintf(stderr, "Cannot allocate enhanced terrain fog buffer\n");
-                    free(scaled); SDL_DestroySurface(surface); return NULL;
-                }
-                tv_texture_fog(scaled, fogged, (size_t)side * side, terrain->palette,
-                               terrain->fog + level * TV_PALETTE_SIZE);
-            }
-            for (int y = 0; y < side; ++y) {
-                unsigned char *row = (unsigned char *)surface->pixels
-                    + ((i / columns * TV_FOG_LEVELS + level) * side + y) * surface->pitch
-                    + (i % columns) * side * 4;
-                memcpy(row, (fogged ? fogged : scaled) + (size_t)y * side * 4, (size_t)side * 4);
-            }
-            free(fogged);
-        }
-        free(scaled);
-    }
-    texture = tv_gpu_texture_from_surface_mips(renderer, surface);
-    SDL_DestroySurface(surface);
-    if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
-        fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
-        SDL_DestroyTexture(texture);
-        return NULL;
-    }
-    if (columns_out) *columns_out = columns;
-    return texture;
-}
-
 static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain, int fog_enabled)
 {
-    SDL_Texture *original = NULL, *enhanced = NULL;
+    SDL_Texture *original = NULL;
     SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
     int max_texture_size = (int)SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
     int columns = 16, side = TV_TILE_SIZE, width, height;
     SDL_Surface *surface;
     if (tv_gpu_scene_get(renderer)) fog_enabled = 0;
     if (!properties) return NULL;
-    if (tv_texture_available()) {
-        enhanced = terrain_atlas_enhanced(renderer, terrain, fog_enabled, &columns);
-        if (!enhanced && !tv_texture_disable_enhanced("Cannot allocate the enhanced terrain atlas")) return NULL;
-    }
     width = columns * side;
     height = (int)((terrain->texture_count + columns - 1) / columns) * TV_FOG_LEVELS * side;
     if (max_texture_size && (width > max_texture_size || height > max_texture_size)) {
         fprintf(stderr, "Terrain atlas %dx%d exceeds renderer limit %dx%d\n",
                 width, height, max_texture_size, max_texture_size);
-        SDL_DestroyTexture(enhanced);
         return NULL;
     }
     surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
@@ -207,11 +152,7 @@ static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terra
     SDL_DestroySurface(surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
-        SDL_DestroyTexture(original); SDL_DestroyTexture(enhanced);
-        return NULL;
-    }
-    if (enhanced && !tv_texture_pair(original, enhanced)) {
-        SDL_DestroyTexture(enhanced); SDL_DestroyTexture(original);
+        SDL_DestroyTexture(original);
         return NULL;
     }
     return original;
@@ -378,35 +319,6 @@ done:
     return ok;
 }
 
-static int terrain_near_plane_clear(const TvTerrain *terrain, const TvFlightCamera *camera,
-                                    TvFlightProjection projection)
-{
-    double sy = sin(camera->yaw), cy = cos(camera->yaw);
-    double sp = sin(camera->pitch), cp = cos(camera->pitch);
-    double sr = sin(camera->roll), cr = cos(camera->roll);
-    double right[3] = {cy * cr - sy * sp * sr, cp * sr, -sy * cr - cy * sp * sr};
-    double up[3] = {-sy * sp * cr - cy * sr, cp * cr, -cy * sp * cr + sy * sr};
-    double forward[3] = {sy * cp, sp, cy * cp};
-    double near = camera->near_clip > 0 ? camera->near_clip : .15;
-    double half_width = near * projection.width / (2 * projection.focal);
-    double half_height = near * projection.height / (2 * projection.focal);
-    double min_x = camera->x, max_x = camera->x, min_z = camera->z, max_z = camera->z, min_y = camera->y;
-    for (int i = -1; i <= 1; i += 2) for (int j = -1; j <= 1; j += 2) {
-        double x = camera->x + near * forward[0] + i * half_width * right[0] + j * half_height * up[0];
-        double y = camera->y + near * forward[1] + i * half_width * right[1] + j * half_height * up[1];
-        double z = camera->z + near * forward[2] + i * half_width * right[2] + j * half_height * up[2];
-        min_x = fmin(min_x, x); max_x = fmax(max_x, x);
-        min_y = fmin(min_y, y);
-        min_z = fmin(min_z, z); max_z = fmax(max_z, z);
-    }
-    int scale = TV_TERRAIN_SUBDIVISIONS;
-    for (int z = (int)floor(min_z * scale); z <= (int)ceil(max_z * scale); ++z)
-        for (int x = (int)floor(min_x * scale); x <= (int)ceil(max_x * scale); ++x)
-            if (tv_terrain_height(terrain, x / (double)scale, z / (double)scale) >= min_y - 1e-6)
-                return 0;
-    return 1;
-}
-
 static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                        SDL_Texture *textures, SDL_Texture *sky,
                        TvModelScene *models, const TvObjects *objects,
@@ -462,9 +374,11 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     } else if (view.gpu) {
         tv_gpu_scene_output_size(view.gpu, 0, 0);
     }
-    /* Preserve the existing CPU-clipped result when terrain intersects the near frustum. */
-    gpu_terrain = gpu_terrain && view.gpu && terrain->smooth_enabled && space != TV_SPACE_CAVE
-        && terrain_near_plane_clear(terrain, camera, projection);
+    /* terrain.vert clips the near plane in hardware, so dive flights keep the
+       GPU path: falling back to the CPU-clipped 2D terrain would drop the
+       terrain out of the depth buffer, leaving models unoccluded when
+       flying low over them. */
+    gpu_terrain = gpu_terrain && view.gpu && terrain->smooth_enabled && space != TV_SPACE_CAVE;
     if (gpu_terrain) {
         TvGpuTerrainCamera gpu_camera = {
             {(float)camera->x, (float)camera->y, (float)camera->z, (float)(camera->near_clip > 0 ? camera->near_clip : .15)},
@@ -496,6 +410,26 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             }
         }
     }
+    if (gpu_terrain) {
+        /* Queue the GPU terrain front-to-back in Chebyshev rings around the
+           camera: Early-Z then rejects hidden tiles at 8x MSAA instead of
+           paying the full MRT bandwidth for the distant terrain first. */
+        int cx = (int)floor(camera->x), cz = (int)floor(camera->z);
+        for (int r = 0; r <= range; ++r)
+            for (int dz = -r; dz <= r; ++dz)
+                for (int dx = -r; dx <= r; ++dx) {
+                    unsigned tx, tz;
+                    double middle = 255.0 / 64.0;
+                    if (SDL_max(abs(dx), abs(dz)) != r) continue;
+                    tx = (unsigned)(cx + dx) & 255;
+                    tz = (unsigned)(cz + dz) & 255;
+                    if (tv_flight_sphere_visible(camera, cx + dx + .5, middle, cz + dz + .5,
+                                                 hypot(middle, sqrt(.5)))
+                        && !tv_gpu_scene_terrain_tile(view.gpu, tv_texture_resolve(textures),
+                                                      tz * TV_MAP_SIZE + tx,
+                                                      TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                }
+    }
     for (z = (int)floor(camera->z) - range; z <= (int)floor(camera->z) + range; ++z) {
         for (x = (int)floor(camera->x) - range; x <= (int)floor(camera->x) + range; ++x) {
             if (!surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, range)) goto done;
@@ -504,7 +438,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     for (i = 0; i < objects->object_count; ++i) {
         const TvObject *obj = &objects->objects[i];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        if (mission && !strcasecmp(def->model, "JUMP-PNT.BIN")) continue;
+        if (mission && !SDL_strcasecmp(def->model, "JUMP-PNT.BIN")) continue;
         double dx = tv_world_offset_to_map(obj->x, def->offset_x) - camera->x;
         double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
         double radius;
@@ -610,6 +544,11 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                                                    items[i].object_index, &slice, pose)) goto done;
             continue;
         }
+        if (gpu_terrain) {
+            /* The GPU terrain queued front-to-back above; the surface overlay
+               draws once per frame below. */
+            continue;
+        }
         unsigned tx = (unsigned)x0 & 255, tz = (unsigned)z0 & 255;
         unsigned tx1 = (tx + 1) & 255, tz1 = (tz + 1) & 255;
         double h00 = terrain->heights[tz * 256 + tx] / 32.0;
@@ -620,12 +559,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         unsigned tex = terrain->tiles[tz * 256 + tx];
-        if (gpu_terrain) {
-            double middle = 255.0 / 64.0;
-            if (tv_flight_sphere_visible(camera, x0 + .5, middle, z0 + .5, hypot(middle, sqrt(.5)))
-                && !tv_gpu_scene_terrain_tile(view.gpu, tv_texture_resolve(textures),
-                                              tz * TV_MAP_SIZE + tx, TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
-        } else if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
+        if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
             if (terrain->smooth_enabled) {
                 enum { N = TV_TERRAIN_SUBDIVISIONS };
                 TvFlightVertex grid[N + 1][N + 1];
@@ -660,7 +594,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                 }
             }
         }
-        if (overlay) {
+        if (overlay && !(view.gpu && space != TV_SPACE_CAVE)) {
             TvFlightCamera tile = *camera;
             tile.light = NULL;
             tile.clip_x_min = x0; tile.clip_x_max = x0 + 1;
@@ -670,6 +604,17 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
     }
     if (!tv_flight_batch_flush(&batch)) goto done;
+    if (overlay && view.gpu && space != TV_SPACE_CAVE) {
+        /* The GPU scene draws the surface overlay once per frame with the
+           full range window instead of once per terrain tile. */
+        TvFlightCamera whole = *camera;
+        whole.light = NULL;
+        whole.clip_x_min = (int)floor(camera->x) - range;
+        whole.clip_x_max = (int)floor(camera->x) + range + 1;
+        whole.clip_z_min = (int)floor(camera->z) - range;
+        whole.clip_z_max = (int)floor(camera->z) + range + 1;
+        if (!overlay(overlay_context, renderer, terrain, &whole)) goto done;
+    }
     if (weapon && view.gpu) {
         TvFlightCamera projectile_view = view;
         projectile_view.light = NULL;
@@ -700,6 +645,36 @@ static int draw_flight(SDL_Renderer *renderer, const TvTerrain *terrain,
         TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, tv_gpu_scene_has_terrain(tv_gpu_scene_get(renderer)));
 }
 
+/* True when terrain pokes through the near frustum box. */
+static int terrain_near_plane_grazed(const TvTerrain *terrain, const TvFlightCamera *camera,
+                                     TvFlightProjection projection)
+{
+    double sy = sin(camera->yaw), cy = cos(camera->yaw);
+    double sp = sin(camera->pitch), cp = cos(camera->pitch);
+    double sr = sin(camera->roll), cr = cos(camera->roll);
+    double right[3] = {cy * cr - sy * sp * sr, cp * sr, -sy * cr - cy * sp * sr};
+    double up[3] = {-sy * sp * cr - cy * sr, cp * cr, -cy * sp * cr + sy * sr};
+    double forward[3] = {sy * cp, sp, cy * cp};
+    double near = camera->near_clip > 0 ? camera->near_clip : .15;
+    double half_width = near * projection.width / (2 * projection.focal);
+    double half_height = near * projection.height / (2 * projection.focal);
+    double min_x = camera->x, max_x = camera->x, min_z = camera->z, max_z = camera->z, min_y = camera->y;
+    for (int i = -1; i <= 1; i += 2) for (int j = -1; j <= 1; j += 2) {
+        double x = camera->x + near * forward[0] + i * half_width * right[0] + j * half_height * up[0];
+        double y = camera->y + near * forward[1] + i * half_width * right[1] + j * half_height * up[1];
+        double z = camera->z + near * forward[2] + i * half_width * right[2] + j * half_height * up[2];
+        min_x = fmin(min_x, x); max_x = fmax(max_x, x);
+        min_y = fmin(min_y, y);
+        min_z = fmin(min_z, z); max_z = fmax(max_z, z);
+    }
+    int scale = TV_TERRAIN_SUBDIVISIONS;
+    for (int z = (int)floor(min_z * scale); z <= (int)ceil(max_z * scale); ++z)
+        for (int x = (int)floor(min_x * scale); x <= (int)ceil(max_x * scale); ++x)
+            if (tv_terrain_height(terrain, x / (double)scale, z / (double)scale) >= min_y - 1e-6)
+                return 1;
+    return 0;
+}
+
 static int check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
                              SDL_Texture *textures, SDL_Texture *sky, const TvFlightCamera *spawn, const char *output)
 {
@@ -727,6 +702,11 @@ static int check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
             camera.pitch = view == 5 ? -1.2 : view == 6 ? 1.2 : view >= 9 ? -(view % 5) * .25 : -.25;
             camera.roll = view == 3 || view == 6 ? .4 : 0;
         }
+        /* A ground-grazing camera renders differently by design: the GPU
+           path discards the sub-near terrain fragments while the CPU path
+           slices the polygons at the near plane. The comparison only
+           applies when the terrain stays outside the near frustum. */
+        int grazed = terrain_near_plane_grazed(terrain, &camera, tv_flight_projection(&camera));
         for (int cached_mode = 0; cached_mode < 2; ++cached_mode) {
             if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
                 || !draw_flight_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL,
@@ -743,8 +723,9 @@ static int check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
                 if (abs((int)reference[p * 4 + c] - (int)cached[p * 4 + c]) > 16) different = 1;
             changed += different;
         }
-        printf("GPU terrain view %d: %zu / %zu pixels differ by more than 16\n", view, changed, pixels);
-        if (changed > pixels / 1000) {
+        printf("GPU terrain view %d: %zu / %zu pixels differ by more than 16%s\n",
+               view, changed, pixels, grazed ? " (near-plane graze, skipped)" : "");
+        if (changed > pixels / 1000 && !grazed) {
             if (output) {
                 SDL_Surface *a = SDL_CreateSurfaceFrom(camera.width, camera.height, SDL_PIXELFORMAT_RGBA32, reference, camera.width * 4);
                 SDL_Surface *b = SDL_CreateSurfaceFrom(camera.width, camera.height, SDL_PIXELFORMAT_RGBA32, cached, camera.width * 4);
@@ -1568,7 +1549,7 @@ int tv_game_run(int argc, char **argv)
 #endif
     if (test_mode) puts("Test mode enabled: player damage disabled, unlimited afterburner.");
     {
-        const char *slash = strrchr(path, '/');
+        const char *slash = last_separator(path);
         size_t directory = slash ? (size_t)(slash - path + 1) : 0;
         startup_path = malloc(directory + sizeof("STARTUP.POD"));
         if (!startup_path) { fprintf(stderr, "Cannot allocate startup archive path\n"); goto done; }
@@ -1579,7 +1560,7 @@ int tv_game_run(int argc, char **argv)
         char *directory = SDL_strdup(startup_path);
         char *slash;
         if (!directory) { fprintf(stderr, "Cannot allocate campaign directory\n"); goto done; }
-        slash = strrchr(directory, '/');
+        slash = last_separator(directory);
         if (slash) slash[1] = 0;
         else directory[0] = 0;
         i = tv_campaign_load(directory, &campaign);
@@ -1714,7 +1695,6 @@ load_level:
                 /* The xBRZ texture enhancement is retired: the FSR1 frame
                    upscale replaces it, so the textures stay original and
                    the level-load enhancement cost is gone. */
-                if (ready) tv_texture_scale(1);
                 fsr1_factor = fsr1_override >= 0 ? fsr1_override : tv_render_mode_load();
                 /* The pixel-exact rendering checks stay on the native path
                    unless TV_FSR1 explicitly selects the frame upscale. */
@@ -1743,11 +1723,18 @@ load_level:
             fprintf(stderr, "Cannot inspect renderer: %s\n", SDL_GetError()); goto done;
         }
         SDL_GPUDevice *device = software_check ? NULL : SDL_GetGPURendererDevice(renderer);
-        if (!software_check && (strcmp(name, "gpu") != 0 || !device
-            || strcmp(SDL_GetGPUDeviceDriver(device), "vulkan") != 0)) {
-            fprintf(stderr, "Vulkan GPU renderer unavailable (selected %s)\n", name); goto done;
+        const char *driver = device ? SDL_GetGPUDeviceDriver(device) : NULL;
+        /* Vulkan everywhere; macOS only exposes the Metal GPU backend. */
+        int gpu_driver = driver && (!strcmp(driver, "vulkan")
+#ifdef __APPLE__
+            || !strcmp(driver, "metal")
+#endif
+        );
+        if (!software_check && (strcmp(name, "gpu") != 0 || !gpu_driver)) {
+            fprintf(stderr, "GPU renderer unavailable (selected %s)\n", name); goto done;
         }
-        printf("Renderer: %s (%s)\n", name, software_check ? "software" : "Vulkan");
+        printf("Renderer: %s (%s)\n", name, software_check ? "software"
+            : driver && !strcmp(driver, "metal") ? "Metal" : "Vulkan");
         if (!software_check && !gpu_scene) {
             /* The scene preset follows the render mode: quality carries 8x
                MSAA and 16x anisotropic filtering, performance 4x and 8x;
@@ -2579,22 +2566,7 @@ run_loop:
                 if (!smooth_terrain || !terrain->smooth_enabled) {
                     fprintf(stderr, "Terrain shortcut did not restore rounding\n"); goto done;
                 }
-                if (tv_texture_available()) {
-                    frontend_texture_mode = tv_texture_scale(0);
-                    key = SDLK_F5; frontend_stage = 64;
-                } else {
-                    frontend_paused = camera;
-                    key = SDLK_ESCAPE; frontend_stage = 12;
-                }
-            } else if (frontend_stage == 64 && front.screen == TV_FRONT_FLIGHT) {
-                if (tv_texture_scale(0) >= frontend_texture_mode || status_notice_time <= 0) {
-                    fprintf(stderr, "Flight texture shortcut did not step the scaling down or display notice\n"); goto done;
-                }
-                key = SDLK_F6; frontend_stage = 65;
-            } else if (frontend_stage == 65 && front.screen == TV_FRONT_FLIGHT) {
-                if (tv_texture_scale(0) != frontend_texture_mode) {
-                    fprintf(stderr, "Flight texture shortcut did not step the scaling back up\n"); goto done;
-                }
+                /* The texture-factor shortcut retired with the xBRZ path. */
                 frontend_paused = camera;
                 key = SDLK_ESCAPE; frontend_stage = 12;
             } else if (frontend_stage == 12 && front.screen == TV_FRONT_RETURN && front.time > .2) {
@@ -3621,7 +3593,6 @@ run_loop:
             fprintf(stderr, "Tunnel entry check timed out\n");
             goto done;
         }
-        SDL_Delay(1);
     }
     ok = !pilot_enabled;
 #ifdef TV_FLIGHT_CHECK
@@ -3714,6 +3685,7 @@ release_level:
     tv_campaign_free(&campaign);
     tv_audio_free(audio);
     free(startup_path);
+    tv_ai_shutdown();
     tv_texture_shutdown();
     PROFILE_STEP("shutdown: texture pairs freed");
     tv_gpu_scene_destroy(gpu_scene);

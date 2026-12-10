@@ -514,6 +514,112 @@ static int check_fog(SDL_Renderer *renderer, TvFlightCamera camera, SDL_Texture 
     return 1;
 }
 
+/* The particle quads follow the quad() helper: centred on the view axis at
+   the given depth. */
+static int particle_quad(SDL_Renderer *renderer, const TvFlightCamera *camera,
+                          double depth, SDL_Color color)
+{
+    TvFlightVertex vertices[] = {
+        {-depth * .2, -depth * .2, depth, 0, 1},
+        {depth * .2, -depth * .2, depth, 1, 1},
+        {depth * .2, depth * .2, depth, 1, 0},
+        {-depth * .2, depth * .2, depth, 0, 0}
+    };
+    for (size_t i = 0; i < SDL_arraysize(vertices); ++i) {
+        TvFlightVertex p = vertices[i];
+        double right = p.x * cos(camera->roll) - p.y * sin(camera->roll);
+        double up = p.x * sin(camera->roll) + p.y * cos(camera->roll);
+        double forward = p.z * cos(camera->pitch) - up * sin(camera->pitch);
+        vertices[i].x = camera->x + right * cos(camera->yaw) + forward * sin(camera->yaw);
+        vertices[i].y = camera->y + up * cos(camera->pitch) + p.z * sin(camera->pitch);
+        vertices[i].z = camera->z - right * sin(camera->yaw) + forward * cos(camera->yaw);
+    }
+    CHECK(tv_flight_particle_polygon(renderer, NULL, camera, vertices, 4, color));
+    return 1;
+}
+
+static int check_particles(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    /* The same atmosphere as check_fog: density .4, the analytic centre
+       transmittance exp(-.5 * distance). */
+    TvGpuFog fog = {
+        .camera_density = {0, 0, 0, .4},
+        .right_height = {1, 0, 0, -100}, .up_falloff = {0, 1, 0, 0},
+        .forward_haze = {0, 0, 1, .25}, .color_distance = {.2, .4, .6, 8},
+        .sky_variation = {1, 1, 1, 0}, .sun = {-.48, .8, .36, 0}
+    };
+    const SDL_Color blue = {30, 60, 240, 255};
+    const unsigned char green_rgb[3] = {green.r, green.g, green.b};
+    double focal = tv_flight_projection(&camera).focal;
+    /* The centre ray stays at height 0, so the extinction is .5 along it;
+       the distance carries the half-pixel angular offset (the same model
+       check_fog validates). */
+    double distance = 2 * sqrt(1 + .5 / (focal * focal));
+    double transmittance = exp(-.5 * distance);
+    unsigned char fogged_center[4];
+    CHECK(begin(renderer, &camera));
+    CHECK(tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, &fog));
+    CHECK(quad(renderer, &camera, NULL, 2, 2, green));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, fogged_center, 4));
+    /* The particle draws after the fog into the composited target: its own
+       colour, never the fog mix; the fogged quad shows around it. */
+    CHECK(begin(renderer, &camera));
+    CHECK(tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, &fog));
+    CHECK(quad(renderer, &camera, NULL, 2, 2, green));
+    CHECK(particle_quad(renderer, &camera, 1, blue));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(pixel(renderer, 128, 96, blue));
+    for (int c = 0; c < 3; ++c) {
+        int expected = (int)lround(green_rgb[c] * transmittance
+            + fog.color_distance[c] * 255 * (1 - transmittance));
+        CHECK(abs((int)fogged_center[c] - expected) <= 1);
+    }
+    /* A particle behind the geometry loses the depth test against the
+       sampled scene depth and is discarded: the fogged quad shows. */
+    CHECK(begin(renderer, &camera));
+    CHECK(tv_gpu_scene_volumetric_fog(camera.gpu, (float)focal, &fog));
+    CHECK(quad(renderer, &camera, NULL, 2, 2, green));
+    CHECK(particle_quad(renderer, &camera, 3, blue));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    {
+        unsigned char behind[4];
+        CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, behind, 4));
+        for (int c = 0; c < 3; ++c) CHECK(abs((int)behind[c] - (int)fogged_center[c]) <= 1);
+    }
+    puts("GPU particles: drawn after fog with pure colour, depth-tested against the scene");
+    return 1;
+}
+
+static int check_ui_sharp(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    /* The sharp-bilinear UI pass renders 320x200 content and upscales it
+       with the integer-prescaled 4-tap filter onto the destination
+       rectangle at window resolution. */
+    CHECK(tv_gpu_ui_begin(camera.gpu));
+    CHECK(SDL_SetRenderDrawColor(renderer, red.r, red.g, red.b, 255)
+        && SDL_RenderFillRect(renderer, &(SDL_FRect){0, 0, 100, 100}));
+    CHECK(tv_gpu_ui_end(camera.gpu, camera.width, camera.height,
+                        &(SDL_FRect){0, 0, 128, 96}, 1));
+    /* The UI block maps to (0,0)-(40,48); outside the destination the
+       cleared background shows. */
+    CHECK(pixel(renderer, 20, 24, red));
+    CHECK(pixel(renderer, 200, 150, (SDL_Color){0, 0, 0, 255}));
+    /* Without the clear, the previous background survives outside the
+       destination rectangle. */
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)
+        && SDL_RenderFillRect(renderer, &(SDL_FRect){100, 140, 60, 40}));
+    CHECK(tv_gpu_ui_begin(camera.gpu));
+    CHECK(SDL_SetRenderDrawColor(renderer, red.r, red.g, red.b, 255)
+        && SDL_RenderFillRect(renderer, &(SDL_FRect){0, 0, 100, 100}));
+    CHECK(tv_gpu_ui_end(camera.gpu, camera.width, camera.height,
+                        &(SDL_FRect){0, 0, 128, 96}, 0));
+    CHECK(pixel(renderer, 20, 24, red));
+    CHECK(pixel(renderer, 130, 160, (SDL_Color){255, 255, 255, 255}));
+    puts("GPU UI: sharp-bilinear 4x upscale with destination clip and background preservation");
+    return 1;
+}
+
 int main(void)
 {
     SDL_Window *window = NULL;
@@ -534,11 +640,13 @@ int main(void)
     TvFlightCamera rotated = camera;
     rotated.x = 255.9; rotated.y = 2; rotated.z = .05;
     rotated.yaw = .7; rotated.pitch = -.23; rotated.roll = .4;
-    ok = check_depth(renderer, camera) && check_perspective(renderer, camera, strip)
+    ok = check_ui_sharp(renderer, camera) && check_depth(renderer, camera)
+        && check_perspective(renderer, camera, strip)
         && check_mask(renderer, camera, masked) && check_portal(renderer, camera)
         && check_clipping(renderer, camera) && check_composition(renderer, camera)
         && check_depth(renderer, rotated) && check_ao(renderer, camera)
-        && check_ao_corner(renderer, camera) && check_fog(renderer, camera, masked);
+        && check_ao_corner(renderer, camera) && check_fog(renderer, camera, masked)
+        && check_particles(renderer, camera);
 done:
     if (!ok) fprintf(stderr, "GPU scene test failed: %s\n", SDL_GetError());
     SDL_DestroyTexture(strip); SDL_DestroyTexture(masked);
