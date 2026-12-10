@@ -189,9 +189,11 @@ jobs:
       - name: Configure and build Velocitor
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          # Two jobs max: the ncnn CPU kernels are multi-gigabyte
-          # compilation units and the runner has 7 GB.
-          cmake --build build --parallel 2
+          # Only the game target: the test suite is POSIX-only (mkdtemp,
+          # dirent, unlink) and the zip packages the game alone. Two jobs
+          # max: the ncnn CPU kernels are multi-gigabyte compilation units
+          # and the runner has 7 GB.
+          cmake --build build --target velocitor --parallel 2
 
       - name: Assemble the package
         run: |
