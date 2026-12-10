@@ -141,7 +141,7 @@ static void remove_ai_leftovers(void)
 /* The render mode replaces the old texture factor as the stored setting:
    0 = off (the native resolution path), 2 = quality (half resolution
    render), 4 = performance (quarter). The legacy factor values map onto
-   it. */
+   it. The file carries a second line with the UI mode. */
 int tv_render_mode_load(void)
 {
     char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
@@ -150,7 +150,7 @@ int tv_render_mode_load(void)
     if (!path) return mode;
     file = fopen(path, "rb");
     if (file) {
-        int ok = fgets(option, sizeof(option), file) && fgetc(file) == EOF && !ferror(file);
+        int ok = fgets(option, sizeof(option), file) && !ferror(file);
         fclose(file);
         if (ok) {
             if (!strcmp(option, "off\n") || !strcmp(option, "original\n") || !strcmp(option, "x1\n"))
@@ -167,13 +167,41 @@ int tv_render_mode_load(void)
     return mode;
 }
 
-int tv_render_mode_save(int mode)
+/* The flight UI presentation: 0 = original (the centred 4:3 region), 1 =
+   stretch (the full window). Settings from before the UI option carry one
+   line only; the default is original. */
+int tv_ui_mode_load(void)
+{
+    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    FILE *file;
+    int mode = 0;
+    if (!path) return mode;
+    file = fopen(path, "rb");
+    if (file) {
+        char render[32];
+        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
+            && fgets(option, sizeof(option), file) && !ferror(file);
+        fclose(file);
+        if (ok) {
+            if (!strcmp(option, "stretch\n")) mode = 1;
+            else if (strcmp(option, "original\n") && strcmp(option, "\n"))
+                fprintf(stderr, "Invalid UI mode in %s\n", path);
+        }
+    }
+    free(path);
+    return mode;
+}
+
+int tv_render_mode_save(int render_mode, int ui_mode)
 {
     /* Without an initialised texture directory there is nothing to persist;
-       the session keeps the mode. */
+       the session keeps the modes. */
+    char value[32];
     if (!state.directory) return 1;
-    return save_setting(TEXTURE_SETTING,
-                        mode == 0 ? "off\n" : mode == 4 ? "performance\n" : "quality\n");
+    snprintf(value, sizeof(value), "%s\n%s\n",
+             render_mode == 0 ? "off" : render_mode == 4 ? "performance" : "quality",
+             ui_mode ? "stretch" : "original");
+    return save_setting(TEXTURE_SETTING, value);
 }
 
 /* The setting moved from the AI-era textures-ai.cfg to textures.cfg: a

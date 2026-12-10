@@ -1497,6 +1497,12 @@ int tv_game_run(int argc, char **argv)
             output_width = 1920;
             output_height = 1080;
         }
+        else if (!strcmp(argv[i], "--window") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%dx%d", &output_width, &output_height) != 2
+                || output_width <= 0 || output_height <= 0) {
+                fprintf(stderr, "Invalid --window size\n"); goto done;
+            }
+        }
         else if (!strcmp(argv[i], "--fighter-ai")) fighter_ai = 1;
         else if (!strcmp(argv[i], "--tank-ai")) tank_ai = 1;
         else if (!strcmp(argv[i], "--third-person")) third_person = 1;
@@ -1714,6 +1720,7 @@ load_level:
         }
     }
     front.render_mode = fsr1_factor;
+    front.ui_mode = tv_ui_mode_load();
     if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
     }
@@ -2785,6 +2792,7 @@ run_loop:
                 int ww, wh;
                 int was_fullscreen = front.fullscreen;
                 int was_render = front.render_mode;
+                int was_ui = front.ui_mode;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
@@ -2799,9 +2807,10 @@ run_loop:
                     accumulator = 0;
                 }
                 if (action == TV_FRONT_SETTINGS) {
-                    if (front.render_mode != was_render) {
-                        if (!tv_render_mode_save(front.render_mode)) {
+                    if (front.render_mode != was_render || front.ui_mode != was_ui) {
+                        if (!tv_render_mode_save(front.render_mode, front.ui_mode)) {
                             front.render_mode = was_render;
+                            front.ui_mode = was_ui;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
                                 "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
@@ -3487,6 +3496,8 @@ run_loop:
                 fprintf(stderr, "Cannot draw departure flash: %s\n", SDL_GetError()); goto done;
             }
         }
+        tv_hud_set_ui_stretch(hud, front.ui_mode);
+        tv_notice_set_ui_stretch(notice, front.ui_mode);
         if ((!tunnel.active && !gpu_scene && !tv_effects_draw(effects, renderer, &effect_camera, 1))
             || (!cinematic && (tunnel.active || gpu_scene
                 ? !tv_draw_player_sight(renderer, &camera, &effect_camera, &sight, sight_palette,
@@ -3499,8 +3510,13 @@ run_loop:
                                 ? TV_ROUTE_MISSION_COMPLETE : cinematic ? TV_ROUTE_NO_NOTICE : route.notice)
             || (test_mode && !tv_hud_draw_fps(renderer, fps))) goto done;
         if (status_notice_time > 0) {
-            float scale = (float)fmin(camera.width / 1280.0, camera.height / 720.0);
-            if (!tv_hud_draw_text(renderer, 40 * scale, camera.height * .25f,
+            /* The original presentation scales the notice with the centred
+               4:3 region; the stretch presentation with the full window. */
+            float region = front.ui_mode ? (float)camera.width
+                : (float)fmin(camera.width, camera.height * 4.0 / 3.0);
+            float scale = region / 1280.0f;
+            float x0 = front.ui_mode ? 0 : (camera.width - region) / 2;
+            if (!tv_hud_draw_text(renderer, x0 + 40 * scale, camera.height * .25f,
                                  3 * scale, status_notice, (SDL_Color){226, 137, 65, 255})) goto done;
             status_notice_time = fmax(0, status_notice_time - dt);
         }

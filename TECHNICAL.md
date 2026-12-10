@@ -218,6 +218,7 @@ and the AI result side by side as PNGs for the quality check. The ncnn CPU
 kernels are multi-gigabyte compilation units: build with a bounded
 parallelism (two jobs) to avoid the OOM killer.
 
+
 The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
 registers them (the release workflow builds without them; a development
 build can keep them on).
@@ -255,11 +256,24 @@ software renderer and the pixel-exact rendering checks stay on the native
 resolution path.
 
 The 2D UI layers (the frontend artwork, the HUD bar, the notices) draw
-directly at window resolution through the renderer's own scaling. A
-sharp-bilinear GPU UI pass (`ui_sharp.frag`, `tv_gpu_ui_begin`/`tv_gpu_ui_end`
-in `gpu_scene.c`) was built and benchmarked but is not wired in: the visible
-difference at window resolutions is negligible, and the pass needs a
-per-frame target readback because SDL's GPU renderer does not expose
-2D-rendered target content to manually submitted command buffers. The
-follow-up plan (an ESRGAN AI upscale of the UI bitmaps at load time, run
-through Vulkan) is tracked in `docs/bug-list.md`.
+directly at window resolution through the renderer's own scaling, on top of
+the AI 2x load-time upscale. The sharp-bilinear GPU UI pass was re-tested
+behind the AI-scaled art (a 2x target at the window aspect, sharp-bilinear
+presentation) and removed for good: the vector HUD content draws at 2x in
+the pass target instead of the native window resolution (visibly softer),
+and at fractional window scales the sharp-bilinear filter degenerates to
+plain bilinear, so the AI bitmaps gain nothing over the single clean linear
+resample the renderer already performs. The pass code (`tv_gpu_ui_begin`/
+`tv_gpu_ui_end`, `ui_sharp.frag`) and the unused CPU Catmull-Rom resample
+(`tv_gpu_ui_smooth_4x`) are fully removed.
+
+The options menu carries the flight UI presentation as "UI: ORIGINAL/STRETCH"
+(persisted as the second line of `textures.cfg`). **Original** (the default)
+maps the 320x200 flight UI onto a centred 4:3 region the way the DOS front
+end did — the vertical scale is 1.2x the horizontal one, so the radar dial is
+a circle again and the bar does not span a widescreen window — and letterboxes
+every frontend screen into the region. **Stretch** keeps the full-window
+presentation: the bar spans the window and the frontend screens keep their
+per-screen fill. Both modes scale the AI-upscaled bitmaps as one texture;
+the region offset travels through the 320-space origin (`x0`), so no render
+viewport is involved.

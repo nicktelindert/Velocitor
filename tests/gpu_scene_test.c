@@ -591,35 +591,6 @@ static int check_particles(SDL_Renderer *renderer, TvFlightCamera camera)
     return 1;
 }
 
-static int check_ui_sharp(SDL_Renderer *renderer, TvFlightCamera camera)
-{
-    /* The sharp-bilinear UI pass renders 320x200 content and upscales it
-       with the integer-prescaled 4-tap filter onto the destination
-       rectangle at window resolution. */
-    CHECK(tv_gpu_ui_begin(camera.gpu));
-    CHECK(SDL_SetRenderDrawColor(renderer, red.r, red.g, red.b, 255)
-        && SDL_RenderFillRect(renderer, &(SDL_FRect){0, 0, 100, 100}));
-    CHECK(tv_gpu_ui_end(camera.gpu, camera.width, camera.height,
-                        &(SDL_FRect){0, 0, 128, 96}, 1));
-    /* The UI block maps to (0,0)-(40,48); outside the destination the
-       cleared background shows. */
-    CHECK(pixel(renderer, 20, 24, red));
-    CHECK(pixel(renderer, 200, 150, (SDL_Color){0, 0, 0, 255}));
-    /* Without the clear, the previous background survives outside the
-       destination rectangle. */
-    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255)
-        && SDL_RenderFillRect(renderer, &(SDL_FRect){100, 140, 60, 40}));
-    CHECK(tv_gpu_ui_begin(camera.gpu));
-    CHECK(SDL_SetRenderDrawColor(renderer, red.r, red.g, red.b, 255)
-        && SDL_RenderFillRect(renderer, &(SDL_FRect){0, 0, 100, 100}));
-    CHECK(tv_gpu_ui_end(camera.gpu, camera.width, camera.height,
-                        &(SDL_FRect){0, 0, 128, 96}, 0));
-    CHECK(pixel(renderer, 20, 24, red));
-    CHECK(pixel(renderer, 130, 160, (SDL_Color){255, 255, 255, 255}));
-    puts("GPU UI: sharp-bilinear 4x upscale with destination clip and background preservation");
-    return 1;
-}
-
 int main(void)
 {
     SDL_Window *window = NULL;
@@ -640,7 +611,7 @@ int main(void)
     TvFlightCamera rotated = camera;
     rotated.x = 255.9; rotated.y = 2; rotated.z = .05;
     rotated.yaw = .7; rotated.pitch = -.23; rotated.roll = .4;
-    ok = check_ui_sharp(renderer, camera) && check_depth(renderer, camera)
+    ok = check_depth(renderer, camera)
         && check_perspective(renderer, camera, strip)
         && check_mask(renderer, camera, masked) && check_portal(renderer, camera)
         && check_clipping(renderer, camera) && check_composition(renderer, camera)

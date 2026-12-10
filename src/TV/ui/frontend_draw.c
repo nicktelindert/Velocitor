@@ -246,13 +246,28 @@ static int draw_pixel_text_layer(TvFrontend *f, SDL_Renderer *r, int width, int 
                                  const char *text, size_t limit, int transmission,
                                  float scroll)
 {
+    /* The text composes at 2x the 320x200 artwork: 640x400 in the original
+       presentation (the CRT pixel proportions, drawn onto the centred 4:3
+       region) and 640x360 in the stretch presentation (the 16:9 composition
+       drawn onto the full window). The y coordinates below scale with ly. */
+    const float ly = f->ui_mode ? 1.f : 400 / 360.0f;
+    const float region = f->ui_mode ? 0
+        : (float)fmin(width, height * 4.0 / 3.0);
+    const int layer_height = (int)(360 * ly);
+    const SDL_FRect destination = f->ui_mode
+        ? (SDL_FRect){0, 0, (float)width, (float)height}
+        : (SDL_FRect){(width - region) / 2, 0, region, region * 0.75f};
     int ok = 0, target_active = 0;
-    SDL_FRect destination = {0, 0, (float)width, (float)height};
+    if (f->pixel_text_layer_height != layer_height) {
+        SDL_DestroyTexture(f->pixel_text_layer); /* the presentation changed */
+        f->pixel_text_layer = NULL;
+        f->pixel_text_layer_height = layer_height;
+    }
     if (!f->pixel_text_layer) {
         f->pixel_text_layer = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32,
                                                 SDL_TEXTUREACCESS_TARGET,
                                                 640 * TV_PIXEL_TEXT_DETAIL,
-                                                360 * TV_PIXEL_TEXT_DETAIL);
+                                                layer_height * TV_PIXEL_TEXT_DETAIL);
         if (!f->pixel_text_layer
             || !SDL_SetTextureBlendMode(f->pixel_text_layer, SDL_BLENDMODE_BLEND)
             || !SDL_SetTextureScaleMode(f->pixel_text_layer, SDL_SCALEMODE_LINEAR)) {
@@ -266,15 +281,15 @@ static int draw_pixel_text_layer(TvFrontend *f, SDL_Renderer *r, int width, int 
         || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)
         || !SDL_SetRenderDrawColor(r, 0, 0, 0, 0) || !SDL_RenderClear(r)) goto done;
     if (transmission) {
-        if (!pixel_body(r, text, 16, 13, 470, 350, limit,
+        if (!pixel_body(r, text, 16, 13 * ly, 470, 350 * ly, limit,
                         (SDL_Color){205, 216, 240, 255})) goto done;
     } else {
-        /* BRIEF.RAW's lower text aperture in the 640x360 composition. Keep
+        /* BRIEF.RAW's lower text aperture in the composed space. Keep
            scrolling lines clipped to this black display, never the bezel.
            The clip rect follows the render scale like the text itself. */
-        SDL_Rect text_panel = {122, 266, 398, 58};
+        SDL_Rect text_panel = {122, (int)(266 * ly), 398, (int)(58 * ly)};
         if (!SDL_SetRenderClipRect(r, &text_panel)
-            || !pixel_body(r, text, 128, 268 - scroll * .5f, 392, 324,
+            || !pixel_body(r, text, 128, (268 - scroll * .5f) * ly, 392, 324 * ly,
                            limit, green)
             || !SDL_SetRenderClipRect(r, NULL)) goto done;
     }
@@ -303,6 +318,9 @@ static int background(const TvFrontend *f, SDL_Renderer *r, int image, int width
     if (!picture || !SDL_GetTextureSize(picture, &w, &h)) {
         fprintf(stderr, "Cannot query frontend artwork: %s\n", SDL_GetError()); return 0;
     }
+    /* The original presentation letterboxes every screen into the centred
+       4:3 region; the stretch presentation keeps the per-screen fill. */
+    if (!f->ui_mode) contain = 1;
     /* Original 320x200 DOS artwork uses non-square pixels for a 4:3 presentation. */
     float scale = (float)(contain ? fmin(width / aspect, height) : fmax(width / aspect, height));
     SDL_FRect dst = {(float)((width - aspect * scale) / 2), (height - scale) / 2,
@@ -324,18 +342,20 @@ static int menu_rect(SDL_Renderer *r, float x, float y, float w, float h, SDL_Co
         && SDL_RenderFillRect(r, &rect);
 }
 
-static void option_lines(const TvFrontend *f, char option[4][96], const char *items[5])
+static void option_lines(const TvFrontend *f, char option[5][96], const char *items[6])
 {
     snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
     snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
     snprintf(option[3], 96, "RENDER: %s", f->render_mode == 0 ? "Off"
         : f->render_mode == 4 ? "Performance" : "Quality");
+    snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
     items[3] = option[3];
-    items[4] = "CONTROLS";
+    items[4] = option[4];
+    items[5] = "CONTROLS";
 }
 
 /* Reproduces the DOS front end: a title band, frame and centred 23px font
@@ -350,13 +370,27 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     const float band_h = 32, line_gap = 23, box_y = 10, margin = 8;
     SDL_Texture *heading, *lines[6] = {0};
     int heading_width = 0, line_width[6] = {0};
-    float scale = (float)fmin(width / 320.0, height / 200.0);
-    float offset, x0, max_width = 0, box_x, box_w, line_y, box_h;
+    /* The original presentation fills the centred 4:3 region exactly (the
+       vertical scale 1.2x the horizontal one, like the DOS front end); the
+       stretch presentation centres the 320x200 space on the window. Both
+       centre through x0/offset, in 320-space units. */
+    float kx, ky, offset, x0, max_width = 0, box_x, box_w, line_y, box_h;
     int i, ok = 0;
-    if (scale <= 0) return 0;
+    if (f->ui_mode) {
+        kx = ky = (float)fmin(width / 320.0, height / 200.0);
+        if (kx <= 0) return 0;
+        offset = (float)((height / kx - 200) / 2);
+        x0 = (float)((width / kx - 320) / 2);
+    } else {
+        float region = (float)fmin(width, height * 4.0 / 3.0);
+        kx = region / 320.0f;
+        ky = region * 0.75f / 200.0f;
+        if (kx <= 0 || ky <= 0) return 0;
+        offset = 0;
+        x0 = (float)((width - region) / 2 / kx);
+    }
+    float space_w = (float)(width / kx);
     if (count > 6) count = 6;
-    offset = (float)((height / scale - 200) / 2);
-    x0 = (float)((width / scale - 320) / 2);
     heading = menu_line(f, r, title, 1, (SDL_Color){0, 0, 0, 0}, &heading_width);
     if (heading_width > max_width) max_width = (float)heading_width;
     for (i = 0; i < count; ++i) {
@@ -372,7 +406,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (box_h < 140) box_h = 140;
     if (box_h > 188 - box_y) box_h = 188 - box_y;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
-        || !SDL_SetRenderScale(r, scale, scale)) return 0;
+        || !SDL_SetRenderScale(r, kx, ky)) return 0;
     mix.a = 128;
     if (!menu_rect(r, box_x, box_y + offset, box_w, box_h, mix)
         || !menu_rect(r, box_x, box_y + offset, box_w, band_h, band)
@@ -404,7 +438,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         }
     }
     if (hint) {
-        if (!font_line_centered(f, r, width / scale, 166 + offset, .4f, hint, white)) goto done;
+        if (!font_line_centered(f, r, space_w, 166 + offset, .4f, hint, white)) goto done;
     }
     {
         static const char footer[] = "TERMINAL VELOCITY (C) 1995 TERMINAL REALITY, INC.";
@@ -413,11 +447,11 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         if (f->screen == TV_FRONT_MAIN && f->version[0]) {
             char version[64];
             SDL_snprintf(version, sizeof(version), "VELOCITOR VERSION %s", f->version);
-            if (!font_line_centered(f, r, width / scale, 189 + offset, footer_scale, version,
+            if (!font_line_centered(f, r, space_w, 189 + offset, footer_scale, version,
                                     white)) goto done;
             footer_y = 178 + offset;
         }
-        if (!font_line_centered(f, r, width / scale, footer_y, footer_scale, footer, text)) goto done;
+        if (!font_line_centered(f, r, space_w, footer_y, footer_scale, footer, text)) goto done;
     }
     ok = 1;
 done:
@@ -428,10 +462,20 @@ done:
 }
 
 /* The 320x200 overlay space is scaled to fit the window and centred on it;
-   x0/y0 are the space origin in overlay units. */
-static int overlay_begin(SDL_Renderer *r, int width, int height,
+   x0/y0 are the space origin in overlay units. The original presentation
+   maps the space onto the centred 4:3 region exactly. */
+static int overlay_begin(const TvFrontend *f, SDL_Renderer *r, int width, int height,
                          float *scale, float *x0, float *y0)
 {
+    if (!f->ui_mode) {
+        float region = (float)fmin(width, height * 4.0 / 3.0);
+        float kx = region / 320.0f;
+        *scale = kx;
+        *x0 = (float)((width - region) / 2 / kx);
+        *y0 = 0;
+        return SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
+            && SDL_SetRenderScale(r, *scale, region * 0.75f / 200.0f);
+    }
     *scale = (float)fmin(width / 320.0, height / 200.0);
     *x0 = (float)((width / *scale - 320) / 2);
     *y0 = (float)((height / *scale - 200) / 2);
@@ -541,7 +585,7 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     float scale, x0, y0;
-    int ok = overlay_begin(r, width, height, &scale, &x0, &y0)
+    int ok = overlay_begin(f, r, width, height, &scale, &x0, &y0)
         && menu_rect(r, x0 + 30, y0 + 30, 260, 150, (SDL_Color){0, 0, 0, 170})
         && font_body(f, r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\n"
                    "COPYRIGHT 1995 TERMINAL REALITY, INC.\n\n"
@@ -556,10 +600,19 @@ static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height
 static int cockpit_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
                         const char *title, const char *const *items, int count)
 {
-    const float text_scale = .75f, line_h = (FONT_HEIGHT + 2) * text_scale;
-    const float line_gap = 26, top = 3 + (152 - (2 * line_h + 8 + (count - 1) * line_gap)) / 2;
-    float scale, x0, y0;
-    int i, ok = overlay_begin(r, width, height, &scale, &x0, &y0);
+    /* The menu lives inside the monitor opening of the SAVESC bezel; the
+       line scale shrinks until the title and the items fit the opening. */
+    const float gap_factor = 26 / .75f;
+    float text_scale = (TV_MONITOR_H - 18)
+        / (2 * (FONT_HEIGHT + 2) + (count - 1) * gap_factor);
+    float line_h, line_gap, content, top, scale, x0, y0;
+    int i, ok;
+    if (text_scale > .75f) text_scale = .75f;
+    line_h = (FONT_HEIGHT + 2) * text_scale;
+    line_gap = gap_factor * text_scale;
+    content = line_h + 8 + (count - 1) * line_gap + line_h;
+    top = TV_MONITOR_Y + (TV_MONITOR_H - content) / 2;
+    ok = overlay_begin(f, r, width, height, &scale, &x0, &y0);
     if (!ok) return 0;
     {
         int title_width = 0;
@@ -589,7 +642,9 @@ static int cockpit_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
 static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
                         TvFrontendPreview preview, void *context)
 {
-    const double aspect = 16.0 / 9;
+    /* The 320x200 BRIEF artwork presents at its 4:3 shape in the original
+       presentation; the stretch presentation keeps the 16:9 composition. */
+    const double aspect = f->ui_mode ? 16.0 / 9 : 4.0 / 3;
     const float text_scale = 0.35f;
     float img_h = (float)fmin(width / aspect, height);
     float img_w = (float)(aspect * img_h);
@@ -645,7 +700,9 @@ static int cockpit_text_screen(TvFrontend *f, SDL_Renderer *r, int width, int he
                                const char *text, size_t limit,
                                int transmission, float scroll)
 {
-    const double aspect = 16.0 / 9;
+    /* The 320x200 BRIEF/VEL2 artwork presents at its 4:3 shape in the
+       original presentation; the stretch presentation keeps 16:9. */
+    const double aspect = f->ui_mode ? 16.0 / 9 : 4.0 / 3;
     float img_h = (float)fmin(width / aspect, height);
     float img_w = (float)(aspect * img_h);
     float img_x = (width - img_w) / 2, img_y = (height - img_h) / 2;
@@ -742,7 +799,7 @@ static int cockpit_text(TvFrontend *f, SDL_Renderer *r, int width, int height,
 
 /* Fills title, items and optional hint for the current original_menu screen.
    Returns the item count, or 0 when the screen has no menu content. */
-static int menu_content(const TvFrontend *f, char option[4][96], const char *items[6],
+static int menu_content(const TvFrontend *f, char option[5][96], const char *items[7],
                         const char **title, const char **hint)
 {
     *hint = NULL;
@@ -757,7 +814,7 @@ static int menu_content(const TvFrontend *f, char option[4][96], const char *ite
     case TV_FRONT_OPTIONS:
         *title = "OPTIONS";
         option_lines(f, option, items);
-        return 5;
+        return 6;
     case TV_FRONT_PLAY: {
         int count = 0;
         *title = "PLAY GAME";
@@ -809,8 +866,8 @@ static int menu_content(const TvFrontend *f, char option[4][96], const char *ite
 
 static int menu_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    char option[4][96];
-    const char *items[6];
+    char option[5][96];
+    const char *items[7];
     const char *title, *hint;
     int count = menu_content(f, option, items, &title, &hint);
     if (!count) return 0;
@@ -822,7 +879,10 @@ static int menu_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
    screens without their own layout (flight and movie hand-offs). */
 static int notice_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    float scale = (float)fmin(width / 1280.0, height / 720.0);
+    /* The original presentation scales the notice with the centred 4:3
+       region; the stretch presentation with the full window. */
+    float scale = f->ui_mode ? (float)fmin(width / 1280.0, height / 720.0)
+        : (float)fmin(width, height * 4.0 / 3.0) / 1280.0f;
     float vw = width / scale, vh = height / scale;
     int ok = 1;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)

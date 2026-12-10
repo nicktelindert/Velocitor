@@ -33,20 +33,20 @@ int main(void)
        upscale; the render mode is the stored setting, with the legacy
        factor values mapped onto it. */
     CHECK(mkdtemp(directory) && tv_texture_init(directory));
-    CHECK(tv_render_mode_save(4) && tv_render_mode_load() == 4);
-    CHECK(tv_render_mode_save(0) && tv_render_mode_load() == 0);
-    CHECK(tv_render_mode_save(2) && tv_render_mode_load() == 2);
+    CHECK(tv_render_mode_save(4, 0) && tv_render_mode_load() == 4 && tv_ui_mode_load() == 0);
+    CHECK(tv_render_mode_save(0, 1) && tv_render_mode_load() == 0 && tv_ui_mode_load() == 1);
+    CHECK(tv_render_mode_save(2, 0) && tv_render_mode_load() == 2 && tv_ui_mode_load() == 0);
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     {
         FILE *legacy = fopen(path, "wb");
         CHECK(legacy && fwrite("x4\n", 1, 3, legacy) == 3 && !fclose(legacy));
     }
-    CHECK(tv_render_mode_load() == 4);
+    CHECK(tv_render_mode_load() == 4 && tv_ui_mode_load() == 0);
     {
         FILE *legacy = fopen(path, "wb");
         CHECK(legacy && fwrite("original\n", 1, 9, legacy) == 9 && !fclose(legacy));
     }
-    CHECK(tv_render_mode_load() == 0);
+    CHECK(tv_render_mode_load() == 0 && tv_ui_mode_load() == 0);
     {
         FILE *legacy = fopen(path, "wb");
         CHECK(legacy && fwrite("ai-clearreality\n", 1, 16, legacy) == 16 && !fclose(legacy));
@@ -108,6 +108,6 @@ int main(void)
     }
     closedir(files);
     CHECK(!rmdir(directory));
-    puts("Texture settings and render mode checks passed.");
+    puts("Texture settings, render mode and UI mode checks passed.");
     return 0;
 }

@@ -11,9 +11,12 @@
 int tv_texture_init(const char *directory);
 void tv_texture_shutdown(void);
 /* The render mode (0 = off, 2 = quality, 4 = performance) is the stored
-   setting; the legacy factor values map onto it. */
+   setting; the legacy factor values map onto it. The UI mode (0 = original,
+   the centred 4:3 flight UI, 1 = stretch, the full window) is the second
+   line of the same file. */
 int tv_render_mode_load(void);
-int tv_render_mode_save(int mode);
+int tv_ui_mode_load(void);
+int tv_render_mode_save(int render_mode, int ui_mode);
 int tv_texture_start(void);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int mips);

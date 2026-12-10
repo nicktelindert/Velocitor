@@ -21,7 +21,6 @@
 #include "terrain_frag.h"
 #include "cloud_vert.h"
 #include "cloud_frag.h"
-#include "ui_sharp_frag.h"
 
 #ifdef TV_ENABLE_MSL_SHADERS
 #include "flight_vertex_msl.h"
@@ -37,7 +36,6 @@
 #include "terrain_frag_msl.h"
 #include "cloud_vert_msl.h"
 #include "cloud_frag_msl.h"
-#include "ui_sharp_frag_msl.h"
 #define TV_MSL(symbol) (symbol)
 #else
 #define TV_MSL(symbol) NULL
@@ -61,7 +59,7 @@ struct TvGpuScene {
     SDL_GPUDevice *device;
     SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
     SDL_GPUGraphicsPipeline *terrain_pipeline, *particle_pipeline, *cloud_pipeline;
-    SDL_GPUGraphicsPipeline *easu_pipeline, *rcas_pipeline, *ui_pipeline;
+    SDL_GPUGraphicsPipeline *easu_pipeline, *rcas_pipeline;
     SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler;
     SDL_GPUTexture *depth, *normal, *ao;
     SDL_Texture *color, *composite, *fogged, *white;
@@ -72,13 +70,6 @@ struct TvGpuScene {
     SDL_Texture *upscaled, *sharpened;
     int output_width, output_height, created_width, created_height;
     float rcas_sharpness;
-    /* The 4x UI pass: the 1280x800 target the 2D UI draws into (at render
-       scale 4), the sampler copy the sharp-bilinear pass reads, the upload
-       staging and the upscaled presentation target. */
-    SDL_Texture *ui_source, *ui_upscaled;
-    SDL_GPUTexture *ui_image;
-    SDL_GPUTransferBuffer *ui_transfer;
-    int ui_width, ui_height, ui_active;
     /* MSAA: the scene renders into multisample targets that resolve into
        the 1x textures; the depth also lands in an R32F colour target so the
        AO and fog passes keep a sampleable depth input. */
@@ -651,14 +642,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         sizeof(tv_easu_frag_shader), TV_MSL(tv_easu_frag_shader_msl), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->rcas_pipeline = postprocess_pipeline(scene->device, tv_rcas_frag_shader,
         sizeof(tv_rcas_frag_shader), TV_MSL(tv_rcas_frag_shader_msl), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    scene->ui_pipeline = postprocess_pipeline(scene->device, tv_ui_sharp_frag_shader,
-        sizeof(tv_ui_sharp_frag_shader), TV_MSL(tv_ui_sharp_frag_shader_msl), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->rcas_sharpness = 0.25f;
     if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline
         || !scene->cloud_pipeline || !scene->sampler || !scene->linear_sampler
         || !scene->surface_sampler || !scene->ao_pipeline || !scene->composite_pipeline
         || !scene->fog_pipeline || !scene->easu_pipeline || !scene->rcas_pipeline
-        || !scene->ui_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -718,13 +706,8 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->fog_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->fog_pipeline);
     if (scene->easu_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->easu_pipeline);
     if (scene->rcas_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rcas_pipeline);
-    if (scene->ui_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ui_pipeline);
     SDL_DestroyTexture(scene->upscaled);
     SDL_DestroyTexture(scene->sharpened);
-    SDL_DestroyTexture(scene->ui_source);
-    SDL_DestroyTexture(scene->ui_upscaled);
-    if (scene->ui_image) SDL_ReleaseGPUTexture(scene->device, scene->ui_image);
-    if (scene->ui_transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->ui_transfer);
     free(scene->terrain_indices);
     free(scene->vertices);
     free(scene->draws);
@@ -1429,267 +1412,4 @@ void tv_gpu_scene_output_size(TvGpuScene *scene, int width, int height)
     if (!scene) return;
     scene->output_width = width;
     scene->output_height = height;
-}
-
-/* Catmull-Rom kernel: the same smoothing the menu font uses, for the UI
-   bitmaps that the 4x UI pass presents 1:1. */
-static double ui_kernel(double distance)
-{
-    if (distance < 0) distance = -distance;
-    if (distance < 1.0) return (1.5 * distance - 2.5) * distance * distance + 1.0;
-    if (distance < 2.0) return ((-0.5 * distance + 2.5) * distance - 4.0) * distance + 2.0;
-    return 0.0;
-}
-
-/* Samples one RGBA channel run of `count` pixels at `stride` spacing; edge
-   taps are clamped and the weights renormalised so borders stay solid. */
-static void ui_sample_run(const unsigned char *pixels, int count, int stride,
-                          double position, unsigned char *out)
-{
-    double weights[4], total = 0;
-    int origin = (int)floor(position), i, c;
-    for (i = 0; i < 4; ++i) {
-        int index = origin + i - 1;
-        if (index < 0) index = 0;
-        if (index >= count) index = count - 1;
-        weights[i] = ui_kernel(position - (origin + i - 1));
-        total += weights[i];
-    }
-    for (c = 0; c < 4; ++c) {
-        double value = 0;
-        for (i = 0; i < 4; ++i) {
-            int index = origin + i - 1;
-            if (index < 0) index = 0;
-            if (index >= count) index = count - 1;
-            value += pixels[(size_t)index * stride + c] * weights[i];
-        }
-        out[c] = (unsigned char)(value / total + 0.5);
-    }
-}
-
-/* Edge-preserving denoise for the dithered DOS artwork: the original
-   error-diffusion jitter alternates palette-ramp colours a few steps apart,
-   which a 4x resample would blow up into coarse colour speckle. Pixels that
-   sit close to their neighbourhood average pull 50% toward it, while edges
-   (a step larger than the threshold) stay untouched. */
-static void ui_denoise(SDL_Surface *surface)
-{
-    const int threshold = 48;
-    int width = surface->w, height = surface->h, x, y, c;
-    unsigned char *copy = malloc((size_t)width * height * 4);
-    if (!copy) return;
-    memcpy(copy, surface->pixels, (size_t)width * height * 4);
-    for (y = 0; y < height; ++y) for (x = 0; x < width; ++x) {
-        unsigned char *px = (unsigned char *)surface->pixels + (size_t)y * surface->pitch + (size_t)x * 4;
-        int sum[3] = {0}, count = 0;
-        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-            int nx = x + dx, ny = y + dy;
-            if ((dx || dy) && nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                const unsigned char *np = copy + ((size_t)ny * width + nx) * 4;
-                int step = abs(np[0] - px[0]) + abs(np[1] - px[1]) + abs(np[2] - px[2]);
-                if (step < threshold * 3) {
-                    sum[0] += np[0]; sum[1] += np[1]; sum[2] += np[2];
-                    ++count;
-                }
-            }
-        }
-        if (count) for (c = 0; c < 3; ++c) {
-            int average = (sum[c] + count / 2) / count;
-            px[c] = (unsigned char)((px[c] + average) / 2);
-        }
-    }
-    free(copy);
-}
-
-SDL_Surface *tv_gpu_ui_smooth_4x(SDL_Surface *surface)
-{
-    int width = surface->w, height = surface->h, x, y, c;
-    SDL_Surface *smooth;
-    unsigned char *horizontal;
-    if (surface->format != SDL_PIXELFORMAT_RGBA32) return NULL;
-    smooth = SDL_CreateSurface(width * 4, height * 4, SDL_PIXELFORMAT_RGBA32);
-    horizontal = malloc((size_t)width * 4 * height * 4);
-    if (!smooth || !horizontal) {
-        SDL_DestroySurface(smooth);
-        free(horizontal);
-        return NULL;
-    }
-    ui_denoise(surface);
-    for (y = 0; y < height; ++y) {
-        const unsigned char *row = (const unsigned char *)surface->pixels + (size_t)y * surface->pitch;
-        for (x = 0; x < width * 4; ++x)
-            ui_sample_run(row, width, 4, (x + .5) / 4.0 - .5,
-                          horizontal + ((size_t)y * width * 4 + x) * 4);
-    }
-    for (y = 0; y < height * 4; ++y) {
-        unsigned char *out = (unsigned char *)smooth->pixels + (size_t)y * smooth->pitch;
-        for (x = 0; x < width * 4; ++x)
-            ui_sample_run(horizontal + (size_t)x * 4, height, width * 4 * 4,
-                          (y + .5) / 4.0 - .5, out + (size_t)x * 4);
-    }
-    free(horizontal);
-    return smooth;
-}
-
-int tv_gpu_ui_begin(TvGpuScene *scene)
-{
-    /* Re-beginning after an interrupted pass simply restarts the target; the
-       stale content is cleared below. */
-    if (!scene) return 0;
-    if (!scene->ui_source) {
-        scene->ui_source = SDL_CreateTexture(scene->renderer, SDL_PIXELFORMAT_RGBA32,
-                                             SDL_TEXTUREACCESS_TARGET, TV_UI_WIDTH, TV_UI_HEIGHT);
-        if (!scene->ui_source
-            || !SDL_SetTextureBlendMode(scene->ui_source, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
-            || !SDL_SetTextureScaleMode(scene->ui_source, SDL_SCALEMODE_NEAREST)) {
-            SDL_DestroyTexture(scene->ui_source);
-            scene->ui_source = NULL;
-            return gpu_error("Cannot create the 4x UI target");
-        }
-    }
-    if (!SDL_SetRenderTarget(scene->renderer, scene->ui_source)
-        || !SDL_SetRenderViewport(scene->renderer, NULL)
-        || !SDL_SetRenderClipRect(scene->renderer, NULL)
-        /* The UI draws in original 320x200 coordinates and lands 4x in the
-           target, where the Catmull-Rom-resampled bitmaps map 1:1. */
-        || !SDL_SetRenderScale(scene->renderer, TV_UI_WIDTH / 320.0f, TV_UI_HEIGHT / 200.0f)
-        || !SDL_SetRenderDrawBlendMode(scene->renderer, SDL_BLENDMODE_NONE)
-        || !SDL_SetRenderDrawColor(scene->renderer, 0, 0, 0, 0)
-        || !SDL_RenderClear(scene->renderer)) {
-        SDL_SetRenderTarget(scene->renderer, NULL);
-        return gpu_error("Cannot begin the 4x UI pass");
-    }
-    scene->ui_active = 1;
-    return 1;
-}
-
-int tv_gpu_ui_end(TvGpuScene *scene, int output_width, int output_height,
-                  const SDL_FRect *destination, int clear_outside)
-{
-    SDL_GPUCommandBuffer *commands = NULL;
-    SDL_Surface *ui = NULL;
-    int ok = 0;
-    if (!scene || !scene->ui_active || output_width <= 0 || output_height <= 0) return 0;
-    scene->ui_active = 0;
-    /* Read the finished 320x200 target back while it is still bound: SDL's
-       GPU renderer does not expose 2D-rendered target content to manually
-       submitted command buffers, so the sharp-bilinear pass samples a plain
-       uploaded copy of the target instead. */
-    ui = SDL_RenderReadPixels(scene->renderer, NULL);
-    if (!SDL_SetRenderScale(scene->renderer, 1.0f, 1.0f)
-        || !SDL_SetRenderViewport(scene->renderer, NULL)
-        || !SDL_SetRenderClipRect(scene->renderer, NULL)
-        || !SDL_SetRenderDrawBlendMode(scene->renderer, SDL_BLENDMODE_NONE)
-        || !SDL_SetRenderTarget(scene->renderer, NULL)
-        || !SDL_FlushRenderer(scene->renderer)) {
-        gpu_error("Cannot flush 320x200 UI target");
-        goto done;
-    }
-    if (!ui || ui->w != TV_UI_WIDTH || ui->h != TV_UI_HEIGHT) {
-        gpu_error("Cannot read back the 320x200 UI target");
-        goto done;
-    }
-    if (!scene->ui_transfer) {
-        SDL_GPUTransferBufferCreateInfo transfer = {
-            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = TV_UI_WIDTH * TV_UI_HEIGHT * 4
-        };
-        scene->ui_transfer = SDL_CreateGPUTransferBuffer(scene->device, &transfer);
-        if (!scene->ui_transfer) {
-            gpu_error("Cannot allocate UI transfer buffer");
-            goto done;
-        }
-    }
-    if (!scene->ui_image) {
-        SDL_GPUTextureCreateInfo info = {
-            .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
-            .width = TV_UI_WIDTH, .height = TV_UI_HEIGHT,
-            .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1
-        };
-        scene->ui_image = SDL_CreateGPUTexture(scene->device, &info);
-        if (!scene->ui_image) {
-            gpu_error("Cannot create UI sampler texture");
-            goto done;
-        }
-    }
-    if (output_width != scene->ui_width || output_height != scene->ui_height) {
-        SDL_GPUTextureCreateInfo info = {
-            .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-            .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-            .width = (Uint32)output_width, .height = (Uint32)output_height,
-            .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1
-        };
-        SDL_GPUTexture *gpu = SDL_CreateGPUTexture(scene->device, &info);
-        SDL_Texture *upscaled = gpu ? wrap_texture(scene->renderer, scene->device, gpu,
-                                                   output_width, output_height) : NULL;
-        if (!upscaled
-            || !SDL_SetTextureBlendMode(upscaled, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
-            || !SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_NEAREST)) {
-            SDL_DestroyTexture(upscaled);
-            gpu_error("Cannot resize sharp-bilinear UI target");
-            goto done;
-        }
-        SDL_DestroyTexture(scene->ui_upscaled);
-        scene->ui_upscaled = upscaled;
-        scene->ui_width = output_width;
-        scene->ui_height = output_height;
-    }
-    SDL_FRect dst = destination ? *destination
-                                : (SDL_FRect){0.0f, 0.0f, (float)output_width, (float)output_height};
-    if (dst.w <= 0.0f || dst.h <= 0.0f) { ok = 1; goto done; }
-    struct {
-        float dst_rect[4];
-        float src_scale[4];
-    } uniforms = {
-        {dst.x, dst.y, dst.w, dst.h},
-        {(float)TV_UI_WIDTH, (float)TV_UI_HEIGHT,
-         fmaxf(1.0f, floorf(dst.w / (float)TV_UI_WIDTH)),
-         fmaxf(1.0f, floorf(dst.h / (float)TV_UI_HEIGHT))}
-    };
-    commands = SDL_AcquireGPUCommandBuffer(scene->device);
-    if (!commands) goto done;
-    {
-        void *mapped = SDL_MapGPUTransferBuffer(scene->device, scene->ui_transfer, true);
-        if (!mapped) goto done;
-        for (int y = 0; y < TV_UI_HEIGHT; ++y)
-            memcpy((unsigned char *)mapped + (size_t)y * TV_UI_WIDTH * 4,
-                   (unsigned char *)ui->pixels + (size_t)y * ui->pitch, TV_UI_WIDTH * 4);
-        SDL_UnmapGPUTransferBuffer(scene->device, scene->ui_transfer);
-    }
-    {
-        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
-        if (!copy) goto done;
-        SDL_GPUTextureTransferInfo source = {.transfer_buffer = scene->ui_transfer};
-        SDL_GPUTextureRegion region = {.texture = scene->ui_image,
-            .w = TV_UI_WIDTH, .h = TV_UI_HEIGHT, .d = 1};
-        SDL_UploadToGPUTexture(copy, &source, &region, false);
-        SDL_EndGPUCopyPass(copy);
-    }
-    SDL_GPUColorTargetInfo target = {
-        .texture = native_texture(scene->ui_upscaled),
-        .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE
-    };
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
-    if (!pass) goto done;
-    SDL_BindGPUGraphicsPipeline(pass, scene->ui_pipeline);
-    SDL_GPUTextureSamplerBinding sample = {scene->ui_image, scene->sampler};
-    SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
-    SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof(uniforms));
-    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(pass);
-    ok = SDL_SubmitGPUCommandBuffer(commands);
-    commands = NULL;
-    if (!ok) goto done;
-    if (clear_outside && (!SDL_SetRenderDrawColor(scene->renderer, 0, 0, 0, 255)
-                          || !SDL_RenderClear(scene->renderer))) {
-        ok = 0;
-        goto done;
-    }
-    SDL_FRect full = {0.0f, 0.0f, (float)output_width, (float)output_height};
-    ok = SDL_RenderTexture(scene->renderer, scene->ui_upscaled, NULL, &full);
-done:
-    if (commands) SDL_CancelGPUCommandBuffer(commands);
-    SDL_DestroySurface(ui);
-    if (!ok) gpu_error("Cannot render sharp-bilinear UI pass");
-    return ok;
 }

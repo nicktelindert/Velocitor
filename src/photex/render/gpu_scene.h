@@ -39,11 +39,6 @@ typedef struct {
 #define DRAW_PARTICLE 2
 #define DRAW_CLOUD 3
 
-/* The UI pass renders at 4x the original 320x200 DOS resolution: the
-   bitmap sources upscale smoothly (Catmull-Rom) into the target and the
-   sharp-bilinear pass scales the rest of the way to the window. */
-enum { TV_UI_WIDTH = 1280, TV_UI_HEIGHT = 800 };
-
 /* The render preset for the next tv_gpu_scene_create: the MSAA sample count
    and the anisotropy level that come with the FSR1 frame upscale (1/0 for
    the native resolution path). */
@@ -77,14 +72,6 @@ int tv_gpu_scene_terrain_was_drawn(const TvGpuScene *scene);
 int tv_gpu_scene_terrain_camera(TvGpuScene *scene, const TvGpuTerrainCamera *camera);
 int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile);
 int tv_gpu_scene_end(TvGpuScene *scene);
-/* Render 2D UI layers into a 320x200 target and present them through the GPU
-   sharp-bilinear upscale pass onto destination in the main renderer target. */
-/* 4x Catmull-Rom RGBA resample for the UI bitmaps: the 4x UI pass presents
-   the result 1:1, with smooth edges instead of blocky nearest steps. */
-SDL_Surface *tv_gpu_ui_smooth_4x(SDL_Surface *surface);
-int tv_gpu_ui_begin(TvGpuScene *scene);
-int tv_gpu_ui_end(TvGpuScene *scene, int output_width, int output_height,
-                  const SDL_FRect *destination, int clear_outside);
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface);
 /* The same upload with a CPU Kaiser-windowed sinc mip chain, for the 3D
    geometry textures that sample with the anisotropic surface sampler. */

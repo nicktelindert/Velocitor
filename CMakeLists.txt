@@ -49,8 +49,7 @@ endif()
 # cross-compiled to Metal source and wrapped in a C-string header per shader;
 # tvgpu then compiles with TV_ENABLE_MSL_SHADERS and prefers MSL at runtime.
 set(TV_SHADERS flight.vert flight.frag ao.vert ao.frag ao_composite.frag fog.frag
-    easu.frag rcas.frag particle.frag terrain.vert terrain.frag cloud.vert cloud.frag
-    ui_sharp.frag)
+    easu.frag rcas.frag particle.frag terrain.vert terrain.frag cloud.vert cloud.frag)
 find_program(SPIRV_CROSS spirv-cross)
 if(APPLE AND SPIRV_CROSS)
     set(TV_MSL_SHADERS ON)

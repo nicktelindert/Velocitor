@@ -58,6 +58,9 @@ typedef struct {
     /* The render mode: 0 = off (native resolution), 2 = quality (half
        resolution render), 4 = performance (quarter). */
     int render_mode;
+    /* The flight UI presentation: 0 = original (the centred 4:3 region),
+       1 = stretch (the full window). */
+    int ui_mode;
     int has_next;
     char level_name[64], briefing_file[64];
     char version[32];
@@ -84,6 +87,7 @@ typedef struct {
     size_t line_count, line_next;
     SDL_Texture *pictures[TV_PICTURE_COUNT];
     SDL_Texture *pixel_text_layer;
+    int pixel_text_layer_height;
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;

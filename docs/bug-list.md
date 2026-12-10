@@ -17,17 +17,11 @@ frame), met een ESRGAN-variant die geschikt is voor dit type getekende UI
 **mee mogen leveren** (de licentie moet dat expliciet toestaan; zo nodig het
 model converteren). Twee varianten zijn overwogen; **gekozen is variant 1**:
 
-1. **2x AI-scaler + de bestaande sharp-bilinear UI-pass eroverheen** (de
-   pass leeft nog in `gpu_scene.c`: `tv_gpu_ui_begin`/`tv_gpu_ui_end`,
-   `ui_sharp.frag`, `tv_gpu_ui_smooth_4x`; niet aangesloten). De keuze:
+1. **2x AI-scaler, directe weergave op vensterresolutie.** De keuze:
    bij 4x vult het model ~94% van de output-pixels aan (15 van de 16 zijn
    nieuw) en bij 2x 75% — het hallucinatierisico (verzonnen detail,
    veranderde bitmap-letters) is bij 2x klein en **handmatig verifieerbaar**
-   (side-by-side per element), en de inferentie-kost is ~4x lager. Bovendien
-   is de AI-2x-output (640x400) een pure ncnn-GPU-texture die de UI-pass
-   **direct kan sampllen** — zonder de per-frame target-readback die de
-   glitches gaf: voor de statische artwork verdwijnt de glitch-bron dus
-   volledig. De dynamische HUD/tekst blijft bij de directe weergave.
+   (side-by-side per element), en de inferentie-kost is ~4x lager.
 2. **4x AI-scaler en de UI-pass volledig verwijderen** — verworpen: meer
    hallucinatierisico, moeilijker te verifiëren, en de 4x-output wordt toch
    nog door de renderer naar het venster geschaald.
@@ -49,14 +43,42 @@ notice-transparantie) schaalt met de Catmull-Rom-kernel in `tv_ai_scale_2x`
 `ART\STATBAR.RAW`). 106/106 tests groen (de pixel-exacte UI-tests draaien
 met `TV_AI_SCALE=0`).
 
+**Tussenstap (UI-pass-test, afgerond):** de sharp-bilinear-pass is nog een
+   keer aangesloten als A/B-schakelaar achter de AI-schaal (`TV_UI_PASS=1`:
+   HUD + notices in een 2x-GPU-target op venster-aspect, de AI-bitmaps 1:1,
+   presentatie met sharp-bilinear). Uitkomst: **de pass verliest van de
+   directe weergave** — de vectorcontent (HUD-letters, radar-blips) tekent
+   op 2x in het target in plaats van op native vensterresolutie (zichtbaar
+   zachter), en bij fractionele vensterschalen degeneert sharp-bilinear tot
+   gewone bilineair, zodat de AI-bitmaps niets winnen boven de enkele
+   lineaire herschaling die de renderer al doet. De pass is daarom
+   **volledig verwijderd** (ook `tv_gpu_ui_smooth_4x`, de dode
+   Catmull-Rom-code, en `ui_sharp.frag` uit de shader-lijst); de AI-2x-art
+   wordt direct op vensterresolutie geschaald. 106/106 tests groen.
+
+**UI-optie (gebouwd):** de optie **"UI: ORIGINAL/STRETCH"** staat in het
+   optiemenu (onder RENDER, persist als tweede regel van `textures.cfg`,
+   standaard ORIGINAL). ORIGINAL mapt de héle UI op een gecentreerde
+   4:3-regio zoals de DOS-frontend deed (de verticale schaal is 1,2x de
+   horizontale — de radar is weer een cirkel, de balk dekt niet het hele
+   brede scherm) en letterboxt élk frontend-scherm in die regio (zwarte
+   balken): de menu's (`original_menu`, de overlay's), de
+   episode/difficulty-menu's (binnen de monitor-opening, die de
+   tekstgrootte zelf regelt), de briefing/tactical/debrief/pilot-schermen
+   (de BRIEF/VEL2-artwork op 4:3 in plaats van de 16:9-stretch; de
+   pixel-tekstlaag composeert op 640x400 en landt op de regio) en de
+   notices. STRETCH is de vorige weergave: de balk over de volle
+   vensterbreedte en de per-scherm vulling van de frontend. De regio-offset
+   reist door de 320-space-oorsprong (`x0`), dus er is geen render-viewport
+   aan te pas gekomen. De HUD/notices krijgen de modus via
+   `tv_hud_set_ui_stretch`/`tv_notice_set_ui_stretch` (de structs zijn
+   opaak); de menu's lezen `f->ui_mode` direct. De check-binary heeft een
+   `--window BxH`-vlag om UI-layouts op elke resolutie te testen.
+
 **Nog af te maken:**
 - **Schijf-cache** voor de AI-outputs in de preference-directory (de
-  CPU-fallback-machines laden anders ~10 s extra bij de eerste start; de
-  oude texture-cache-aanpak uit `docs/xbrz-handoff.md` is het voorbeeld).
-- **De UI-pass her-evalueren** op de AI-textures: de pass kan de
-  ncnn-output direct sampllen (geen 2D-target-readback); beoordeel of de
-  sharp-bilinear-stap van 640x400 naar het venster nog iets toevoegt boven
-  de renderer's eigen schaal, en ruim anders de ongebruikte pass-code op.
+   CPU-fallback-machines laden anders ~10 s extra bij de eerste start; de
+   oude texture-cache-aanpak uit `docs/xbrz-handoff.md` is het voorbeeld).
 - **De workflow's ncnn-build**: de drie jobs bouwen ncnn mee via
   FetchContent; de build-paralleliteit is begrensd op 2 (de ncnn
   CPU-kernels zijn multi-GB-compilatie-eenheden — een OOM-kill op een

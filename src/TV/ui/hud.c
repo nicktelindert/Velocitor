@@ -21,16 +21,22 @@ struct TvHud {
        bar in place. */
     unsigned char bar_pixels[HUD_WIDTH * HUD_HEIGHT];
     int bar_width, bar_height;
+    /* The flight UI presentation: 0 = original (the centred 4:3 region),
+       1 = stretch (the full window). */
+    int ui_stretch;
 };
 
 /* The view of the centered bar: the original 320x64 layout mapped onto the
-   output. */
+   output. The original presentation stretches the layout to a centred 4:3
+   region the way the DOS front end did (the vertical scale is 1.2x the
+   horizontal one, so the radar dial is a circle); the stretch presentation
+   scales both axes to the window width. */
 typedef struct {
-    float x, y, k;
+    float x, y, kx, ky;
 } BarView;
 
-static float bar_x(const BarView *view, int px) { return view->x + px * view->k; }
-static float bar_y(const BarView *view, int py) { return view->y + py * view->k; }
+static float bar_x(const BarView *view, int px) { return view->x + px * view->kx; }
+static float bar_y(const BarView *view, int py) { return view->y + py * view->ky; }
 
 static int read_resource(const char *path, const TvPod *pod, const char *name,
                          unsigned char *data, size_t size)
@@ -171,6 +177,11 @@ static double wrap_delta(double value)
     return value - floor((value + 128.0) / 256.0) * 256.0;
 }
 
+void tv_hud_set_ui_stretch(TvHud *hud, int stretch)
+{
+    if (hud) hud->ui_stretch = stretch ? 1 : 0;
+}
+
 static int color(const TvHud *hud, SDL_Renderer *renderer, unsigned index)
 {
     return SDL_SetRenderDrawColor(renderer, hud->palette[index * 3],
@@ -179,12 +190,12 @@ static int color(const TvHud *hud, SDL_Renderer *renderer, unsigned index)
 
 static int pixel(SDL_Renderer *renderer, const BarView *view, int x, int y)
 {
-    SDL_FRect r = {bar_x(view, x), bar_y(view, y), view->k, view->k};
+    SDL_FRect r = {bar_x(view, x), bar_y(view, y), view->kx, view->ky};
     return SDL_RenderFillRect(renderer, &r);
 }
 
 /* The status bar font: the original small character set, centered on x. */
-static int bar_text_at(SDL_Renderer *renderer, float ox, float oy, float k,
+static int bar_text_at(SDL_Renderer *renderer, float ox, float oy, float kx, float ky,
                        int center, int y, const char *s)
 {
     static const char *chars = "0123456789,-.TGCUNXIDOSHKB RPAFLY";
@@ -209,7 +220,7 @@ static int bar_text_at(SDL_Renderer *renderer, float ox, float oy, float k,
             for (row = 0; row < 5; ++row)
                 if ((glyphs[found - chars][col] >> row) & 1)
                     pixels[count++] = (SDL_FRect){
-                        ox + (start + (int)i * 6 + col) * k, oy + (y + row) * k, k, k};
+                        ox + (start + (int)i * 6 + col) * kx, oy + (y + row) * ky, kx, ky};
         if (count && !SDL_RenderFillRects(renderer, pixels, count)) return 0;
     }
     return 1;
@@ -217,15 +228,15 @@ static int bar_text_at(SDL_Renderer *renderer, float ox, float oy, float k,
 
 static int bar_text(SDL_Renderer *renderer, const BarView *view, int center, int y, const char *s)
 {
-    return bar_text_at(renderer, view->x, view->y, view->k, center, y, s);
+    return bar_text_at(renderer, view->x, view->y, view->kx, view->ky, center, y, s);
 }
 
 /* One gauge row of the original paintBossBar: the palette index steps from
    0x68 toward 0x68 + 23 * fill in 16.16, two pixels per step, with the
    half-step rounding on the even pixel of even rows and the odd pixel of odd
    rows so the ramp dithers. */
-static int boss_gauge_row(const TvHud *hud, SDL_Renderer *renderer, float ox, float oy, float k,
-                          int x, int y, int length, double fill, int row)
+static int boss_gauge_row(const TvHud *hud, SDL_Renderer *renderer, float ox, float oy,
+                          float kx, float ky, int x, int y, int length, double fill, int row)
 {
     int i;
     if (length <= 0) return 1;
@@ -233,7 +244,7 @@ static int boss_gauge_row(const TvHud *hud, SDL_Renderer *renderer, float ox, fl
         double t = (double)i / length;
         int index = (int)(23.0 * fill * t
                           + ((((i & 1) == 0) == ((row & 1) == 0)) ? 0.5 : 0.0));
-        SDL_FRect r = {ox + (x + i) * k, oy + y * k, k, k};
+        SDL_FRect r = {ox + (x + i) * kx, oy + y * ky, kx, ky};
         if (index > 23) index = 23;
         if (!color(hud, renderer, 104 + index) || !SDL_RenderFillRect(renderer, &r)) return 0;
     }
@@ -243,16 +254,17 @@ static int boss_gauge_row(const TvHud *hud, SDL_Renderer *renderer, float ox, fl
 /* The original boss gauge (paintBossBar): a box of palette 8 around the lit
    label, then seven rows of the dithered palette ramp at the bottom of the
    3D window. The route keeps the boss full while its parts live. */
-static int boss_bar(const TvHud *hud, SDL_Renderer *renderer, float k, float height, double fill)
+static int boss_bar(const TvHud *hud, SDL_Renderer *renderer, const BarView *view,
+                    float height, double fill)
 {
     int label_width = 4 * 6, bar_start = 5 + label_width + 2, bar_end = HUD_WIDTH - 5;
     int row;
-    float y = height - 12 * k;
-    SDL_FRect box = {4 * k, y, (label_width + 3) * k, 9 * k};
+    float x = view->x, y = height - 12 * view->ky;
+    SDL_FRect box = {x + 4 * view->kx, y, (label_width + 3) * view->kx, 9 * view->ky};
     if (!color(hud, renderer, 8) || !SDL_RenderFillRect(renderer, &box)) return 0;
-    if (!bar_text_at(renderer, 0, y, k, 5 + label_width / 2, 1, "BOSS")) return 0;
+    if (!bar_text_at(renderer, x, y, view->kx, view->ky, 5 + label_width / 2, 1, "BOSS")) return 0;
     for (row = 0; row < 7; ++row)
-        if (!boss_gauge_row(hud, renderer, 0, y, k, bar_start, row,
+        if (!boss_gauge_row(hud, renderer, x, y, view->kx, view->ky, bar_start, row,
                             (int)((bar_end - bar_start) * fill), fill, row)) return 0;
     return 1;
 }
@@ -272,8 +284,8 @@ static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, const BarView *v
                 const TvModelCorner *corner = &face->corners[indices[k]];
                 const TvModelVertex *vertex = &hud->nav_model.vertices[corner->vertex];
                 double px = -vertex->x * scale, py = -vertex->y * scale;
-                sx[k] = bar_x(view, 282) + (float)((px * c - py * s) * view->k);
-                sy[k] = bar_y(view, 30) + (float)((px * s + py * c) * view->k);
+                sx[k] = bar_x(view, 282) + (float)((px * c - py * s) * view->kx);
+                sy[k] = bar_y(view, 30) + (float)((px * s + py * c) * view->ky);
                 /* The vertex colour is a normalised float: 255 would saturate
                    the texture multiply on the GPU renderer (a white arrow). */
                 triangles[n++] = (SDL_Vertex){
@@ -313,11 +325,20 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     BarView view;
     if (!hud) return 1;
     if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto error;
-    {
-        /* The original status bar spans the full window width at the top of
-           the screen; on a 16:9 window it is slightly taller than 4:3. */
-        view.k = width / (float)HUD_WIDTH;
+    if (hud->ui_stretch) {
+        /* The stretch presentation: the status bar spans the full window
+           width at the top of the screen. */
+        view.kx = view.ky = width / (float)HUD_WIDTH;
         view.x = 0;
+        view.y = 0;
+    } else {
+        /* The original presentation: the 320x200 layout stretches to a
+           centred 4:3 region the way the DOS front end did, so the radar
+           dial is a circle and the bar does not span a widescreen window. */
+        float ui_width = (float)fmin(width, height * 4.0 / 3.0);
+        view.kx = ui_width / HUD_WIDTH;
+        view.ky = ui_width * 0.75f / 200.0f;
+        view.x = (width - ui_width) / 2;
         view.y = 0;
     }
     has_target = state->waypoint < state->mission->waypoint_count
@@ -332,7 +353,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     /* The radar content is drawn first: the status bar goes over it, so only
        the dial interior shows through the transparent hole in the bitmap. */
     {
-        SDL_FRect dial = {bar_x(&view, 254), bar_y(&view, 7), 57 * view.k, 47 * view.k};
+        SDL_FRect dial = {bar_x(&view, 254), bar_y(&view, 7), 57 * view.kx, 47 * view.ky};
         HUD_STEP(1);
         if (!color(hud, renderer, 44) || !SDL_RenderFillRect(renderer, &dial)) goto error;
     }
@@ -381,7 +402,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     }
     /* The status bar over the radar content. */
     {
-        SDL_FRect dst = {0, 0, width, HUD_HEIGHT * view.k};
+        SDL_FRect dst = {view.x, 0, HUD_WIDTH * view.kx, HUD_HEIGHT * view.ky};
         HUD_STEP(4);
         if (!SDL_RenderTexture(renderer, hud->bar, NULL, &dst)) goto error;
     }
@@ -392,7 +413,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         while (end < length && 180 + (unsigned)(end * 11 / 73) == index) ++end;
         {
             SDL_FRect segment = {bar_x(&view, 175 + x), bar_y(&view, 3),
-                                 (end - x) * view.k, 3 * view.k};
+                                 (end - x) * view.kx, 3 * view.ky};
             HUD_STEP(2);
             if (!color(hud, renderer, index) || !SDL_RenderFillRect(renderer, &segment)) goto error;
         }
@@ -408,7 +429,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         SDL_FRect segment;
         while (end < throttle && 104 + (unsigned)(end * 23 / 73) == index) ++end;
         segment = (SDL_FRect){bar_x(&view, 175 + x), bar_y(&view, 12),
-                              (end - x) * view.k, 3 * view.k};
+                              (end - x) * view.kx, 3 * view.ky};
         HUD_STEP(3);
         if (!color(hud, renderer, index) || !SDL_RenderFillRect(renderer, &segment)) goto error;
         x = end;
@@ -453,7 +474,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
             && (size_t)waypoint->boss_id < state->objects->object_count) {
             const TvObject *boss = &state->objects->objects[waypoint->boss_id];
             if (boss->initial_strength > 0)
-                if (!boss_bar(hud, renderer, view.k, height,
+                if (!boss_bar(hud, renderer, &view, height,
                               fmin(1.0, boss->strength / (double)boss->initial_strength)))
                     goto error;
         }

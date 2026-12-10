@@ -58,6 +58,10 @@ int main(int argc, char **argv)
                               .faces = &face, .face_count = 1};
     hud.bar_width = 320;
     hud.bar_height = 64;
+    /* The stretch presentation keeps the 320x64 layout the pixel checks
+       below expect; the original presentation would map it into the
+       centred 4:3 region of this 320x64 target. */
+    hud.ui_stretch = 1;
     for (i = 0; i < 256; ++i) {
         hud.palette[3 * i] = (unsigned char)i;
         hud.palette[3 * i + 1] = (unsigned char)i;
