@@ -25,7 +25,14 @@ FetchContent_Declare(ncnn
     GIT_REPOSITORY https://github.com/Tencent/ncnn.git
     GIT_TAG 20261020
     GIT_SHALLOW TRUE)
-set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
+# ncnn's Vulkan compute path needs the Vulkan loader at runtime; on macOS
+# that loader (MoltenVK) is not part of the system and the game renders
+# through Metal anyway, so the AI upscaler runs on the CPU there.
+if(APPLE)
+    set(NCNN_VULKAN OFF CACHE BOOL "" FORCE)
+else()
+    set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
+endif()
 set(NCNN_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(NCNN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(NCNN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
