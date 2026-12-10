@@ -169,15 +169,11 @@ jobs:
             mingw-w64-x86_64-ntldd
             zip
 
-      - name: Cache SDL3
-        id: sdl-cache
-        uses: actions/cache@v4
-        with:
-          path: SDL3-install
-          key: SDL3-${{ env.SDL_VERSION }}-mingw64-x86_64
-
       - name: Build and install SDL3
-        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        # Installed into the mingw64 prefix so pkg-config finds sdl3.pc on
+        # its default search path: the msys2 shell does not convert
+        # PKG_CONFIG_PATH for the native Windows pkgconf, and a workspace
+        # path with a drive letter cannot be listed portably there.
         run: |
           curl -fL -o SDL.tar.gz \
             "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
@@ -186,13 +182,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_SHARED=ON -DSDL_STATIC=OFF \
-            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/SDL3-install"
+            -DCMAKE_INSTALL_PREFIX=/mingw64
           cmake --build SDL-build --parallel
           cmake --install SDL-build
 
       - name: Configure and build Velocitor
         run: |
-          export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/SDL3-install/lib/pkgconfig:$PKG_CONFIG_PATH"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           # Two jobs max: the ncnn CPU kernels are multi-gigabyte
           # compilation units and the runner has 7 GB.
