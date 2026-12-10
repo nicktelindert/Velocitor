@@ -5,7 +5,9 @@
 #include "ai_scale.h"
 
 #include <net.h>
+#if NCNN_VULKAN
 #include <gpu.h>
+#endif
 
 #include <new>
 #include <stdio.h>
@@ -32,6 +34,7 @@ static int ai_init(void)
     }
     net = new (std::nothrow) ncnn::Net();
     if (!net) { failed = 1; return 0; }
+#if NCNN_VULKAN
     net->opt.use_vulkan_compute = true;
     ncnn::create_gpu_instance();
     if (ncnn::get_gpu_count() > 0) {
@@ -45,6 +48,13 @@ static int ai_init(void)
         ncnn::destroy_gpu_instance();
         fprintf(stderr, "AI upscaler: no Vulkan device, using the CPU\n");
     }
+#else
+    /* The build has no Vulkan support at all (Apple: the game renders
+       through Metal and the loader is not part of the system): the CPU
+       path runs the inference once per bitmap at load time. */
+    net->opt.use_vulkan_compute = false;
+    fprintf(stderr, "AI upscaler: built without Vulkan, using the CPU\n");
+#endif
     if (net->load_param(AI_MODEL_PARAM) || net->load_model(AI_MODEL_BIN)) {
         fprintf(stderr, "AI upscaler model unavailable (" AI_MODEL_PARAM "); keeping original bitmaps\n");
         delete net;
@@ -173,7 +183,9 @@ void tv_ai_shutdown(void)
         net = NULL;
     }
     if (ready) {
+#if NCNN_VULKAN
         ncnn::destroy_gpu_instance();
+#endif
         ready = 0;
     }
     failed = 0;
