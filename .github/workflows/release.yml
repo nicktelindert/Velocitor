@@ -202,9 +202,15 @@ jobs:
           cp -r assets package/assets
           cp src/version.txt package/version.txt
           # Bundle every non-system DLL dependency (SDL3, openmpt, png and the
-          # MinGW runtime) so the zip runs on a plain Windows install.
-          ntldd -R package/velocitor.exe | awk '{print $3}' | grep '^/mingw64/bin/' \
-            | sort -u | while read -r dll; do cp "$dll" package/; done
+          # MinGW runtime) so the zip runs on a plain Windows install. ntldd
+          # reports Windows paths, so each one goes through cygpath before
+          # the mingw64 match; system DLLs do not match and stay out.
+          ntldd -R package/velocitor.exe | awk '{print $3}' | while read -r dll; do
+            [ -n "$dll" ] || continue
+            dll="$(cygpath -u "$dll" 2>/dev/null)" && case "$dll" in
+              /mingw64/bin/*) cp "$dll" package/ ;;
+            esac
+          done
 
       - name: Create the zip
         run: |
