@@ -5,31 +5,33 @@
 #include "terrain.h"
 #include <SDL3/SDL.h>
 
-/* Original textures remain the handles used by the renderer and its owners. */
+/* Texture settings persistence (the render mode), the indexed-texture
+   upload and the PNG loader. The xBRZ per-texture enhancement is retired:
+   the FSR1 frame upscale is the only scaling path. */
 int tv_texture_init(const char *directory);
 void tv_texture_shutdown(void);
-int tv_texture_enabled(void);
-int tv_texture_available(void);
-int tv_texture_select(int enhanced);
-int tv_texture_disable_enhanced(const char *reason);
-typedef int (*TvTextureProgress)(void *context, size_t current, size_t total);
-int tv_texture_start(SDL_Window *window, TvTextureProgress progress, void *context);
-/* Explicit opt-in; normally called by tv_texture_start after confirmation. */
-int tv_texture_authorize(void);
-unsigned char *tv_texture_enhance(const unsigned char *source, int width, int height,
-                                  const unsigned char palette[768], int masked);
-void tv_texture_fog(const unsigned char *rgba, unsigned char *output, size_t count,
-                     const unsigned char palette[768], const unsigned char remap[256]);
-/* Apply 50% procedural luminance detail to a 256x256 RGBA tile, without inference. */
-int tv_texture_terrain_detail(const TvTerrain *terrain, size_t index, unsigned char *rgba);
-/* Owned 256x256 ClearReality terrain tile, with source joins and 50% material detail. */
-unsigned char *tv_texture_terrain(const TvTerrain *terrain, size_t index);
+/* The render mode (0 = off, 2 = quality, 4 = performance) is the stored
+   setting; the legacy factor values map onto it. The same file carries the
+   UI mode (0 = original, the 4:3-letterboxed front end, 1 = stretch, the
+   per-screen fill) as the second line and the HUD mode (0 = classic, the
+   centred original status bar, 1 = wide, the widescreen atlas HUD) as the
+   third. */
+int tv_render_mode_load(void);
+int tv_ui_mode_load(void);
+int tv_hud_mode_load(void);
+int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode);
+int tv_texture_start(void);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
-                                const unsigned char palette[768], int masked, int wrap);
+                                const unsigned char palette[768], int masked, int mips);
 /* Owned RGBA32 surface decoded from a PNG file, or NULL with a message. */
 SDL_Surface *tv_surface_from_png(const char *path);
-int tv_texture_pair(SDL_Texture *original, SDL_Texture *enhanced);
+/* Identity since the enhanced-texture pairs retired: the original handle is
+   the only texture. The call sites keep documenting the former hook. */
 SDL_Texture *tv_texture_resolve(SDL_Texture *original);
 void tv_texture_destroy(SDL_Texture *original);
+/* Optional profiling timestamps (TV_PROFILE=1) for the waits the bug list
+   tracks: the level load and the shutdown teardown. */
+int tv_texture_profile(void);
+double tv_texture_profile_ms(void);
 
 #endif

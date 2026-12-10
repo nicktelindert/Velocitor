@@ -3,7 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <strings.h>
+#include <SDL3/SDL.h>
 
 enum { PREDICTION_STEPS = 240, PREDICTION_HZ = 60 };
 static const double prediction_margin = .1, prediction_graze_margin = .3;
@@ -284,7 +284,7 @@ int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRou
                 for (size_t i = 0; i < tunnel->portals.count; ++i) {
                     const TvTunnelPortal *candidate = &tunnel->portals.portals[i];
                     if (point->type == 1) {
-                        if (!strcasecmp(point->destination, candidate->level)) {
+                        if (!SDL_strcasecmp(point->destination, candidate->level)) {
                             pilot->portal_index = i;
                             break;
                         }
@@ -292,7 +292,7 @@ int tv_test_pilot_step(TvTestPilot *pilot, const TvMission *mission, const TvRou
                         int changes_route = 0;
                         for (size_t j = 0; j < mission->waypoint_count; ++j) {
                             if (mission->waypoints[j].type == 1
-                                && !strcasecmp(mission->waypoints[j].destination, candidate->level)) {
+                                && !SDL_strcasecmp(mission->waypoints[j].destination, candidate->level)) {
                                 changes_route = j + 1 != route->waypoint;
                                 break;
                             }

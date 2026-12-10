@@ -1,13 +1,14 @@
 name: Release
 
-# Runs when a tag is pushed (typically tagging the tip of main). The tag is
-# written into src/version.txt and committed back to main, the project is
-# built, packaged as an AppImage and the AppImage is attached to a GitHub
-# release named after the tag.
+# Builds the release archives. A pushed tag is written into src/version.txt,
+# committed back to main and the archives attach to a GitHub release named
+# after the tag. workflow_dispatch builds the same archives as test artifacts
+# without creating a release.
 on:
   push:
     tags:
       - '*'
+  workflow_dispatch: {}
 
 permissions:
   contents: write
@@ -18,33 +19,52 @@ env:
   SDL_VERSION: 3.4.0
 
 jobs:
-  appimage:
-    name: Build and publish the AppImage
+  version:
+    name: Resolve the release version
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Check out the tagged commit
+      - name: Check out the commit
         uses: actions/checkout@v4
 
-      - name: Write the tag into version.txt and commit it to main
+      - name: Resolve the version and tag it into main
+        id: version
         run: |
-          VERSION="${GITHUB_REF_NAME}"
-          echo "${VERSION}" > src/version.txt
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/version.txt
-          if git diff --cached --quiet; then
-            echo "src/version.txt already contains ${VERSION}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+            echo "${VERSION}" > src/version.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add src/version.txt
+            if git diff --cached --quiet; then
+              echo "src/version.txt already contains ${VERSION}"
+            else
+              git commit -m "Set version to ${VERSION}"
+              git push origin HEAD:main
+            fi
           else
-            git commit -m "Set version to ${VERSION}"
-            git push origin HEAD:main
+            VERSION="$(tr -d ' \r\n' < src/version.txt)"
           fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  appimage:
+    name: Build the Linux AppImage
+    runs-on: ubuntu-24.04
+    needs: version
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Write the version into version.txt
+        run: echo "${{ needs.version.outputs.version }}" > src/version.txt
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config file \
-            libopenmpt-dev libfreetype-dev libpng-dev libvulkan-dev glslang-tools \
+            libopenmpt-dev libpng-dev glslang-tools \
             libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxss-dev libxtst-dev libxrender-dev libxinerama-dev \
             libxkbcommon-dev \
@@ -81,7 +101,9 @@ jobs:
       - name: Configure and build Velocitor
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --parallel
+          # Two jobs max: the ncnn CPU kernels are multi-gigabyte
+          # compilation units and the runner has 7 GB.
+          cmake --build build --parallel 2
 
       - name: Assemble the AppDir
         run: |
@@ -91,39 +113,21 @@ jobs:
           cp src/version.txt AppDir/usr/bin/version.txt
           install -m 755 packaging/AppRun AppDir/AppRun
 
-      # Bundles the optional AI upscaling component so enhanced textures work
-      # out of the box. tools/install_ai.cmake verifies the pinned Upscayl
-      # runtime (AGPL-3.0) and ClearRealityV1 model (Apache-2.0 per the
-      # author's model card) and converts the model with pnnx. The game still
-      # asks for consent at startup. See THIRD_PARTY_NOTICES.md first.
-      - name: Bundle the AI upscaling component
-        run: |
-          curl -fL -o pnnx.zip \
-            "https://github.com/pnnx/pnnx/releases/download/${PNNX_VERSION}/pnnx-${PNNX_VERSION}-linux.zip"
-          unzip -q pnnx.zip
-          chmod +x "pnnx-${PNNX_VERSION}-linux/pnnx"
-          curl -fL -o upscayl.zip \
-            "https://github.com/upscayl/upscayl-ncnn/releases/download/20251207-174704/upscayl-bin-20251207-174704-linux.zip"
-          cmake -DARCHIVE=upscayl.zip \
-            -DPNNX="$PWD/pnnx-${PNNX_VERSION}-linux/pnnx" \
-            -DDESTINATION="$PWD/AppDir" \
-            -P tools/install_ai.cmake
-        env:
-          PNNX_VERSION: 20261020
-
       - name: Build the AppImage
         run: |
           mkdir .tools
           curl -fL -o .tools/linuxdeploy.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x .tools/linuxdeploy.AppImage
-          VERSION="${GITHUB_REF_NAME}" .tools/linuxdeploy.AppImage --appimage-extract-and-run \
+          VERSION="${{ needs.version.outputs.version }}"
+          VERSION="${VERSION//./}" VERSION_PLAIN="${VERSION}" .tools/linuxdeploy.AppImage \
+            --appimage-extract-and-run \
             --appdir AppDir \
             -e build/velocitor \
             -d packaging/velocitor.desktop \
             -i packaging/velocitor.png \
             --output appimage
-          APPIMAGE_NAME="velocitor-${GITHUB_REF_NAME//./}.appimage"
+          APPIMAGE_NAME="velocitor-${VERSION//./}.appimage"
           mv ./*.AppImage "${APPIMAGE_NAME}"
           echo "APPIMAGE_NAME=${APPIMAGE_NAME}" >> "$GITHUB_ENV"
 
@@ -133,10 +137,243 @@ jobs:
           name: ${{ env.APPIMAGE_NAME }}
           path: ${{ env.APPIMAGE_NAME }}
 
-      - name: Create the release and attach the AppImage
+  windows-x64:
+    name: Build the Windows x64 zip
+    runs-on: windows-latest
+    needs: version
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Write the version into version.txt
+        run: echo "${{ needs.version.outputs.version }}" > src/version.txt
+
+      - name: Set up the MinGW64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-libpng
+            mingw-w64-x86_64-libopenmpt
+            mingw-w64-x86_64-glslang
+            ntldd
+            zip
+
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: SDL3-install
+          key: SDL3-${{ env.SDL_VERSION }}-mingw64-x86_64
+
+      - name: Build and install SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
         run: |
-          gh release create "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" \
+          curl -fL -o SDL.tar.gz \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          tar xzf SDL.tar.gz
+          cmake -S "SDL3-${SDL_VERSION}" -B SDL-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/SDL3-install"
+          cmake --build SDL-build --parallel
+          cmake --install SDL-build
+
+      - name: Configure and build Velocitor
+        run: |
+          export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/SDL3-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          # Two jobs max: the ncnn CPU kernels are multi-gigabyte
+          # compilation units and the runner has 7 GB.
+          cmake --build build --parallel 2
+
+      - name: Assemble the package
+        run: |
+          mkdir -p package
+          cp build/velocitor.exe package/
+          cp -r assets package/assets
+          cp src/version.txt package/version.txt
+          # Bundle every non-system DLL dependency (SDL3, openmpt, png and the
+          # MinGW runtime) so the zip runs on a plain Windows install.
+          ntldd -R package/velocitor.exe | awk '{print $3}' | grep '^/mingw64/bin/' \
+            | sort -u | while read -r dll; do cp "$dll" package/; done
+
+      - name: Create the zip
+        run: |
+          cd package
+          zip -r "../velocitor-${{ needs.version.outputs.version }}-windows-x64.zip" .
+
+      - name: Upload the zip as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: velocitor-${{ needs.version.outputs.version }}-windows-x64-zip
+          path: velocitor-*-windows-x64.zip
+
+  macos:
+    name: Build the macOS app bundle
+    runs-on: macos-latest
+    needs: version
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Write the version into version.txt
+        run: echo "${{ needs.version.outputs.version }}" > src/version.txt
+
+      - name: Install build dependencies
+        run: |
+          brew update
+          brew install cmake ninja pkg-config libopenmpt libpng glslang spirv-cross
+
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: SDL3-install
+          key: SDL3-${{ env.SDL_VERSION }}-macos-arm64
+
+      - name: Build and install SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fL -o SDL.tar.gz \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          tar xzf SDL.tar.gz
+          cmake -S "SDL3-${SDL_VERSION}" -B SDL-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/SDL3-install"
+          cmake --build SDL-build --parallel
+          cmake --install SDL-build
+
+      - name: Configure and build Velocitor
+        run: |
+          export PKG_CONFIG_PATH="$PWD/SDL3-install/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig"
+          # spirv-cross turns the SPIR-V into Metal source; the CMake build
+          # picks it up and compiles tvgpu with TV_ENABLE_MSL_SHADERS.
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          # Two jobs max: the ncnn CPU kernels are multi-gigabyte
+          # compilation units and the runner has 7 GB.
+          cmake --build build --parallel 2
+
+      - name: Assemble Velocitor.app
+        run: |
+          APP="Velocitor.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
+          cp build/velocitor "$APP/Contents/MacOS/velocitor-bin"
+          cp -r assets "$APP/Contents/Resources/assets"
+          cp src/version.txt "$APP/Contents/Resources/version.txt"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>velocitor</string>
+            <key>CFBundleIdentifier</key><string>nl.velocitor.terminalvelocity</string>
+            <key>CFBundleName</key><string>Velocitor</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${{ needs.version.outputs.version }}</string>
+            <key>CFBundleVersion</key><string>${{ needs.version.outputs.version }}</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          cat > "$APP/Contents/MacOS/velocitor" <<'LAUNCHER'
+          #!/bin/sh
+          # Locate the game data: $VELOCITOR_TV_DIR, or TV/ next to the app.
+          # The engine resolves TV/CDROM.POD relative to the working directory.
+          dir="${VELOCITOR_TV_DIR:-}"
+          if [ -z "$dir" ]; then
+            base="$(cd "$(dirname "$0")/../.." && pwd)"
+            if [ -d "$base/TV" ]; then dir="$base/TV"; fi
+          fi
+          if [ -n "$dir" ]; then
+            cd "$dir" || exit 1
+          fi
+          exec "$(dirname "$0")/velocitor-bin" "$@"
+          LAUNCHER
+          chmod 755 "$APP/Contents/MacOS/velocitor"
+
+      - name: Embed the dynamic libraries
+        run: |
+          APP="Velocitor.app"
+          BIN="$APP/Contents/MacOS/velocitor-bin"
+          FRAMEWORKS="$APP/Contents/Frameworks"
+          copy_dylib() {
+            local name
+            name="$(basename "$1")"
+            [ -f "$FRAMEWORKS/$name" ] && return 0
+            cp "$1" "$FRAMEWORKS/$name"
+            otool -L "$FRAMEWORKS/$name" | awk 'NR>1 {print $1}' | while read -r dep; do
+              case "$dep" in
+                /usr/lib/*|/System/*|@*) ;;
+                *) copy_dylib "$dep" ;;
+              esac
+            done
+          }
+          otool -L "$BIN" | awk 'NR>1 {print $1}' | while read -r lib; do
+            case "$lib" in
+              /usr/lib/*|/System/*|@*) ;;
+              *) copy_dylib "$lib" ;;
+            esac
+          done
+          # Rewrite the load paths: the binary and every embedded dylib point
+          # at the bundled copies instead of Homebrew or the SDL3 prefix.
+          otool -L "$BIN" | awk 'NR>1 {print $1}' | while read -r lib; do
+            case "$lib" in
+              /usr/lib/*|/System/*|@*) ;;
+              *) install_name_tool -change "$lib" "@executable_path/../Frameworks/$(basename "$lib")" "$BIN" ;;
+            esac
+          done
+          for embedded in "$FRAMEWORKS"/*; do
+            name="$(basename "$embedded")"
+            install_name_tool -id "@executable_path/../Frameworks/$name" "$embedded"
+            otool -L "$embedded" | awk 'NR>1 {print $1}' | while read -r dep; do
+              case "$dep" in
+                /usr/lib/*|/System/*|@*) ;;
+                *) install_name_tool -change "$dep" "@executable_path/../Frameworks/$(basename "$dep")" "$embedded" ;;
+              esac
+            done
+          done
+
+      - name: Ad-hoc code-sign the bundle
+        run: codesign --force --deep -s - Velocitor.app
+
+      - name: Create the zip
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          zip -r -y "velocitor-${VERSION}-macos-arm64.zip" Velocitor.app
+
+      - name: Upload the zip as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: velocitor-${{ needs.version.outputs.version }}-macos-arm64-zip
+          path: velocitor-*-macos-arm64.zip
+
+  release:
+    name: Publish the release archives
+    runs-on: ubuntu-24.04
+    needs: [appimage, windows-x64, macos]
+    if: github.ref_type == 'tag'
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release and attach the archives
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "${GITHUB_REF_NAME}" --generate-notes \
-            || gh release upload "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" --clobber
+            || gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}

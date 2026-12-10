@@ -43,6 +43,9 @@ int main(int argc, char **argv)
     notice.checkpoint = make_message(renderer, "Checkpoint", glyphs, font, palette, &notice.checkpoint_width);
     CHECK(notice.target && notice.checkpoint);
     CHECK(notice.target_width == 16 && notice.checkpoint_width == 10);
+    /* The stretch presentation keeps the banner placement the pixel checks
+       below expect on this 320x200 target. */
+    notice.ui_stretch = 1;
     CHECK(SDL_SetRenderDrawColor(renderer, 100, 110, 120, 255));
     CHECK(SDL_RenderClear(renderer));
     CHECK(tv_notice_draw(&notice, renderer, TV_ROUTE_TARGET_DESTROYED));
@@ -68,6 +71,9 @@ int main(int argc, char **argv)
         CHECK(real != NULL && real->target_width == 194 && real->checkpoint_width == 121);
         CHECK(real->complete && real->complete_width > 100 && real->complete_width < 320);
         CHECK(real->boss && real->boss_ahead);
+        /* The stretch presentation keeps the banner placement the pixel
+           checks below expect on this 320x200 target. */
+        tv_notice_set_ui_stretch(real, 1);
         CHECK(tv_notice_draw(real, renderer, TV_ROUTE_BOSS_DESTROYED));
         CHECK(tv_notice_draw(real, renderer, TV_ROUTE_BOSS_AHEAD));
         CHECK(tv_notice_draw(real, renderer, TV_ROUTE_MISSION_COMPLETE));

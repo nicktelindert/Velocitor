@@ -2,20 +2,16 @@
 
 **Velocitor** brings the 1995 game **Terminal Velocity** to modern systems.
 Fly over alien worlds, fight enemy aircraft, destroy mission targets and explore
-underground tunnels, with a refreshed interface and optional enhanced textures.
+underground tunnels, with improvements for modern hardware.
 
-This is an independent, open-source project, not an official release or a
-product endorsed by the original game's rights holders.
 
-## Gameplay
+## Gameplay(old release)
 
 [Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=ljVVhmUBPt8&list=PLdHwmn0dPJMU).
 
 ## Screenshots
 
-Captured with optional Enhanced textures enabled. Select an image to view it
-at full size. The first row shows third-person view; the second shows cockpit
-view.
+*Old builds, will add new screenshots soon
 
 | Arctic | Alien | Lava |
 | --- | --- | --- |
@@ -57,7 +53,7 @@ Your aircraft moves forward automatically.
 | C | Switch cockpit / third-person view |
 | X | Toggle the flight sight |
 | F1 | Open controls and pause flight |
-| F6 | Switch Original / Enhanced textures, when available |
+| F5 / F6 | Step the texture scaling down / up (1x, 2x, 4x, 6x) |
 | F7 | Switch rounded / original terrain |
 | Esc | Open the return-to-menu confirmation |
 | Q | Quit immediately during flight |
@@ -67,48 +63,44 @@ Follow the highlighted navigation marker and mission messages to find your
 objectives. Keep an eye on shields, ammunition and afterburner fuel.
 If your shields run out, **Game Over** lets you retry the level.
 
-## Options and enhanced textures
+##  Wide screen HUD
 
-**Options** lets you adjust music and sound effects separately, switch between
-fullscreen and windowed play, and select **Original** or **Enhanced** textures.
+I added a wide screen HUD which is the default, the original HUD can be enabled in the option menu.
 
-Original textures work without additional downloads. Enhanced textures use an
-optional AI enhancement component, which is already included in the release
-AppImage; the game asks for your permission before using it. When building
-from source, install the component yourself with the
-[technical notes](TECHNICAL.md). Processing happens on your own computer;
-game textures are not uploaded. First-time preparation can take several
-minutes and can be cancelled. Your original game files are never modified.
+## AI upscaling only used for UI elements
 
-The texture choice is remembered between launches. Other options currently last
-only for the running session.
+We only upscale original artwork with some help of AI but keep the menu system 4/3.
+A stretch option is available. 
+
+## Performance and Quality based upscaling
+
+We added a FSR based upscaling combined met MSAA and Anisotropic filtering instead of AI upscaling.
+The results are less spectacular but this avoid AI hallucination and reduces system requirements as AI upscaling for everything is way too heavy.
+I use the original game data for everything except for explosions and some game effects.
+
+## Optimized rendering paths 
+
+Way higher FPS 
+
+## Multiplatform
+
+Added experimental Windows and macOS builds.
+
 
 ## Work in progress
-
-Velocitor is still in active development. Flight, combat, tunnels and campaign
-progression are available, but a complete campaign playthrough has **not yet
-been verified**. Enemy behavior, boss fights and some visuals still differ from
-the original game.
-
-I am still experimenting with how i want the game to work and look. For the first versions i replaced the menu with a more modern look.
-With the new version i used a modified version of the original menu but upscaled for higher resolutions. 
-The original explosions are replaced with explosions i created with blender. 
-I now only use my own particle system for the shooting effect but the original explosions for now.
 
 **Saving, loading saved games and high scores are not available yet.**
 Returning to the menu lets you resume the current flight, but closing the game
 ends that session.
+**A complete playthrough is not yet tested!** 
 
-When reporting a problem, include the episode and level, what happened, and
-whether you used Original or Enhanced textures. Screenshots or a short video
-are helpful.
 
 ## License
 
 Velocitor's own code, including the re-implementation of Photex, is available under the
-[MIT License](LICENSE). Original Terminal Velocity content remains the property
+[GNU GPL-3.0](LICENSE). Original Terminal Velocity content remains the property
 of its respective rights holders and is not covered by this license.
-External software and AI models have their own terms; see
+External software has its own terms; see
 [third-party licenses](THIRD_PARTY_NOTICES.md).
 
 For building, testing and optional component setup, see the short

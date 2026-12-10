@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <SDL3/SDL.h>
 
 void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_palette[256 * 3])
 {
@@ -95,14 +96,44 @@ static double cubic(double a, double b, double c, double d, double t)
                                         + t * (3 * (b - c) + d - a)));
 }
 
+/* Ground texture families that form rolling natural terrain: arctic MARK,
+   canyon CANYON, lava LAVA, wetland TEXT, asteroid ASTRO, the desert
+   GOODSAND ground and the organic GBUBBLE mine ground. Every other texture
+   marks constructed ground - base floors, pads, roads, walls, tunnel holes -
+   which must keep its original shape so structures and cave entrances sit
+   exactly where the original data puts them. Unknown textures stay
+   unrounded: missing a natural tile only costs some smoothing, while
+   rounding a constructed tile would visibly deform structures. */
+static int texture_series(const char *name, const char *prefix)
+{
+    size_t length = strlen(prefix);
+    if (SDL_strncasecmp(name, prefix, length)) return 0;
+    name += length;
+    if (*name < '0' || *name > '9') return 0;
+    while (*name >= '0' && *name <= '9') ++name;
+    return !SDL_strcasecmp(name, ".RAW");
+}
+
+static int natural_ground_texture(const char *name)
+{
+    if (!SDL_strncasecmp(name, "ART\\", 4)) name += 4;
+    return texture_series(name, "MARK") || texture_series(name, "CANYON")
+        || texture_series(name, "LAVA") || texture_series(name, "TEXT")
+        || texture_series(name, "ASTRO")
+        || !SDL_strcasecmp(name, "GOODSAND.RAW") || !SDL_strcasecmp(name, "GBUBBLE.RAW");
+}
+
 int tv_terrain_smooth(TvTerrain *terrain)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
+    unsigned char natural[TV_MAX_TEXTURES] = {0};
     if (!terrain || terrain->smooth_heights) {
         fprintf(stderr, "Invalid smooth terrain initialization\n"); return 0;
     }
     float *heights = malloc((size_t)size * size * sizeof(*heights));
     if (!heights) { fprintf(stderr, "Cannot allocate smooth terrain\n"); return 0; }
+    for (size_t i = 0; i < terrain->texture_count && i < TV_MAX_TEXTURES; ++i)
+        natural[i] = (unsigned char)natural_ground_texture(terrain->texture_names[i]);
     for (unsigned z = 0; z < size; ++z) for (unsigned x = 0; x < size; ++x) {
         int ix = (int)(x / TV_TERRAIN_SUBDIVISIONS), iz = (int)(z / TV_TERRAIN_SUBDIVISIONS);
         double fx = (x % TV_TERRAIN_SUBDIVISIONS) / (double)TV_TERRAIN_SUBDIVISIONS;
@@ -117,7 +148,19 @@ int tv_terrain_smooth(TvTerrain *terrain)
         }
         double low = fmin(fmin(corners[0], corners[1]), fmin(corners[2], corners[3]));
         double high = fmax(fmax(corners[0], corners[1]), fmax(corners[2], corners[3]));
-        heights[(size_t)z * size + x] = (float)fmax(low, fmin(high, cubic(rows[0], rows[1], rows[2], rows[3], fz)));
+        double value = fmax(low, fmin(high, cubic(rows[0], rows[1], rows[2], rows[3], fz)));
+        if (!natural[terrain->tiles[iz * TV_MAP_SIZE + ix]]) {
+            /* Constructed ground keeps the original surface: the same
+               two-triangle facet shape the unrounded terrain renders and
+               collides with. */
+            if (fx + fz <= 1.0)
+                value = corners[0] + fx * (corners[1] - corners[0])
+                    + fz * (corners[2] - corners[0]);
+            else
+                value = corners[3] + (1.0 - fz) * (corners[1] - corners[3])
+                    + (1.0 - fx) * (corners[2] - corners[3]);
+        }
+        heights[(size_t)z * size + x] = (float)value;
     }
     terrain->smooth_heights = heights;
     terrain->smooth_enabled = 1;

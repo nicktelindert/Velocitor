@@ -1,6 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include "test_recording.h"
 
+#ifndef _WIN32
+
+/* The recorder drives ffmpeg through a pipe with POSIX process control; the
+   Windows build below compiles a stub instead so velocitor_check links. */
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -8,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
+#include <SDL3/SDL.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -164,7 +169,7 @@ TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *render
     r->renderer = renderer;
     r->audio = audio;
     size_t output_length = strlen(output);
-    if (output_length < 5 || strcasecmp(output + output_length - 5, ".webm")) {
+    if (output_length < 5 || SDL_strcasecmp(output + output_length - 5, ".webm")) {
         fprintf(stderr, "Video output must have a .webm extension: %s\n", output); goto fail;
     }
     if (lstat(output, &existing) == 0) {
@@ -404,3 +409,40 @@ int tv_test_recording_close(TvTestRecording *r)
     discard(r, ok);
     return ok;
 }
+
+#else /* _WIN32 */
+
+TvTestRecording *tv_test_recording_open(const char *output, SDL_Renderer *renderer, TvAudio *audio,
+                                        int interactive)
+{
+    (void)output; (void)renderer; (void)audio; (void)interactive;
+    fprintf(stderr, "Video recording is not supported on this platform\n");
+    return NULL;
+}
+
+int tv_test_recording_frame(TvTestRecording *recording)
+{
+    (void)recording;
+    return 1;
+}
+
+void tv_test_recording_wait(TvTestRecording *recording)
+{
+    (void)recording;
+}
+
+int tv_test_recording_movie(TvTestRecording *recording, TvMovie *movie, int volume,
+                            long *frames, long frame_limit)
+{
+    (void)recording; (void)movie; (void)volume; (void)frames; (void)frame_limit;
+    fprintf(stderr, "Video recording is not supported on this platform\n");
+    return 0;
+}
+
+int tv_test_recording_close(TvTestRecording *recording)
+{
+    (void)recording;
+    return 1;
+}
+
+#endif

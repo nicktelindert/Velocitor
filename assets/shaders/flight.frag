@@ -10,6 +10,10 @@ layout(location = 5) in vec3 view;
 layout(location = 6) flat in float ao_receiver;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 normal;
+/* The window-space depth as a colour output: the AO and fog passes sample
+   this instead of the depth texture, which cannot be sampled when the
+   scene targets are multisample. */
+layout(location = 2) out float depth_out;
 
 void main()
 {
@@ -20,6 +24,8 @@ void main()
     normal = vec4(n, ao_receiver);
     color = texture(image, affine > 0.5 ? affine_uv : uv) * tint;
     if (color.a == 0.0) discard;
-    gl_FragDepth = any(notEqual(plane, vec3(0.0)))
+    float depth = any(notEqual(plane, vec3(0.0)))
         ? dot(plane, vec3(gl_FragCoord.xy, 1.0)) : gl_FragCoord.z;
+    gl_FragDepth = depth;
+    depth_out = depth;
 }

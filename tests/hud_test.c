@@ -1,236 +1,137 @@
-#include <SDL3/SDL_main.h>
 #include "render_readback.h"
 #include "../src/TV/ui/hud.c"
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; \
 } } while (0)
 
-static int snapshot(SDL_Renderer *renderer, const TvHudState *state, unsigned char *pixels, int width)
-{
-    return SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
-        && tv_hud_draw(renderer, state)
-        && tv_render_read_rgba(renderer, NULL, pixels, width * 4);
-}
-
-static size_t differences(const unsigned char *a, const unsigned char *b, int width,
-                          SDL_FRect r, float scale)
-{
-    int x, y;
-    size_t count = 0;
-    for (y = (int)(r.y * scale); y < (int)((r.y + r.h) * scale); ++y)
-        for (x = (int)(r.x * scale); x < (int)((r.x + r.w) * scale); ++x)
-            if (memcmp(a + 4 * ((size_t)y * width + x), b + 4 * ((size_t)y * width + x), 4)) ++count;
-    return count;
-}
-
-static int overlaps(SDL_FRect a, SDL_FRect b)
-{
-    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-}
-
-static int check_size(int width, int height, int real_data)
-{
-    SDL_Surface *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
-    SDL_Renderer *renderer;
-    TvHudLayout layout = tv_hud_layout(width, height);
-    SDL_FRect panels[] = {layout.vitals, layout.radar, layout.weapon, layout.navigation};
-    SDL_FRect center = {layout.width * .4f, layout.height * .3f, layout.width * .2f, layout.height * .4f};
-    TvPlayerHealth health = {.shields = 65535};
-    TvFlightCamera player = {.y = 1};
-    TvObjectDefinition def = {.logic = 7, .description = "Bunker"};
-    TvObject object = {.strength = 1, .x = 1048576};
-    TvObjects objects = {.definitions = &def, .definition_count = 1, .objects = &object, .object_count = 1};
-    int32_t id = 0;
-    TvWaypoint waypoint = {.target_ids = &id, .target_count = 1};
-    TvMission mission = {.waypoints = &waypoint, .waypoint_count = 1};
-    TvFighter fighter = {.enabled = 1, .x = 1, .y = 2};
-    TvAfterburner boost = {.fuel = 120};
-    TvPlayerWeapon weapon = {0};
-    TvHudState state = {.health = &health, .player = &player, .objects = &objects, .mission = &mission,
-                        .fighters = &fighter, .afterburner = &boost, .weapon = &weapon};
-    unsigned char *a = malloc((size_t)width * height * 4), *b = malloc((size_t)width * height * 4);
-    float sx, sy;
-    size_t i, j;
-    CHECK(surface && a && b);
-    renderer = SDL_CreateSoftwareRenderer(surface);
-    CHECK(renderer);
-    for (i = 0; i < 4; ++i) {
-        CHECK(panels[i].x >= 0 && panels[i].y >= 0);
-        CHECK(panels[i].x + panels[i].w <= layout.width);
-        CHECK(panels[i].y + panels[i].h <= layout.height);
-        CHECK(!overlaps(panels[i], center));
-        for (j = i + 1; j < 4; ++j) CHECK(!overlaps(panels[i], panels[j]));
-    }
-    CHECK(layout.radar.w == layout.radar.h);
-    CHECK(fabs((layout.radar.x + layout.radar.w + 20) * layout.scale - width) < .01);
-    CHECK(fabs((layout.weapon.y + layout.weapon.h + 20) * layout.scale - height) < .01);
-    CHECK(snapshot(renderer, &state, a, width));
-    {
-        static const char *codes[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
-        SDL_FRect label = {layout.navigation.x + 24, layout.navigation.y + 49, 196, 10};
-        size_t type;
-        for (type = 0; type < 9; ++type) {
-            const char *expected = type < 7 ? codes[type] : type == 7 ? "---" : "XIT";
-            waypoint.type = type < 8 ? (int)type : 0;
-            state.tunnel_active = type == 8;
-            CHECK(snapshot(renderer, &state, a, width));
-            CHECK(SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255));
-            CHECK(SDL_RenderClear(renderer));
-            CHECK(SDL_SetRenderScale(renderer, layout.scale, layout.scale));
-            CHECK(text(renderer, label.x, label.y, 2, expected, green));
-            CHECK(SDL_SetRenderScale(renderer, 1, 1));
-            CHECK(tv_render_read_rgba(renderer, NULL, b, width * 4));
-            CHECK(differences(a, b, width, label, layout.scale) == 0);
-        }
-        waypoint.type = 0;
-        state.tunnel_active = 0;
-        CHECK(snapshot(renderer, &state, a, width));
-    }
-    CHECK(SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255) && SDL_RenderClear(renderer));
-    CHECK(SDL_SetRenderScale(renderer, layout.scale, layout.scale));
-    CHECK(text(renderer, layout.navigation.x + 24, layout.navigation.y + 76, 2, "DIST 16", green));
-    CHECK(SDL_SetRenderScale(renderer, 1, 1));
-    CHECK(tv_render_read_rgba(renderer, NULL, b, width * 4));
-    CHECK(differences(a, b, width, (SDL_FRect){layout.navigation.x + 24, layout.navigation.y + 76, 180, 10},
-                      layout.scale) == 0);
-    boost.fuel = 60;
-    CHECK(snapshot(renderer, &state, b, width));
-    CHECK(differences(a, b, width, layout.vitals, layout.scale) > 20);
-    fighter.z = 1; player.yaw = 1.5707963267948966;
-    health.shields = 24000; boost.active = 1;
-    weapon.selected = TV_GUN_ION; weapon.ion_ammo = 100;
-    CHECK(snapshot(renderer, &state, b, width));
-    CHECK(differences(a, b, width, layout.vitals, layout.scale) > 100);
-    CHECK(differences(a, b, width, layout.weapon, layout.scale) > 30);
-    CHECK(differences(a, b, width, layout.navigation, layout.scale) > 5);
-    CHECK(differences(a, b, width, layout.radar, layout.scale) > 5);
-    CHECK(differences(a, b, width, center, layout.scale) == 0);
-    {
-        int x, y;
-        for (y = (int)(center.y * layout.scale); y < (int)((center.y + center.h) * layout.scale); ++y)
-            for (x = (int)(center.x * layout.scale); x < (int)((center.x + center.w) * layout.scale); ++x) {
-                size_t p = 4 * ((size_t)y * width + x);
-                CHECK(b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 0);
-            }
-    }
-    weapon.ion_ammo = 200;
-    CHECK(snapshot(renderer, &state, a, width));
-    CHECK(differences(a, b, width, layout.weapon, layout.scale) > 5);
-    state.waypoint = mission.waypoint_count;
-    CHECK(snapshot(renderer, &state, a, width));
-    fighter.z = 2;
-    CHECK(snapshot(renderer, &state, b, width));
-    CHECK(differences(a, b, width, layout.radar, layout.scale) > 5);
-    state.waypoint = 0;
-    /* A wrapped target to starboard must light the right edge, not the top. */
-    player.yaw = 0; player.x = 255.9; fighter.x = .1; fighter.z = 0;
-    CHECK(snapshot(renderer, &state, a, width));
-    {
-        float cx = layout.radar.x + layout.radar.w / 2, cy = layout.radar.y + layout.radar.h / 2;
-        SDL_Rect point = {(int)((cx + layout.radar.w / 2 - 24) * layout.scale), (int)(cy * layout.scale), 1, 1};
-        unsigned char pixel[4];
-        CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
-        CHECK(pixel[0] == target_red.r && pixel[1] == target_red.g && pixel[2] == target_red.b);
-    }
-    player.x = 0;
-    /* Static mission targets also get a red direction dot outside contact range. */
-    def.logic = 0; state.fighters = NULL; object.x = 20 * 1048576;
-    CHECK(snapshot(renderer, &state, a, width));
-    {
-        float cx = layout.radar.x + layout.radar.w / 2, cy = layout.radar.y + layout.radar.h / 2;
-        SDL_Rect point = {(int)((cx + layout.radar.w / 2 - 24) * layout.scale), (int)(cy * layout.scale), 1, 1};
-        unsigned char pixel[4];
-        CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
-        CHECK(pixel[0] == target_red.r && pixel[1] == target_red.g && pixel[2] == target_red.b);
-        object.destroyed = 1;
-        CHECK(snapshot(renderer, &state, b, width));
-        CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
-        CHECK(pixel[0] != target_red.r);
-        object.destroyed = 0;
-    }
-    state.fighters = &fighter; def.logic = 7; object.x = 1048576;
-    state.tunnel_active = 1; state.tunnel_exit_x = 1; state.tunnel_exit_z = 20;
-    CHECK(snapshot(renderer, &state, a, width));
-    player.z = 8;
-    CHECK(snapshot(renderer, &state, b, width));
-    CHECK(differences(a, b, width, layout.navigation, layout.scale) > 5);
-    state.tunnel_active = 0; player.z = 0;
-    object.strength = 0;
-    CHECK(snapshot(renderer, &state, a, width));
-    object.strength = 1;
-    CHECK(snapshot(renderer, &state, b, width));
-    CHECK(differences(a, b, width, layout.navigation, layout.scale) > 5);
-    id = -1;
-    CHECK(snapshot(renderer, &state, a, width));
-    CHECK(differences(a, b, width, layout.navigation, layout.scale) > 5);
-    id = 0;
-    CHECK(tv_hud_draw_fps(renderer, 123));
-    CHECK(tv_render_read_rgba(renderer, NULL, a, width * 4));
-    CHECK(tv_hud_draw_fps(renderer, 456));
-    CHECK(tv_render_read_rgba(renderer, NULL, b, width * 4));
-    {
-        size_t changed = differences(a, b, width, (SDL_FRect){0, layout.height - 35, layout.width, 35}, layout.scale);
-        printf("HUD %dx%d: %zu changed FPS pixels\n", width, height, changed);
-        CHECK(changed > 5);
-    }
-    CHECK(differences(a, b, width, layout.navigation, layout.scale) == 0);
-    {
-        SDL_FRect gauge = {layout.width / 2 - 162, layout.height - 78, 324, 42};
-        waypoint.type = 5; waypoint.target_count = 0; waypoint.boss_id = 0;
-        object.initial_strength = object.strength = 100;
-        CHECK(snapshot(renderer, &state, a, width));
-        object.strength = 50;
-        CHECK(snapshot(renderer, &state, b, width));
-        CHECK(differences(a, b, width, gauge, layout.scale) > 20);
-        state.tunnel_active = 1;
-        CHECK(snapshot(renderer, &state, a, width));
-        CHECK(differences(a, b, width, gauge, layout.scale) > 20);
-        state.tunnel_active = 0; waypoint.type = 0; waypoint.target_count = 1;
-        object.initial_strength = 0; object.strength = 1;
-    }
-    CHECK(SDL_SetRenderScale(renderer, 1.25f, 1.5f));
-    CHECK(tv_hud_draw(renderer, &state));
-    SDL_GetRenderScale(renderer, &sx, &sy);
-    CHECK(sx == 1.25f && sy == 1.5f);
-    CHECK(tv_hud_draw_fps(renderer, 500));
-    SDL_GetRenderScale(renderer, &sx, &sy);
-    CHECK(sx == 1.25f && sy == 1.5f);
-    CHECK(SDL_SetRenderScale(renderer, 1, 1));
-    {
-        char count[16];
-        count_label(count, sizeof(count), 120); CHECK(!strcmp(count, "120"));
-        count_label(count, sizeof(count), 1200); CHECK(!strcmp(count, "1K"));
-        count_label(count, sizeof(count), INT32_MAX); CHECK(!strcmp(count, "2.1G"));
-    }
-    if (real_data) {
-        TvMission original = {0};
-        TvObjects original_objects = {0};
-        CHECK(tv_mission_load("TV/CDROM.POD", "ARTIC.LVL", &original));
-        CHECK(tv_objects_load("TV/CDROM.POD", "ARTIC.LVL", &original_objects));
-        state.mission = &original; state.objects = &original_objects; state.fighters = NULL;
-        for (i = 0; i < original.waypoint_count; ++i) {
-            state.waypoint = i;
-            CHECK(snapshot(renderer, &state, a, width));
-        }
-        tv_objects_free(&original_objects);
-        tv_mission_free(&original);
-    }
-    free(a); free(b);
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroySurface(surface);
-    return 0;
-}
-
 int main(int argc, char **argv)
 {
-    const int sizes[][2] = {{1024, 768}, {1920, 1080}, {1280, 800}, {2560, 1080}, {640, 480}, {3840, 2160}};
-    size_t i;
-    CHECK(SDL_Init(SDL_INIT_VIDEO));
-    CHECK(fabs(wrap_delta(255.9 - .1) + .2) < 1e-10);
-    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
-        CHECK(check_size(sizes[i][0], sizes[i][1], argc > 1 && strcmp(argv[1], "--real-data") == 0) == 0);
+    SDL_Surface *surface, *bar;
+    SDL_Renderer *renderer;
+    TvHud hud = {0};
+    TvModelVertex vertices[] = {{-10, -10, 0}, {0, 10, 0}, {10, -10, 0}};
+    TvModelFace face = {.corner_count = 3, .corners = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}, .textured = 1};
+    TvPlayerHealth health = {.shields = 65535};
+    TvFlightCamera player = {0};
+    TvObjectDefinition defs[] = {{.logic = 7}};
+    TvObject objects[] = {{.definition = 0, .strength = 1, .x = 1048576}};
+    TvObjects object_list = {defs, 1, objects, 1};
+    int32_t ids[] = {0};
+    TvWaypoint waypoint = {.type = 0, .target_count = 1, .target_ids = ids};
+    TvMission mission = {.waypoints = &waypoint, .waypoint_count = 1};
+    TvFighter fighter = {.enabled = 1, .x = 1, .y = 2, .z = 0};
+    TvAfterburner boost = {0};
+    TvPlayerWeapon weapon = {0};
+    TvHudState state = {.health = &health, .player = &player, .mission = &mission,
+                        .objects = &object_list, .fighters = &fighter, .weapon = &weapon,
+                        .afterburner = &boost, .speed = TV_FLIGHT_MIN_SPEED};
+    unsigned char a[320 * 240 * 4], b[320 * 240 * 4];
+    double x, y, z;
+    size_t i, radar_changes = 0, throttle_changes = 0, distance_changes = 0, boss_changes = 0;
+    (void)argc;
+    player.y = 1;
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "SDL init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    /* A 4:3 target: the HUD's 4:3 region fills it exactly, so the layout
+       math maps 1:1 onto the pixel checks below. */
+    surface = SDL_CreateSurface(320, 240, SDL_PIXELFORMAT_RGBA32);
+    CHECK(surface != NULL);
+    renderer = SDL_CreateSoftwareRenderer(surface);
+    CHECK(renderer != NULL);
+    bar = SDL_CreateSurface(320, 64, SDL_PIXELFORMAT_RGBA32);
+    CHECK(bar != NULL);
+    hud.bar = SDL_CreateTextureFromSurface(renderer, bar);
+    CHECK(hud.bar != NULL);
+    CHECK(SDL_FillSurfaceRect(bar, NULL, SDL_MapSurfaceRGBA(bar, 255, 255, 255, 255)));
+    /* The radar dial is a transparent hole in the real status bar; the radar
+       content is drawn under it. */
+    {
+        SDL_Rect hole = {254, 7, 57, 47};
+        CHECK(SDL_FillSurfaceRect(bar, &hole, SDL_MapSurfaceRGBA(bar, 0, 0, 0, 0)));
+    }
+    hud.nav_texture = SDL_CreateTextureFromSurface(renderer, bar);
+    CHECK(hud.nav_texture != NULL);
+    hud.nav_model = (TvModel){.scale = 26, .vertices = vertices, .vertex_count = 3,
+                              .faces = &face, .face_count = 1};
+    hud.bar_width = 320;
+    hud.bar_height = 64;
+    /* The wide style keeps the 320x64 layout the pixel checks below expect
+       on this 4:3 target: the split parts tile back into the full bar. */
+    hud.wide = 1;
+    for (i = 0; i < 256; ++i) {
+        hud.palette[3 * i] = (unsigned char)i;
+        hud.palette[3 * i + 1] = (unsigned char)i;
+        hud.palette[3 * i + 2] = (unsigned char)i;
+    }
+    CHECK(tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z) && x == 1 && z == 0);
+    CHECK(tv_hud_draw(&hud, renderer, &state));
+    CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
+    fighter.z = 1;
+    player.yaw = 1.5707963267948966;
+    state.speed = TV_FLIGHT_MAX_SPEED;
+    CHECK(tv_hud_draw(&hud, renderer, &state));
+    CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
+    for (i = 0; i < 320 * 240; ++i) {
+        if (memcmp(a + 4 * i, b + 4 * i, 4)) {
+            if (i % 320 >= 254 && i / 320 < 54) ++radar_changes;
+            if (i % 320 >= 175 && i % 320 < 248 && i / 320 >= 14 && i / 320 <= 17) ++throttle_changes;
+            if (i % 320 >= 40 && i % 320 < 72 && i / 320 >= 17 && i / 320 < 22) ++distance_changes;
+        }
+    }
+    CHECK(radar_changes >= 4);
+    CHECK(throttle_changes == (HUD_SPLIT - 175) * 3);
+    CHECK(distance_changes > 0);
+    {
+        size_t changed = 0;
+        CHECK(tv_hud_draw_fps(renderer, 123));
+        CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
+        CHECK(tv_hud_draw_fps(renderer, 456));
+        CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
+        for (i = 0; i < 320 * 240; ++i)
+            if (memcmp(a + 4 * i, b + 4 * i, 4)) ++changed;
+        CHECK(changed > 5);
+    }
+    /* The original boss gauge: the bar only drops once the parts are gone. */
+    waypoint.type = 5;
+    waypoint.boss_id = 0;
+    ids[0] = -1;
+    objects[0].initial_strength = 100;
+    objects[0].strength = 100;
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+    CHECK(tv_hud_draw(&hud, renderer, &state));
+    CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
+    objects[0].strength = 50;
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+    CHECK(tv_hud_draw(&hud, renderer, &state));
+    CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
+    for (i = 0; i < 320 * 240; ++i)
+        if (memcmp(a + 4 * i, b + 4 * i, 4)) {
+            CHECK(i / 320 >= 225 && i / 320 < 235);
+            ++boss_changes;
+        }
+    CHECK(boss_changes > 100);
+    CHECK(tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z) && z == 1);
+    objects[0].strength = 0;
+    CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));
+    ids[0] = -1;
+    CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));
+    if (argc > 1 && !strcmp(argv[1], "--real-data")) {
+        /* The real status bar loads from the startup archive and draws. */
+        TvHud *real = tv_hud_load("TV/STARTUP.POD", renderer);
+        CHECK(real && real->bar && real->nav_texture && real->nav_model.face_count);
+        CHECK(tv_hud_draw(real, renderer, &state));
+        tv_hud_free(real);
+    }
+    SDL_DestroyTexture(hud.bar);
+    SDL_DestroyTexture(hud.nav_texture);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroySurface(surface);
+    SDL_DestroySurface(bar);
     SDL_Quit();
     return 0;
 }

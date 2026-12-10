@@ -67,7 +67,8 @@ static void load_version(TvFrontend *f)
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
-        .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .enhanced_textures = 1};
+        .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .render_mode = 2,
+        .ui_mode = 0, .hud_mode = 1};
     load_version(f);
 }
 
@@ -211,7 +212,7 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
-    case TV_FRONT_OPTIONS: return 5;
+    case TV_FRONT_OPTIONS: return 7;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
@@ -335,8 +336,13 @@ static TvFrontendAction choose(TvFrontend *f)
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
         else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
-        else if (f->selection == 3) f->enhanced_textures = !f->enhanced_textures;
-        else if (f->selection == 4) tv_frontend_controls(f);
+        else if (f->selection == 3)  /* The render mode: off, performance, quality. */
+            f->render_mode = f->render_mode == 0 ? 4 : f->render_mode == 4 ? 2 : 0;
+        else if (f->selection == 4)  /* The front end: original 4:3 or stretched. */
+            f->ui_mode = !f->ui_mode;
+        else if (f->selection == 5)  /* The flight HUD: classic or wide. */
+            f->hud_mode = !f->hud_mode;
+        else if (f->selection == 6) tv_frontend_controls(f);
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:
         if (!f->selection) return TV_FRONT_EXIT;

@@ -128,7 +128,8 @@ done:
 /* The cloud texture stores a density ramp in palette indices 240-254; the
    game palettes leave those entries black because the engine blended the
    ramp itself. The ramp therefore becomes the alpha of a white puff. */
-static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *renderer)
+static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *renderer,
+                      const TvTerrain *terrain)
 {
     /* One 512x512 density map covers the entire map with unique clouds: the
        64x64 CLOUDX.RAW noise tiled 8x8, blurred far past the tile size (the
@@ -136,13 +137,15 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
        re-stretched for contrast. */
     TvPod pod = {0};
     const TvPodEntry *entry;
-    unsigned char pixels[4096], palette[768];
-    unsigned char *enhanced = NULL;
+    unsigned char pixels[4096];
     SDL_Surface *surface = NULL;
-    SDL_Texture *original = NULL, *improved = NULL;
+    SDL_Texture *original = NULL;
     unsigned char density[512 * 512], blurred[512 * 512], low = 255, high = 0;
     size_t i;
     int x, y, k, pass, tx, ty, ok = 0;
+    /* Space levels give the game data STARS.VOX instead of a sky map: they
+       have no atmosphere and no cloud deck. */
+    if (terrain->star_sky) return 1;
     if (!tv_pod_read(archive, &pod)) {
         fprintf(stderr, "Cannot open cloud archive: %s\n", archive); goto done;
     }
@@ -184,11 +187,6 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     }
     for (i = 0; i < 512 * 512; ++i)
         density[i] = high > low ? (unsigned char)((density[i] - low) * 255 / (high - low)) : 0;
-    memset(palette, 0, sizeof(palette));
-    for (i = 0; i < 15; ++i) {
-        unsigned char value = (unsigned char)(i * 255 / 14);
-        palette[(240 + i) * 3] = palette[(240 + i) * 3 + 1] = palette[(240 + i) * 3 + 2] = value;
-    }
     surface = SDL_CreateSurface(512, 512, SDL_PIXELFORMAT_RGBA32);
     if (!surface) goto done;
     for (i = 0; i < 512 * 512; ++i) {
@@ -198,40 +196,12 @@ static int load_cloud(TvEffects *effects, const char *archive, SDL_Renderer *ren
     }
     original = tv_gpu_texture_from_surface(renderer, surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) goto done;
-    /* ClearReality keeps the density ramp as luminance; convert the 4x
-       upscale back into white with the ramp as alpha. The blurred density is
-       re-encoded into the ramp so the inference sees the soft cloud shapes. */
-    if (tv_texture_available()) {
-        unsigned char *encoded = malloc(512 * 512);
-        if (!encoded) goto done;
-        for (i = 0; i < 512 * 512; ++i)
-            encoded[i] = (unsigned char)(240 + density[i] * 14 / 255);
-        enhanced = tv_texture_enhance(encoded, 512, 512, palette, 0);
-        free(encoded);
-    }
-    if (enhanced) {
-        for (i = 0; i < 512 * 512 * 16; ++i) {
-            unsigned char alpha = enhanced[i * 4];
-            enhanced[i * 4] = enhanced[i * 4 + 1] = enhanced[i * 4 + 2] = 255;
-            enhanced[i * 4 + 3] = alpha;
-        }
-        SDL_DestroySurface(surface);
-        surface = SDL_CreateSurfaceFrom(2048, 2048, SDL_PIXELFORMAT_RGBA32, enhanced, 2048 * 4);
-        if (!surface) goto done;
-        improved = tv_gpu_texture_from_surface(renderer, surface);
-        if (!improved || !SDL_SetTextureScaleMode(improved, SDL_SCALEMODE_NEAREST)) goto done;
-    }
-    if (improved && !tv_texture_pair(original, improved)) goto done;
     effects->cloud = original;
     original = NULL;
     ok = 1;
 done:
-    if (!ok) {
-        SDL_DestroyTexture(original);
-        SDL_DestroyTexture(improved);
-    }
+    if (!ok) SDL_DestroyTexture(original);
     SDL_DestroySurface(surface);
-    free(enhanced);
     tv_pod_free(&pod);
     return ok;
 }
@@ -259,7 +229,11 @@ static int load_png_frames(TvEffects *effects, int kind, SDL_Renderer *renderer)
     while (count < TV_EXPLOSION_MAX_FRAMES) {
         SDL_Surface *surface;
         SDL_Texture *texture;
+        SDL_PathInfo info;
         snprintf(path, sizeof(path), "%s/%04d.png", explosion_frame_dirs[kind], count);
+        /* The first absent frame is the normal end of the sequence, not an
+           error; only existing files that fail to decode report a message. */
+        if (!SDL_GetPathInfo(path, &info)) break;
         surface = tv_surface_from_png(path);
         if (!surface) break;
         if (count && (surface->w != width || surface->h != height))
@@ -281,7 +255,8 @@ static int load_png_frames(TvEffects *effects, int kind, SDL_Renderer *renderer)
     if (count == TV_EXPLOSION_MAX_FRAMES)
         fprintf(stderr, "Explosion sequence %s stops at %d frames\n",
                 explosion_frame_dirs[kind], TV_EXPLOSION_MAX_FRAMES);
-    if (count) fprintf(stderr, "Loaded %d Blender frames from %s\n", count, explosion_frame_dirs[kind]);
+    if (count) fprintf(stderr, "Loaded %d Blender frames (%04d-%04d) from %s\n",
+                       count, 0, count - 1, explosion_frame_dirs[kind]);
     return count;
 }
 
@@ -317,7 +292,9 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     if (!startup || !terrain) {
         fprintf(stderr, "Cannot load explosion effects\n"); goto fail;
     }
-    if (tv_texture_enabled()) {
+    /* The Blender frames bypass the scaler, so they load whatever the
+       texture factor is: they are the shipping explosion art. */
+    {
         int kind, ok = 1;
         for (kind = 0; kind < TV_EXPLOSION_KINDS && ok; ++kind)
             if (!load_png_frames(effects, kind, renderer)
@@ -329,10 +306,8 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
                 fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
             }
         }
-    } else if (!load_frames(effects, startup, renderer, terrain)) {
-        fprintf(stderr, "Cannot load explosion frames\n"); goto fail;
     }
-    if (archive && !load_cloud(effects, archive, renderer))
+    if (archive && !load_cloud(effects, archive, renderer, terrain))
         fprintf(stderr, "Cloud layer unavailable; continuing without clouds\n");
     surface = SDL_CreateSurface(64 * PARTICLE_SPRITES, 64, SDL_PIXELFORMAT_RGBA32);
     if (!surface) goto fail;
@@ -577,13 +552,14 @@ static int draw_particles(const TvEffects *effects, SDL_Renderer *renderer, cons
         }
         unsigned sprite = p->sprite && p->sprite <= FIRE_FRAMES
                         ? 1 + (p->sprite - 1 + (unsigned)(p->age * 12)) % FIRE_FRAMES : p->sprite;
-        double u = sprite / (double)PARTICLE_SPRITES;
-        double u_end = (sprite + 1) / (double)PARTICLE_SPRITES;
+        double u = (sprite * 64.0 + 0.5) / (64.0 * PARTICLE_SPRITES);
+        double u_end = ((sprite + 1) * 64.0 - 0.5) / (64.0 * PARTICLE_SPRITES);
+        const float v0 = 0.5f / 64.0f, v1 = 63.5f / 64.0f;
         TvFlightVertex vertices[] = {
-            {visible[i].x - rx - ux, p->position[1] - ry - uy, visible[i].z - rz - uz, u, 1},
-            {visible[i].x + rx - ux, p->position[1] + ry - uy, visible[i].z + rz - uz, u_end, 1},
-            {visible[i].x + rx + ux, p->position[1] + ry + uy, visible[i].z + rz + uz, u_end, 0},
-            {visible[i].x - rx + ux, p->position[1] - ry + uy, visible[i].z - rz + uz, u, 0}
+            {visible[i].x - rx - ux, p->position[1] - ry - uy, visible[i].z - rz - uz, (float)u, v1},
+            {visible[i].x + rx - ux, p->position[1] + ry - uy, visible[i].z + rz - uz, (float)u_end, v1},
+            {visible[i].x + rx + ux, p->position[1] + ry + uy, visible[i].z + rz + uz, (float)u_end, v0},
+            {visible[i].x - rx + ux, p->position[1] - ry + uy, visible[i].z - rz + uz, (float)u, v0}
         };
         if (!tv_flight_particle_polygon(renderer, effects->sprite, camera, vertices, 4, color)) return 0;
     }
@@ -593,12 +569,27 @@ static int draw_particles(const TvEffects *effects, SDL_Renderer *renderer, cons
 /* The cloud deck: the unique 512x512 density map stretched over the whole
    map at a fixed altitude, drawn everywhere except inside tunnels. The
    wrap-around keeps the deck continuous across the map border so the edge
-   of the world stays hidden. The deck is emitted as one-unit patches so the
-   distance fade steps smoothly instead of banding per quad. */
+   of the world stays hidden. On the GPU renderer a static vertex buffer
+   emits the whole deck in one draw call; the software fallback emits
+   one-unit patches. */
 static int draw_clouds(const TvEffects *effects, SDL_Renderer *renderer,
                        const TvFlightCamera *camera)
 {
     int gx, gz, sx, sz;
+    if (!effects->cloud) return 1;
+    if (camera->gpu && camera->clip_x_max <= camera->clip_x_min
+        && camera->clip_z_max <= camera->clip_z_min) {
+        TvFlightProjection projection = tv_flight_projection(camera);
+        TvGpuTerrainCamera gpu_camera = {
+            {(float)camera->x, (float)camera->y, (float)camera->z,
+             (float)(camera->near_clip > 0 ? camera->near_clip : .15)},
+            {(float)sin(camera->yaw), (float)cos(camera->yaw),
+             (float)sin(camera->pitch), (float)cos(camera->pitch)},
+            {(float)sin(camera->roll), (float)cos(camera->roll), (float)projection.focal, 0},
+            {(float)projection.width, (float)projection.height, 0, 0}
+        };
+        return tv_gpu_scene_clouds(camera->gpu, tv_texture_resolve(effects->cloud), &gpu_camera);
+    }
     for (gx = 0; gx < TV_CLOUD_CELLS; ++gx) for (gz = 0; gz < TV_CLOUD_CELLS; ++gz) {
         double x = camera->x + remainder(gx * TV_CLOUD_TILE - camera->x, 256);
         double z = camera->z + remainder(gz * TV_CLOUD_TILE - camera->z, 256);
@@ -643,6 +634,11 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
     PhotexParticle particles[2];
     enemy_particles(shot, terrain, particles);
     return draw_particles(effects, renderer, camera, particles, SDL_arraysize(particles), NULL, 0);
+}
+
+int tv_effects_has_clouds(const TvEffects *effects)
+{
+    return effects && effects->cloud != NULL;
 }
 
 void tv_effects_free(TvEffects *effects)

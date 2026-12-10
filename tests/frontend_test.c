@@ -298,14 +298,22 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.fullscreen);
     key(&f, SDLK_DOWN);
-    CHECK(f.enhanced_textures);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.enhanced_textures);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.enhanced_textures);
+    CHECK(f.render_mode == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 4);
+    key(&f, SDLK_DOWN);
+    CHECK(f.ui_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.ui_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.ui_mode == 0);
+    key(&f, SDLK_DOWN);
+    CHECK(f.hud_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 1);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 4);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 6);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);
@@ -499,27 +507,6 @@ static int render_size(int width, int height, int vulkan, const char *output)
         renderer = SDL_CreateRenderer(window, "gpu");
     } else renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer);
-    {
-        const SDL_FRect bounds = {20, 20, 100, 54};
-        const SDL_Color orange = {226, 137, 65, 255};
-        const SDL_Point corners[] = {{22, 22}, {118, 22}, {118, 72}, {22, 72}};
-        const SDL_Point edges[] = {{70, 22}, {118, 47}, {70, 72}, {22, 47},
-                                  {27, 28}, {113, 28}, {113, 66}, {27, 66}};
-        unsigned char pixel[4];
-        size_t p;
-        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
-        CHECK(tv_hud_draw_panel_outline(renderer, bounds, orange));
-        for (p = 0; p < sizeof(corners) / sizeof(*corners); ++p) {
-            SDL_Rect point = {corners[p].x, corners[p].y, 1, 1};
-            CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
-            CHECK(!pixel[0] && !pixel[1] && !pixel[2]);
-        }
-        for (p = 0; p < sizeof(edges) / sizeof(*edges); ++p) {
-            SDL_Rect point = {edges[p].x, edges[p].y, 1, 1};
-            CHECK(tv_render_read_rgba(renderer, &point, pixel, 4));
-            CHECK(pixel[0] == orange.r && pixel[1] == orange.g && pixel[2] == orange.b);
-        }
-    }
     if (vulkan) {
         CHECK(!strcmp(SDL_GetRendererName(renderer), "gpu"));
     }

@@ -1,4 +1,5 @@
 #include "notice.h"
+#include "ai_scale.h"
 #include "tv_data.h"
 
 #include <ctype.h>
@@ -27,6 +28,9 @@ struct TvNotice {
     int boss_width, boss_ahead_width;
     SDL_Texture *extra[8];
     int extra_width[8];
+    /* The flight UI presentation: 0 = original (the centred 4:3 region),
+       1 = stretch (the full window). */
+    int ui_stretch;
 };
 
 static int parse_font(const unsigned char *index, size_t index_size, size_t font_size,
@@ -98,6 +102,15 @@ static SDL_Texture *make_message(SDL_Renderer *renderer, const char *text, const
             }
         }
         x += (int)g->width;
+    }
+    {
+        /* AI-upscale the banner 2x at load time; the original bitmap is
+           the fallback when the model is unavailable. */
+        SDL_Surface *scaled = tv_ai_scale_2x(surface);
+        if (scaled) {
+            SDL_DestroySurface(surface);
+            surface = scaled;
+        }
     }
     texture = SDL_CreateTextureFromSurface(renderer, surface);
     SDL_DestroySurface(surface);
@@ -184,6 +197,11 @@ fail:
     return NULL;
 }
 
+void tv_notice_set_ui_stretch(TvNotice *notice, int stretch)
+{
+    if (notice) notice->ui_stretch = stretch ? 1 : 0;
+}
+
 int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice message)
 {
     int width, height, text_width;
@@ -227,10 +245,16 @@ int tv_notice_draw(const TvNotice *notice, SDL_Renderer *renderer, TvRouteNotice
     }
     if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) goto fail;
     {
-        double scale = fmin(width / (double)SCREEN_WIDTH, height / 200.0);
-        dst = (SDL_FRect){(width - (int)((text_width + 2) * scale)) / 2,
-                         height / 4 - (int)scale,
-                         (int)((text_width + 2) * scale), (int)((FONT_HEIGHT + 2) * scale)};
+        /* The original presentation scales the banner with the centred 4:3
+           region (the vertical scale 1.2x the horizontal one, like the DOS
+           front end); the stretch presentation with the full window. */
+        double sx = notice->ui_stretch
+            ? fmin(width / (double)SCREEN_WIDTH, height / 200.0)
+            : fmin(width, height * 4.0 / 3.0) / (double)SCREEN_WIDTH;
+        double sy = notice->ui_stretch ? sx : sx * 1.2;
+        dst = (SDL_FRect){(width - (int)((text_width + 2) * sx)) / 2,
+                         height / 4 - (int)sy,
+                         (int)((text_width + 2) * sx), (int)((FONT_HEIGHT + 2) * sy)};
     }
     if (!SDL_RenderTexture(renderer, texture, NULL, &dst)) goto fail;
     return 1;

@@ -47,7 +47,7 @@ static SDL_Texture *load_texture(const char *path, const TvPod *pod, SDL_Rendere
         goto done;
     }
     side = entry->size == 4096 ? 64 : 256;
-    texture = tv_texture_indexed(renderer, data, side, side, palette, masked, 0);
+    texture = tv_texture_indexed(renderer, data, side, side, palette, masked, 1);
     if (!texture) goto sdl_error;
     goto done;
 sdl_error:
@@ -60,7 +60,10 @@ done:
 static int load_obstacle_models(TvTunnelFlight *flight, const char *path, SDL_Renderer *renderer)
 {
     TvPod pod = {0};
+    /* Either path separator style, so a Windows archive path also resolves. */
     const char *slash = strrchr(path, '/');
+    const char *backslash = strrchr(path, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
     size_t prefix = slash ? (size_t)(slash - path + 1) : 0, i, j;
     char *startup = malloc(prefix + sizeof("STARTUP.POD"));
     int ok = 0;

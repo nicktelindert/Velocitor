@@ -1,8 +1,8 @@
 # Third-party licensing
 
-The [MIT license](LICENSE) applies to Velocitor's own source code, including
-Photex. It does not relicense third-party software, model weights, or original
-Terminal Velocity game content.
+The [GNU GPL-3.0](LICENSE) applies to Velocitor's own source code, including
+Photex. It does not relicense third-party software or original Terminal
+Velocity game content.
 
 ## Original game data
 
@@ -10,7 +10,7 @@ Original game content remains copyrighted by its respective rights holders.
 Users must supply their own legally obtained game data. Do not commit or bundle
 original archives, executables, textures, models, levels, music, sound effects,
 or movies in source distributions, binary releases, or installers.
-Converted or AI-enhanced copies of original assets are not automatically free
+Converted copies of original assets are not automatically free
 to redistribute and must not be bundled either.
 
 ## Linked dependencies
@@ -20,22 +20,27 @@ to redistribute and must not be bundled either.
 | SDL3 | zlib | [SDL license](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt) |
 | libopenmpt | BSD-3-Clause | [OpenMPT license](https://github.com/OpenMPT/openmpt/blob/master/LICENSE) |
 | libpng | PNG Reference Library License | [libpng license](https://github.com/pnggroup/libpng/blob/libpng16/LICENSE) |
-| FreeType | FTL/GPL-2.0 dual license | [FreeType license](https://github.com/freetype/freetype/blob/master/docs/FTL.TXT) |
-| Vulkan loader | Primarily Apache-2.0, with permissively licensed exceptions | [Vulkan loader license](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/LICENSE.txt) |
+| ncnn (vendored via FetchContent) | BSD-3-Clause | [ncnn license](https://github.com/Tencent/ncnn/blob/master/LICENSE) |
+| Real-ESRGAN animevideov3 x2 model | MIT | [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) |
 
 These components retain their own licenses. Preserve the copyright notices,
 license texts, and other notices required by the exact versions distributed.
 Also check transitive dependencies and platform runtime libraries when
 packaging binaries.
 
-## Bundled fonts
+## AI upscaler
 
-- **Anton** (`assets/fonts/Anton-Regular.ttf`): the modern menu typeface, an
-  Impact-style heavy condensed design by Vernon Adams, licensed under the
-  [SIL Open Font License 1.1](assets/fonts/OFL.txt). The license text ships
-  alongside the font and must accompany any redistribution of the font file.
+- **ncnn** (fetched at configure time from `github.com/Tencent/ncnn`): the
+  BSD-3-Clause high-performance inference framework by Tencent; statically
+  linked, with the Vulkan compute backend when a device is available and the
+  CPU path otherwise.
+- **Real-ESRGAN animevideov3 x2** (`assets/ai/realesr-animevideov3-x2.param/.bin`):
+  the MIT-licensed model by Xintao Wang (xinntao/Real-ESRGAN, ncnn conversion
+  from xinntao/Real-ESRGAN-ncnn-vulkan). It upscales the frontend artwork,
+  the status bar and the notice banners 2x once at load time. Preserve the
+  MIT copyright notice with any redistribution.
 
-## External programs and models
+## External programs
 
 - **FFmpeg:** recording starts a separate executable; Velocitor does not link
   FFmpeg libraries. FFmpeg is LGPL-2.1-or-later by default, with optional
@@ -44,42 +49,22 @@ packaging binaries.
   include the required notices, and satisfy corresponding-source obligations.
   An `--enable-nonfree` build is not redistributable under FFmpeg's stated terms.
   See [FFmpeg's legal information](https://ffmpeg.org/legal.html).
-- **Upscayl NCNN Vulkan runtime:** the optional AI enhancement starts an
-  external AGPL-3.0 runtime. No runtime binary is committed to this repository,
-  but release AppImages bundle the unmodified, pinned runtime next to the game
-  and execute it as a separate process. AGPL-3.0 compliance is provided by
-  shipping the runtime license and source reference inside the AppImage
-  (`ai-clearreality/LICENSE` and `ai-clearreality/PROVENANCE.txt`); the runtime
-  is used unmodified. See the
-  [runtime license](https://github.com/upscayl/upscayl-ncnn/blob/master/LICENSE).
-- **ClearRealityV1:** release AppImages bundle the converted model weights,
-  relying on the author's Apache-2.0 declaration in the pinned HuggingFace
-  repository that the model is downloaded from. Be aware that OpenModelDB
-  lists a conflicting CC-BY-NC-SA-4.0 license for this model; that conflict is
-  unresolved. Distributors should verify redistribution rights before
-  publishing. The bundled component preserves the author's model card,
-  license text, and conversion provenance. See the
-  [pinned model card](https://huggingface.co/Kim2091/ClearRealityV1/blob/6bfd32e08342ad5d8ae5ac2fd6629a72d525c76e/README.md).
-- **Build and conversion tools:** CMake, compilers, glslangValidator, and pnnx
-  are tools, not linked game libraries. Using them does not by itself impose
-  their licenses on independently authored input code. Redistributing the tools
-  or incorporating their code requires checking their respective licenses.
+- **Build tools:** CMake, compilers, and glslangValidator
+   are tools, not linked game libraries. Using them does not by itself impose
+   their licenses on independently authored input code. Redistributing the tools
+   or incorporating their code requires checking their respective licenses.
 
 ## Release checklist
 
 - Exclude original game data and derived asset caches.
-- Keep external AI runtimes and model weights user-provided unless their
-  redistribution requirements have been reviewed and satisfied. Release
-  AppImages bundle the pinned Upscayl runtime and ClearRealityV1 model; the
-  Apache-2.0 declaration in the author's model card is treated as
-  authoritative, while the conflicting OpenModelDB listing remains documented
-  above.
+- Ship the GPL-3.0 license text with any binary release, and provide
+  corresponding source for the combined work.
 - Inventory the exact third-party binaries, versions, build options, and
   transitive dependencies included in a release.
 - Ship their required license texts and notices and provide corresponding
   source or other compliance materials where required.
 - Verify the provenance and license of any imported source code separately;
-  the project's MIT license cannot override an upstream license.
+  the project's GPL-3.0 license cannot override an upstream license.
 
 This document is an inventory and packaging guide, not a complete license
 bundle for redistributed third-party binaries.

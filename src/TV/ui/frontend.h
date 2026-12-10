@@ -54,7 +54,16 @@ typedef struct {
     TvFrontendScreen screen;
     TvFrontendScreen controls_parent;
     int selection, page, has_game, controls_selection;
-    int sound_volume, music_volume, fullscreen, enhanced_textures;
+    int sound_volume, music_volume, fullscreen;
+    /* The render mode: 0 = off (native resolution), 2 = quality (half
+       resolution render), 4 = performance (quarter). */
+    int render_mode;
+    /* The front end presentation: 0 = original (the 4:3 letterbox),
+       1 = stretch (the per-screen fill). */
+    int ui_mode;
+    /* The flight HUD style: 0 = classic (the centred original status bar),
+       1 = wide (the widescreen atlas HUD). */
+    int hud_mode;
     int has_next;
     char level_name[64], briefing_file[64];
     char version[32];
@@ -81,6 +90,7 @@ typedef struct {
     size_t line_count, line_next;
     SDL_Texture *pictures[TV_PICTURE_COUNT];
     SDL_Texture *pixel_text_layer;
+    int pixel_text_layer_height;
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;
