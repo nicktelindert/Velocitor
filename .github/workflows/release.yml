@@ -137,6 +137,21 @@ jobs:
           name: ${{ env.APPIMAGE_NAME }}
           path: ${{ env.APPIMAGE_NAME }}
 
+      - name: Attach the AppImage to the release
+        # Each platform attaches its own archive, so one job never blocks
+        # the others: a cancelled macOS run still leaves the AppImage and
+        # the Windows zip on the release. The create fails when the release
+        # already exists (another platform won the race, or a re-run) and
+        # the upload replaces the archive in place.
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" \
+            --title "${GITHUB_REF_NAME}" --generate-notes \
+            || gh release upload "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
   windows-x64:
     name: Build the Windows x64 zip
     runs-on: windows-latest
@@ -222,6 +237,18 @@ jobs:
         with:
           name: velocitor-${{ needs.version.outputs.version }}-windows-x64-zip
           path: velocitor-*-windows-x64.zip
+
+      - name: Attach the zip to the release
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "velocitor-${{ needs.version.outputs.version }}-windows-x64.zip" \
+            --title "${GITHUB_REF_NAME}" --generate-notes \
+            || gh release upload "${GITHUB_REF_NAME}" \
+            "velocitor-${{ needs.version.outputs.version }}-windows-x64.zip" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
 
   macos:
     name: Build the macOS app bundle
@@ -404,23 +431,15 @@ jobs:
           name: velocitor-${{ needs.version.outputs.version }}-macos-arm64-zip
           path: velocitor-*-macos-arm64.zip
 
-  release:
-    name: Publish the release archives
-    runs-on: ubuntu-24.04
-    needs: [appimage, windows-x64, macos]
-    if: github.ref_type == 'tag'
-    steps:
-      - name: Download the archives
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Create the release and attach the archives
+      - name: Attach the zip to the release
+        if: github.ref_type == 'tag'
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          gh release create "${GITHUB_REF_NAME}" \
+            "velocitor-${{ needs.version.outputs.version }}-macos-arm64.zip" \
             --title "${GITHUB_REF_NAME}" --generate-notes \
-            || gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+            || gh release upload "${GITHUB_REF_NAME}" \
+            "velocitor-${{ needs.version.outputs.version }}-macos-arm64.zip" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+
