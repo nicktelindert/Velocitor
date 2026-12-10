@@ -209,8 +209,8 @@ int tv_hud_mode_load(void)
             && fgets(option, sizeof(option), file) && !ferror(file);
         fclose(file);
         if (ok) {
-            if (!strcmp(option, "wide\n")) mode = 1;
-            else if (strcmp(option, "classic\n") && strcmp(option, "\n"))
+            if (!strcmp(option, "classic\n")) mode = 0;
+            else if (strcmp(option, "wide\n") && strcmp(option, "\n"))
                 fprintf(stderr, "Invalid HUD mode in %s\n", path);
         }
     }

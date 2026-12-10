@@ -57,7 +57,8 @@ met `TV_AI_SCALE=0`).
    wordt direct op vensterresolutie geschaald. 106/106 tests groen.
 
 **UI- en HUD-opties (gebouwd, ontkoppeld):** twee aparte opties in het
-   optiemenu, allebei persist in `textures.cfg` (regel 2 en 3):
+   optiemenu, allebei persist in `textures.cfg` (regel 2 en 3). De
+   standaardwaarden: RENDER quality, UI ORIGINAL (4:3) en HUD WIDE:
    - **"UI: ORIGINAL/STRETCH"** — de frontend-presentatie. ORIGINAL
      letterboxt élk frontend-scherm in de gecentreerde 4:3-regio (zwarte
      balken): de menu's (`original_menu` vult de regio exact), de

@@ -274,12 +274,12 @@ frontend screen into the centred 4:3 region the way the DOS front end did —
 the vertical scale is 1.2x the horizontal one — while **Stretch** keeps the
 per-screen fill. The region offset travels through the 320-space origin
 (`x0`), so no render viewport is involved. **"HUD: CLASSIC/WIDE"** is the
-flight HUD style: **Classic** centres the original status bar in the 4:3
-region (the radar dial is a circle again); **Wide** draws the remastered
-full-frame HUD artwork (`assets/hud/wide-hud.png`, 2688x1512, transparent
-background) across the whole window with the same readouts mapped onto its
-displays, the gauge ramps over its grooves and the radar content on its
-baked dial. Without that artwork Wide falls back to the split status bar
-(the gauges at the left edge, the radar at the right edge behind the
-generated atlas ring from `tools/hud_atlas.c`). The HUD glyph font carries
-the extra E/W/M/V and colon glyphs for the panel readouts.
+flight HUD style: **Wide** (the default) draws the remastered full-frame
+HUD artwork (`assets/hud/wide-hud.png`, 2688x1512, transparent background)
+across the whole window with the same readouts mapped onto its displays,
+the gauge ramps over its grooves and the radar content on its baked dial;
+**Classic** centres the original status bar in the 4:3 region (the radar
+dial is a circle again). Without the artwork Wide falls back to the split
+status bar (the gauges at the left edge, the radar at the right edge behind
+the generated atlas ring from `tools/hud_atlas.c`). The HUD glyph font
+carries the extra E/W/M/V/J and colon glyphs for the readouts.
