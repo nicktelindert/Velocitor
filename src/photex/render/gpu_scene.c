@@ -8,8 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "flight_vertex.h"
-#include "flight_fragment.h"
+#include "flight_vert.h"
+#include "flight_frag.h"
 #include "ao_vert.h"
 #include "ao_frag.h"
 #include "ao_composite_frag.h"
