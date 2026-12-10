@@ -323,6 +323,27 @@ jobs:
           otool -L "$BIN" | grep -q libSDL3 || {
             echo "The binary does not link SDL3"; exit 1;
           }
+          # The LC_RPATH entries of a Mach-O image, one per line.
+          rpaths() {
+            otool -l "$1" | awk '/LC_RPATH/{getline; print $2}'
+          }
+          # Resolve one load command to an existing file: absolute paths as
+          # they are, @rpath against each LC_RPATH of the referencing image,
+          # then the from-source SDL3 prefix beside the build directory (the
+          # SDL3 build forces an @rpath install name).
+          resolve() {
+            case "$1" in
+              @rpath/*)
+                local rest rp
+                rest="${1#@rpath/}"
+                for rp in $(rpaths "$2"); do
+                  [ -f "$rp/$rest" ] && { printf '%s' "$rp/$rest"; return 0; }
+                done
+                [ -f "$PWD/SDL3-install/lib/$rest" ] \
+                  && printf '%s' "$PWD/SDL3-install/lib/$rest" ;;
+              *) [ -f "$1" ] && printf '%s' "$1" ;;
+            esac
+          }
           copy_dylib() {
             local name
             name="$(basename "$1")"
@@ -335,20 +356,26 @@ jobs:
               esac
             done
           }
+          # Embed every non-system dependency and rewrite its load command
+          # in one pass: the binary points at the bundled copies instead of
+          # Homebrew, the SDL3 prefix or an @rpath that only exists on the
+          # runner.
           otool -L "$BIN" | awk 'NR>1 {print $1}' | while read -r lib; do
             case "$lib" in
-              /usr/lib/*|/System/*|@*) ;;
-              *) copy_dylib "$lib" ;;
+              /usr/lib/*|/System/*) ;;
+              *)
+                resolved="$(resolve "$lib" "$BIN")" || true
+                if [ -z "$resolved" ]; then
+                  echo "Cannot resolve dependency $lib"; exit 1;
+                fi
+                copy_dylib "$resolved"
+                install_name_tool -change "$lib" \
+                  "@executable_path/../Frameworks/$(basename "$lib")" "$BIN"
+                ;;
             esac
           done
-          # Rewrite the load paths: the binary and every embedded dylib point
-          # at the bundled copies instead of Homebrew or the SDL3 prefix.
-          otool -L "$BIN" | awk 'NR>1 {print $1}' | while read -r lib; do
-            case "$lib" in
-              /usr/lib/*|/System/*|@*) ;;
-              *) install_name_tool -change "$lib" "@executable_path/../Frameworks/$(basename "$lib")" "$BIN" ;;
-            esac
-          done
+          # The embedded dylibs are their own copies now: fix the id and any
+          # remaining absolute dependency paths inside them.
           for embedded in "$FRAMEWORKS"/*; do
             name="$(basename "$embedded")"
             install_name_tool -id "@executable_path/../Frameworks/$name" "$embedded"
