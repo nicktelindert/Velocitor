@@ -90,7 +90,10 @@ culling: the model faces are single-sided, so the mirrored backs of the
 arrow parts do not draw over the front.
 Tunnel and software rendering retain their existing sliced/ordered paths.
 Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
-only tiles in the terrain window are submitted. Original terrain, caves and the
+only tiles in the terrain window are submitted. Its tile UVs are slope-corrected:
+each axis scales by the local surface stretch (capped, clamped to the tile), so
+steep walls compress the texture instead of stretching it while flat ground keeps
+the original mapping. Original terrain, caves and the
 software renderer use the existing dynamic path. The dynamic path also preserves
 near-plane clipping when terrain is very close to the camera.
 The outdoor terrain and object window extends ten tiles from the camera in each

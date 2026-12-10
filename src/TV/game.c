@@ -271,6 +271,24 @@ static int surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *cap
 
 enum { TERRAIN_GPU_VERTICES_PER_TILE = TV_TERRAIN_SUBDIVISIONS * TV_TERRAIN_SUBDIVISIONS * 6 };
 
+/* Slope-corrected tile coordinate for one axis: a surface gradient g
+   stretches the rendered geometry by sqrt(1 + g*g) per map unit, so the
+   tile coordinate scales by the same factor about the cell centre to keep
+   the texel density constant, clamped to the tile. Flat ground keeps the
+   original mapping, while steep walls compress the texture instead of
+   stretching it. The stretch saturates at SLOPE_UV_STRETCH_MAX so the
+   clamped edge bands stay a minority of the tile on the steepest cliffs. */
+#define SLOPE_UV_STRETCH_MAX 2.0f
+
+static float slope_tile_coordinate(float t, double gradient)
+{
+    float stretch = sqrtf(1.0f + (float)gradient * (float)gradient);
+    float scaled;
+    if (stretch > SLOPE_UV_STRETCH_MAX) stretch = SLOPE_UV_STRETCH_MAX;
+    scaled = 0.5f + (t - 0.5f) * stretch;
+    return scaled < 0 ? 0 : scaled > 1 ? 1 : scaled;
+}
+
 static int upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_Texture *textures)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
@@ -292,9 +310,14 @@ static int upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_T
                 unsigned gx = (x * TV_TERRAIN_SUBDIVISIONS + k) % size;
                 unsigned gz = (z * TV_TERRAIN_SUBDIVISIONS + j) % size;
                 float u = j / (float)TV_TERRAIN_SUBDIVISIONS, v = k / (float)TV_TERRAIN_SUBDIVISIONS;
+                double dx, dz;
+                /* The u axis follows world z and the v axis world x; each
+                   stretches with the height gradient along its own axis. */
+                tv_terrain_gradient(terrain, x + v, z + u, &dx, &dz);
                 grid[j][k] = (TvFlightVertex){x + v, terrain->smooth_heights[(size_t)gz * size + gx], z + u,
-                    ((tex % columns) * TV_TILE_SIZE + u * TV_TILE_SIZE) / width,
-                    (((tex / columns) * TV_FOG_LEVELS) * TV_TILE_SIZE + v * TV_TILE_SIZE) / height};
+                    ((tex % columns) * TV_TILE_SIZE + slope_tile_coordinate(u, dz) * TV_TILE_SIZE) / width,
+                    (((tex / columns) * TV_FOG_LEVELS) * TV_TILE_SIZE
+                     + slope_tile_coordinate(v, dx) * TV_TILE_SIZE) / height};
             }
         for (unsigned j = 0; j < TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k < TV_TERRAIN_SUBDIVISIONS; ++k) {
@@ -564,9 +587,11 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                 enum { N = TV_TERRAIN_SUBDIVISIONS };
                 TvFlightVertex grid[N + 1][N + 1];
                 for (int j = 0; j <= N; ++j) for (int k = 0; k <= N; ++k) {
-                    double x = x0 + k / (double)N, z = z0 + j / (double)N;
+                    double x = x0 + k / (double)N, z = z0 + j / (double)N, dx, dz;
+                    tv_terrain_gradient(terrain, x, z, &dx, &dz);
                     grid[j][k] = (TvFlightVertex){x, tv_terrain_height(terrain, x, z), z,
-                                                   j / (float)N, k / (float)N};
+                                                   slope_tile_coordinate(j / (float)N, dz),
+                                                   slope_tile_coordinate(k / (float)N, dx)};
                 }
                 for (int j = 0; j < N; ++j) for (int k = 0; k < N; ++k) {
                     TvFlightVertex p = grid[j][k], q = grid[j][k + 1];

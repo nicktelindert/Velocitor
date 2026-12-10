@@ -2,20 +2,16 @@
 
 **Velocitor** brings the 1995 game **Terminal Velocity** to modern systems.
 Fly over alien worlds, fight enemy aircraft, destroy mission targets and explore
-underground tunnels, with a refreshed interface and optional enhanced textures.
+underground tunnels, with improvements for modern hardware.
 
-This is an independent, open-source project, not an official release or a
-product endorsed by the original game's rights holders.
 
-## Gameplay
+## Gameplay(old release)
 
 [Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=nKZ54SLXNcw).
 
 ## Screenshots
 
-Captured with optional Enhanced textures enabled. Select an image to view it
-at full size. The first row shows third-person view; the second shows cockpit
-view.
+*Old builds, will add new screenshots soon
 
 | Arctic | Alien | Lava |
 | --- | --- | --- |
@@ -67,39 +63,37 @@ Follow the highlighted navigation marker and mission messages to find your
 objectives. Keep an eye on shields, ammunition and afterburner fuel.
 If your shields run out, **Game Over** lets you retry the level.
 
-## Replaced AI upscaling with xBRZ scaling combined with RCAS sharpening
-There is too much risk for hallucinations which make the game look wrong.
-The game now upscales the original graphics with the CPU xBRZ scaler
-followed by a mild RCAS sharpening pass. **Options** carries the default
-scaling as TEXTURES: 1X/2X/4X/6X, and F5/F6 step the scaling down and up
-during flight. The preference is stored in `textures.cfg`; any leftovers
-from the old AI pipeline (cache files, runtime directory, consent/log files)
-are deleted automatically at the next start.
+##  Wide screen HUD
 
-## Brought back original artwork
-I moved to changing the original artwork as little as possible and only add mild changes.
-The explosions for example are replaced with explosions created in blender. The weapon effects are done with our own particle system.
-The menu is slightly tweaked and sharper. 
+I added a wide screen HUD which is the default, the original HUD can be enabled in the option menu.
+
+## AI upscaling only used for UI elements
+
+We only upscale original artwork with some help of AI but keep the menu system 4/3.
+A stretch option is available. 
+
+## Performance and Quality based upscaling
+
+We added a FSR based upscaling combined met MSAA and Anisotropic filtering instead of AI upscaling.
+The results are less spectacular but this avoid AI hallucination and reduces system requirements as AI upscaling for everything is way too heavy.
+I use the original game data for everything except for explosions and some game effects.
+
+## Optimized rendering paths 
+
+Way higher FPS 
+
+## Multiplatform
+
+Added experimental Windows and macOS builds.
+
 
 ## Work in progress
-
-Velocitor is still in active development. Flight, combat, tunnels and campaign
-progression are available, but a complete campaign playthrough has **not yet
-been verified**. Enemy behavior, boss fights and some visuals still differ from
-the original game.
-
-I am still experimenting with how i want the game to work and look. For the first versions i replaced the menu with a more modern look.
-With the new version i used a modified version of the original menu but upscaled for higher resolutions. 
-The original explosions are replaced with explosions i created with blender. 
-I now only use my own particle system for the shooting effect but the original explosions for now.
 
 **Saving, loading saved games and high scores are not available yet.**
 Returning to the menu lets you resume the current flight, but closing the game
 ends that session.
+**A complete playthrough is not yet tested!** 
 
-When reporting a problem, include the episode and level, what happened, and
-whether you used Original or Enhanced textures. Screenshots or a short video
-are helpful.
 
 ## License
 
