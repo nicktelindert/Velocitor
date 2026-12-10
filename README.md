@@ -7,7 +7,7 @@ underground tunnels, with improvements for modern hardware.
 
 ## Gameplay(old release)
 
-[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=nKZ54SLXNcw).
+[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=ljVVhmUBPt8&list=PLdHwmn0dPJMU).
 
 ## Screenshots
 
@@ -85,6 +85,11 @@ Way higher FPS
 ## Multiplatform
 
 Added experimental Windows and macOS builds.
+
+The macOS bundle is ad-hoc signed, so Gatekeeper blocks the first launch of a
+downloaded copy. Right-click the app and choose **Open** (once), or allow it
+under **System Settings > Privacy & Security > Open Anyway**, or remove the
+download quarantine with `xattr -dr com.apple.quarantine Velocitor.app`.
 
 
 ## Work in progress
