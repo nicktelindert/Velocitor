@@ -167,9 +167,9 @@ int tv_render_mode_load(void)
     return mode;
 }
 
-/* The flight UI presentation: 0 = original (the centred 4:3 region), 1 =
-   stretch (the full window). Settings from before the UI option carry one
-   line only; the default is original. */
+/* The flight UI presentation of the front end: 0 = original (the 4:3
+   letterbox), 1 = stretch (the per-screen fill). Settings from before the
+   UI option carry one line only; the default is original. */
 int tv_ui_mode_load(void)
 {
     char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
@@ -192,15 +192,42 @@ int tv_ui_mode_load(void)
     return mode;
 }
 
-int tv_render_mode_save(int render_mode, int ui_mode)
+/* The flight HUD style: 0 = classic (the centred original status bar), 1 =
+   wide (the widescreen atlas HUD). Files without the third line default to
+   wide. */
+int tv_hud_mode_load(void)
+{
+    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    FILE *file;
+    int mode = 1;
+    if (!path) return mode;
+    file = fopen(path, "rb");
+    if (file) {
+        char render[32], ui[32];
+        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
+            && fgets(ui, sizeof(ui), file)             /* the UI mode line */
+            && fgets(option, sizeof(option), file) && !ferror(file);
+        fclose(file);
+        if (ok) {
+            if (!strcmp(option, "wide\n")) mode = 1;
+            else if (strcmp(option, "classic\n") && strcmp(option, "\n"))
+                fprintf(stderr, "Invalid HUD mode in %s\n", path);
+        }
+    }
+    free(path);
+    return mode;
+}
+
+int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
-    char value[32];
+    char value[64];
     if (!state.directory) return 1;
-    snprintf(value, sizeof(value), "%s\n%s\n",
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n",
              render_mode == 0 ? "off" : render_mode == 4 ? "performance" : "quality",
-             ui_mode ? "stretch" : "original");
+             ui_mode ? "stretch" : "original",
+             hud_mode ? "wide" : "classic");
     return save_setting(TEXTURE_SETTING, value);
 }
 

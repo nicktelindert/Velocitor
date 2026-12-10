@@ -1721,6 +1721,14 @@ load_level:
     }
     front.render_mode = fsr1_factor;
     front.ui_mode = tv_ui_mode_load();
+    front.hud_mode = tv_hud_mode_load();
+    {
+        /* Session overrides for the A/B captures, like TV_AI_SCALE. */
+        const char *mode = SDL_getenv("TV_UI_MODE");
+        if (mode && *mode) front.ui_mode = !strcmp(mode, "stretch");
+        mode = SDL_getenv("TV_HUD_MODE");
+        if (mode && *mode) front.hud_mode = !strcmp(mode, "wide");
+    }
     if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
     }
@@ -2793,6 +2801,7 @@ run_loop:
                 int was_fullscreen = front.fullscreen;
                 int was_render = front.render_mode;
                 int was_ui = front.ui_mode;
+                int was_hud = front.hud_mode;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
@@ -2807,10 +2816,12 @@ run_loop:
                     accumulator = 0;
                 }
                 if (action == TV_FRONT_SETTINGS) {
-                    if (front.render_mode != was_render || front.ui_mode != was_ui) {
-                        if (!tv_render_mode_save(front.render_mode, front.ui_mode)) {
+                    if (front.render_mode != was_render || front.ui_mode != was_ui
+                        || front.hud_mode != was_hud) {
+                        if (!tv_render_mode_save(front.render_mode, front.ui_mode, front.hud_mode)) {
                             front.render_mode = was_render;
                             front.ui_mode = was_ui;
+                            front.hud_mode = was_hud;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
                                 "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
@@ -3496,7 +3507,7 @@ run_loop:
                 fprintf(stderr, "Cannot draw departure flash: %s\n", SDL_GetError()); goto done;
             }
         }
-        tv_hud_set_ui_stretch(hud, front.ui_mode);
+        tv_hud_set_wide(hud, front.hud_mode);
         tv_notice_set_ui_stretch(notice, front.ui_mode);
         if ((!tunnel.active && !gpu_scene && !tv_effects_draw(effects, renderer, &effect_camera, 1))
             || (!cinematic && (tunnel.active || gpu_scene

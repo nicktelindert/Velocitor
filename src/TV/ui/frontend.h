@@ -58,9 +58,12 @@ typedef struct {
     /* The render mode: 0 = off (native resolution), 2 = quality (half
        resolution render), 4 = performance (quarter). */
     int render_mode;
-    /* The flight UI presentation: 0 = original (the centred 4:3 region),
-       1 = stretch (the full window). */
+    /* The front end presentation: 0 = original (the 4:3 letterbox),
+       1 = stretch (the per-screen fill). */
     int ui_mode;
+    /* The flight HUD style: 0 = classic (the centred original status bar),
+       1 = wide (the widescreen atlas HUD). */
+    int hud_mode;
     int has_next;
     char level_name[64], briefing_file[64];
     char version[32];

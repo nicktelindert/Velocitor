@@ -26,9 +26,10 @@ typedef struct {
 
 /* The original status bar from the startup archive. */
 TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer);
-/* The flight UI presentation: 0 = original (the centred 4:3 region),
-   1 = stretch (the full window). */
-void tv_hud_set_ui_stretch(TvHud *hud, int stretch);
+/* The flight HUD style: 0 = classic (the whole status bar centred in the
+   4:3 region), 1 = wide (the gauges at the left edge, the radar at the
+   right edge, the objective panel between them). */
+void tv_hud_set_wide(TvHud *hud, int wide);
 int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *state);
 int tv_hud_draw_fps(SDL_Renderer *renderer, unsigned fps);
 int tv_hud_draw_text(SDL_Renderer *renderer, float x, float y, float scale,

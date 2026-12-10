@@ -56,23 +56,31 @@ met `TV_AI_SCALE=0`).
    Catmull-Rom-code, en `ui_sharp.frag` uit de shader-lijst); de AI-2x-art
    wordt direct op vensterresolutie geschaald. 106/106 tests groen.
 
-**UI-optie (gebouwd):** de optie **"UI: ORIGINAL/STRETCH"** staat in het
-   optiemenu (onder RENDER, persist als tweede regel van `textures.cfg`,
-   standaard ORIGINAL). ORIGINAL mapt de héle UI op een gecentreerde
-   4:3-regio zoals de DOS-frontend deed (de verticale schaal is 1,2x de
-   horizontale — de radar is weer een cirkel, de balk dekt niet het hele
-   brede scherm) en letterboxt élk frontend-scherm in die regio (zwarte
-   balken): de menu's (`original_menu`, de overlay's), de
-   episode/difficulty-menu's (binnen de monitor-opening, die de
-   tekstgrootte zelf regelt), de briefing/tactical/debrief/pilot-schermen
-   (de BRIEF/VEL2-artwork op 4:3 in plaats van de 16:9-stretch; de
-   pixel-tekstlaag composeert op 640x400 en landt op de regio) en de
-   notices. STRETCH is de vorige weergave: de balk over de volle
-   vensterbreedte en de per-scherm vulling van de frontend. De regio-offset
-   reist door de 320-space-oorsprong (`x0`), dus er is geen render-viewport
-   aan te pas gekomen. De HUD/notices krijgen de modus via
-   `tv_hud_set_ui_stretch`/`tv_notice_set_ui_stretch` (de structs zijn
-   opaak); de menu's lezen `f->ui_mode` direct. De check-binary heeft een
+**UI- en HUD-opties (gebouwd, ontkoppeld):** twee aparte opties in het
+   optiemenu, allebei persist in `textures.cfg` (regel 2 en 3):
+   - **"UI: ORIGINAL/STRETCH"** — de frontend-presentatie. ORIGINAL
+     letterboxt élk frontend-scherm in de gecentreerde 4:3-regio (zwarte
+     balken): de menu's (`original_menu` vult de regio exact), de
+     episode/difficulty-menu's (binnen de monitor-opening, die de
+     tekstgrootte zelf regelt), de briefing/tactical/debrief/pilot-schermen
+     (de BRIEF/VEL2-artwork op 4:3 in plaats van de 16:9-stretch; de
+     pixel-tekstlaag composeert op 640x400 en landt op de regio) en de
+     notices. STRETCH is de vorige weergave (de per-scherm vulling). De
+     regio-offset reist door de 320-space-oorsprong (`x0`), dus er is geen
+     render-viewport aan te pas gekomen.
+   - **"HUD: CLASSIC/WIDE"** — de vlucht-HUD-stijl, onafhankelijk van de
+     UI-optie. CLASSIC: de originele STATBAR gecentreerd in de 4:3-regio.
+     WIDE: de remastered HUD-artwork (`assets/hud/wide-hud.png`, 2688x1512,
+     transparant frame) over de volle vensterbreedte — dezelfde info als
+     classic, met de readouts op de LED-displays, de schild/throttle-ramps
+     in de groeven en de radar-inhoud (de blips, de pijl) op de ingebakken
+     dial; de layout-constanten zijn de artwork-coördinaten in
+     `wide_draw`. Zonder de artwork valt WIDE terug op de gesplitste
+     STATBAR (de gauges links, de radar rechts met de gegenereerde
+     atlas-ring uit `tools/hud_atlas.c` → `assets/hud/atlas.png`).
+   De HUD/notices krijgen de modi via `tv_hud_set_wide`/
+   `tv_notice_set_ui_stretch` (de structs zijn opaak); de menu's lezen
+   `f->ui_mode`/`f->hud_mode` direct. De check-binary heeft een
    `--window BxH`-vlag om UI-layouts op elke resolutie te testen.
 
 **Nog af te maken:**

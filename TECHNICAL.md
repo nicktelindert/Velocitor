@@ -267,13 +267,19 @@ resample the renderer already performs. The pass code (`tv_gpu_ui_begin`/
 `tv_gpu_ui_end`, `ui_sharp.frag`) and the unused CPU Catmull-Rom resample
 (`tv_gpu_ui_smooth_4x`) are fully removed.
 
-The options menu carries the flight UI presentation as "UI: ORIGINAL/STRETCH"
-(persisted as the second line of `textures.cfg`). **Original** (the default)
-maps the 320x200 flight UI onto a centred 4:3 region the way the DOS front
-end did — the vertical scale is 1.2x the horizontal one, so the radar dial is
-a circle again and the bar does not span a widescreen window — and letterboxes
-every frontend screen into the region. **Stretch** keeps the full-window
-presentation: the bar spans the window and the frontend screens keep their
-per-screen fill. Both modes scale the AI-upscaled bitmaps as one texture;
-the region offset travels through the 320-space origin (`x0`), so no render
-viewport is involved.
+The options menu carries two independent presentation settings, persisted as
+the second and third lines of `textures.cfg`. **"UI: ORIGINAL/STRETCH"** is
+the front end presentation: **Original** (the default) letterboxes every
+frontend screen into the centred 4:3 region the way the DOS front end did —
+the vertical scale is 1.2x the horizontal one — while **Stretch** keeps the
+per-screen fill. The region offset travels through the 320-space origin
+(`x0`), so no render viewport is involved. **"HUD: CLASSIC/WIDE"** is the
+flight HUD style: **Classic** centres the original status bar in the 4:3
+region (the radar dial is a circle again); **Wide** draws the remastered
+full-frame HUD artwork (`assets/hud/wide-hud.png`, 2688x1512, transparent
+background) across the whole window with the same readouts mapped onto its
+displays, the gauge ramps over its grooves and the radar content on its
+baked dial. Without that artwork Wide falls back to the split status bar
+(the gauges at the left edge, the radar at the right edge behind the
+generated atlas ring from `tools/hud_atlas.c`). The HUD glyph font carries
+the extra E/W/M/V and colon glyphs for the panel readouts.

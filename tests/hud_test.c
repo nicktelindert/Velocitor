@@ -28,7 +28,7 @@ int main(int argc, char **argv)
     TvHudState state = {.health = &health, .player = &player, .mission = &mission,
                         .objects = &object_list, .fighters = &fighter, .weapon = &weapon,
                         .afterburner = &boost, .speed = TV_FLIGHT_MIN_SPEED};
-    unsigned char a[320 * 64 * 4], b[320 * 64 * 4];
+    unsigned char a[320 * 240 * 4], b[320 * 240 * 4];
     double x, y, z;
     size_t i, radar_changes = 0, throttle_changes = 0, distance_changes = 0, boss_changes = 0;
     (void)argc;
@@ -37,7 +37,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "SDL init failed: %s\n", SDL_GetError());
         return 1;
     }
-    surface = SDL_CreateSurface(320, 64, SDL_PIXELFORMAT_RGBA32);
+    /* A 4:3 target: the HUD's 4:3 region fills it exactly, so the layout
+       math maps 1:1 onto the pixel checks below. */
+    surface = SDL_CreateSurface(320, 240, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
     CHECK(renderer != NULL);
@@ -58,10 +60,9 @@ int main(int argc, char **argv)
                               .faces = &face, .face_count = 1};
     hud.bar_width = 320;
     hud.bar_height = 64;
-    /* The stretch presentation keeps the 320x64 layout the pixel checks
-       below expect; the original presentation would map it into the
-       centred 4:3 region of this 320x64 target. */
-    hud.ui_stretch = 1;
+    /* The wide style keeps the 320x64 layout the pixel checks below expect
+       on this 4:3 target: the split parts tile back into the full bar. */
+    hud.wide = 1;
     for (i = 0; i < 256; ++i) {
         hud.palette[3 * i] = (unsigned char)i;
         hud.palette[3 * i + 1] = (unsigned char)i;
@@ -75,15 +76,15 @@ int main(int argc, char **argv)
     state.speed = TV_FLIGHT_MAX_SPEED;
     CHECK(tv_hud_draw(&hud, renderer, &state));
     CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
-    for (i = 0; i < 320 * 64; ++i) {
+    for (i = 0; i < 320 * 240; ++i) {
         if (memcmp(a + 4 * i, b + 4 * i, 4)) {
             if (i % 320 >= 254 && i / 320 < 54) ++radar_changes;
-            if (i % 320 >= 175 && i % 320 < 248 && i / 320 >= 12 && i / 320 <= 14) ++throttle_changes;
+            if (i % 320 >= 175 && i % 320 < 248 && i / 320 >= 14 && i / 320 <= 17) ++throttle_changes;
             if (i % 320 >= 40 && i % 320 < 72 && i / 320 >= 17 && i / 320 < 22) ++distance_changes;
         }
     }
     CHECK(radar_changes >= 4);
-    CHECK(throttle_changes == 73 * 3);
+    CHECK(throttle_changes == (HUD_SPLIT - 175) * 3);
     CHECK(distance_changes > 0);
     {
         size_t changed = 0;
@@ -91,7 +92,7 @@ int main(int argc, char **argv)
         CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
         CHECK(tv_hud_draw_fps(renderer, 456));
         CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
-        for (i = 0; i < 320 * 64; ++i)
+        for (i = 0; i < 320 * 240; ++i)
             if (memcmp(a + 4 * i, b + 4 * i, 4)) ++changed;
         CHECK(changed > 5);
     }
@@ -108,9 +109,9 @@ int main(int argc, char **argv)
     CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
     CHECK(tv_hud_draw(&hud, renderer, &state));
     CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
-    for (i = 0; i < 320 * 64; ++i)
+    for (i = 0; i < 320 * 240; ++i)
         if (memcmp(a + 4 * i, b + 4 * i, 4)) {
-            CHECK(i / 320 >= 52 && i / 320 < 61);
+            CHECK(i / 320 >= 225 && i / 320 < 235);
             ++boss_changes;
         }
     CHECK(boss_changes > 100);
