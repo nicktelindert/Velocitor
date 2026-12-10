@@ -244,7 +244,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: SDL3-install
-          key: SDL3-${{ env.SDL_VERSION }}-macos-arm64
+          # The -idname suffix bumps the cache after the install name fix:
+          # a cached @rpath build would defeat it.
+          key: SDL3-${{ env.SDL_VERSION }}-macos-arm64-idname
 
       - name: Build and install SDL3
         if: steps.sdl-cache.outputs.cache-hit != 'true'
@@ -252,11 +254,15 @@ jobs:
           curl -fL -o SDL.tar.gz \
             "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
           tar xzf SDL.tar.gz
+          # An absolute install name: the embed step below skips @rpath
+          # libraries, so a default @rpath install name would leave SDL3
+          # out of the bundle entirely.
           cmake -S "SDL3-${SDL_VERSION}" -B SDL-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_SHARED=ON -DSDL_STATIC=OFF \
-            -DCMAKE_INSTALL_PREFIX="$PWD/SDL3-install"
+            -DCMAKE_INSTALL_PREFIX="$PWD/SDL3-install" \
+            -DCMAKE_INSTALL_NAME_DIR="$PWD/SDL3-install/lib"
           cmake --build SDL-build --parallel
           cmake --install SDL-build
 
@@ -313,6 +319,10 @@ jobs:
           APP="Velocitor.app"
           BIN="$APP/Contents/MacOS/velocitor-bin"
           FRAMEWORKS="$APP/Contents/Frameworks"
+          # Fail loudly instead of shipping a bundle that cannot start.
+          otool -L "$BIN" | grep -q libSDL3 || {
+            echo "The binary does not link SDL3"; exit 1;
+          }
           copy_dylib() {
             local name
             name="$(basename "$1")"
@@ -351,7 +361,10 @@ jobs:
           done
 
       - name: Ad-hoc code-sign the bundle
-        run: codesign --force --deep -s - Velocitor.app
+        run: |
+          test -f Velocitor.app/Contents/Frameworks/libSDL3.dylib \
+            || { echo "SDL3 was not embedded into the bundle"; exit 1; }
+          codesign --force --deep -s - Velocitor.app
 
       - name: Create the zip
         run: |
