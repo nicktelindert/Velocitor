@@ -16,6 +16,8 @@ typedef struct {
     TvFighterState state;
     double fire_clock;
     double clearance;
+    /* The ground robots (logic 19) walk the surface instead of flying. */
+    int walker;
 } TvFighter;
 
 typedef struct {

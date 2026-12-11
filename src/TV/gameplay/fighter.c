@@ -27,18 +27,20 @@ static double fighter_ground(const TvTerrain *terrain, double x, double z, doubl
 void tv_fighter_set_radius(TvFighter *fighter, const TvTerrain *terrain, double radius)
 {
     fighter->clearance = fmax(fighter->clearance, fmax(.1, radius) + .1);
-    if (fighter->enabled && fighter->state != TV_FIGHTER_TAKEOFF)
+    /* The ground units keep their seat on the surface; the walker step
+       re-glues them to it every frame. */
+    if (fighter->enabled && !fighter->walker && fighter->state != TV_FIGHTER_TAKEOFF)
         fighter->y = fmax(fighter->y, fighter_ground(terrain, fighter->x, fighter->z,
                                                    fighter->clearance - .1) + fighter->clearance);
 }
 
-/* The moving ground units (the C-Nome robots and their kin, logic 19) walk
-   the surface with the same pursuit AI as the aircraft: the ground-following
-   clearance keeps them on the terrain instead of flying. */
+/* The movers of the original AI switch (FUN_00028610): the aircraft (7, 8,
+   28, 29, 38, 39), the straight chasers (2, 4) and the ground walkers (19,
+   the C-Nome family). */
 static int fighter_moves(int32_t logic)
 {
-    return logic == 7 || logic == 8 || logic == 19 || logic == 28
-        || logic == 29 || logic == 38 || logic == 39;
+    return logic == 2 || logic == 4 || logic == 7 || logic == 8 || logic == 19
+        || logic == 28 || logic == 29 || logic == 38 || logic == 39;
 }
 
 void tv_fighter_init(TvFighter *fighter, const TvObject *object,
@@ -49,10 +51,14 @@ void tv_fighter_init(TvFighter *fighter, const TvObject *object,
     *fighter = (TvFighter){0};
     if (object->strength <= 0 || !fighter_moves(definition->logic)) return;
     fighter->enabled = 1;
+    fighter->walker = definition->logic == 19;
     fighter->x = tv_world_offset_to_map(object->x, definition->offset_x);
     fighter->z = tv_world_offset_to_map(object->z, definition->offset_z);
+    /* The original seats the flying defs half a model radius above the
+       ground; the walkers sit at their placement height (9.a). */
     fighter->y = tv_terrain_height(terrain, ground_x, ground_z)
-               + (definition->offset_y + definition->radius / 2.0) / tile;
+               + (definition->offset_y
+                  + (fighter->walker ? 0.0 : definition->radius / 2.0)) / tile;
     fighter->yaw = object->yaw * (2.0 * pi / 65536.0);
     fighter->pitch = -object->pitch * (2.0 * pi / 65536.0);
     fighter->state = definition->logic == 28 ? TV_FIGHTER_TAKEOFF : TV_FIGHTER_ATTACK;
@@ -100,12 +106,112 @@ int tv_fighter_step_tunnel(TvFighter *fighter, const TvObjectDefinition *definit
     return 0;
 }
 
+/* The per-slot bias of the original (9.a): the low two bits of the placement
+   row add to both the turn factor and the speed. */
+static double slot_bias(size_t slot)
+{
+    return (double)(slot & 3) * 16384.0;
+}
+
+/* A deterministic stand-in for the original's rand(): the crawler only
+   needs a uniform 1/16 chance once a game second (FUN_00027250). */
+static unsigned int crawler_dice(void)
+{
+    static unsigned int state = 0x1e317d5u;
+    state = state * 1103515245u + 12345u;
+    return (state >> 16) & 0x7fffu;
+}
+
+/* The C-Nome family (logic 19, FUN_00027250): run at the player along the
+   ground, scatter at double speed inside a quarter tile, and never fire.
+   Beyond the five-tile window nothing moves. */
+static int crawler_step(TvFighter *fighter, const TvObjectDefinition *definition,
+                        size_t slot, const TvTerrain *terrain,
+                        const TvFlightCamera *player, double dt)
+{
+    /* The scatter headings of the original, by slot: 90, 180, 270 and 45
+       degrees (SCATTER_HEADINGS). */
+    static const double scatter[4] = {0.25, 0.5, 0.75, 0.125};
+    double lead_x = player->x + 0.5 * sin(player->yaw) * cos(player->pitch);
+    double lead_z = player->z + 0.5 * cos(player->yaw) * cos(player->pitch);
+    double dx = delta(lead_x - fighter->x), dz = delta(lead_z - fighter->z);
+    double distance, turn, speed, yaw;
+    if (hypot(dx, dz) >= 5.0) return 0;
+    distance = hypot(hypot(delta(player->x - fighter->x), delta(player->z - fighter->z)),
+                     player->y - fighter->y);
+    if (distance > 2.0) fighter->state = TV_FIGHTER_ATTACK;
+    if (distance < 0.25) fighter->state = TV_FIGHTER_BREAK_OFF;
+    fighter->fire_clock += dt / TV_GAME_SECOND;
+    if (fighter->fire_clock >= 1.0) {
+        fighter->fire_clock -= floor(fighter->fire_clock);
+        if (crawler_dice() < 0x800)
+            fighter->state = fighter->state == TV_FIGHTER_ATTACK
+                ? TV_FIGHTER_BREAK_OFF : TV_FIGHTER_ATTACK;
+    }
+    yaw = fighter->state == TV_FIGHTER_BREAK_OFF
+        ? scatter[slot & 3] * 2 * pi : atan2(dx, dz);
+    turn = (definition->motion_weapon.turn + slot_bias(slot)) / 65536.0 * dt;
+    if (turn < 0) turn = 0;
+    if (turn > 1) turn = 1;
+    fighter->yaw += remainder(yaw - fighter->yaw, 2 * pi) * turn;
+    speed = (definition->motion_weapon.speed + slot_bias(slot))
+        * (fighter->state == TV_FIGHTER_BREAK_OFF ? 2.0 : 1.0) / tile;
+    fighter->x = wrap(fighter->x + sin(fighter->yaw) * speed * dt);
+    fighter->z = wrap(fighter->z + cos(fighter->yaw) * speed * dt);
+    /* The walker glues itself to the surface every frame and stays upright. */
+    fighter->y = tv_terrain_height(terrain, fighter->x, fighter->z)
+               + definition->offset_y / tile;
+    fighter->pitch = 0;
+    return 0;
+}
+
+/* The straight chasers (logic 2 and 4, FUN_00025110/FUN_000252d0): fly
+   right at the player inside the window and fire along the body inside
+   1.25 tiles. */
+static int chaser_step(TvFighter *fighter, const TvObjectDefinition *definition,
+                       size_t slot, const TvTerrain *terrain,
+                       const TvFlightCamera *player, double dt)
+{
+    double dx = delta(player->x - fighter->x), dy = player->y - fighter->y,
+           dz = delta(player->z - fighter->z);
+    double horizontal = hypot(dx, dz), turn, speed, ground;
+    if (horizontal >= 5.0) return 0;
+    turn = (definition->motion_weapon.turn + slot_bias(slot)) / 65536.0 * dt;
+    if (turn < 0) turn = 0;
+    if (turn > 1) turn = 1;
+    fighter->yaw += remainder(atan2(dx, dz) - fighter->yaw, 2 * pi) * turn;
+    fighter->pitch += (-atan2(dy, horizontal) - fighter->pitch) * turn;
+    speed = (definition->motion_weapon.speed + slot_bias(slot)) / tile;
+    fighter->x = wrap(fighter->x + sin(fighter->yaw) * cos(fighter->pitch) * speed * dt);
+    fighter->y += sin(fighter->pitch) * speed * dt;
+    fighter->z = wrap(fighter->z + cos(fighter->yaw) * cos(fighter->pitch) * speed * dt);
+    /* The mover keeps a model radius above the ground (FUN_00024c30). */
+    ground = fighter_ground(terrain, fighter->x, fighter->z, fighter->clearance - .1)
+        + fighter->clearance;
+    if (fighter->y < ground) {
+        fighter->y = ground;
+        fighter->pitch = fmax(.35, fighter->pitch);
+    }
+    if (definition->motion_weapon.fire_interval > 0) {
+        double interval = definition->motion_weapon.fire_interval / 65536.0;
+        fighter->fire_clock += dt;
+        if (fighter->fire_clock > interval) {
+            fighter->fire_clock -= interval;
+            return horizontal < 1.25;
+        }
+    }
+    return 0;
+}
+
 int tv_fighter_step(TvFighter *fighter, const TvObjectDefinition *definition,
                     size_t object_index, const TvTerrain *terrain,
                     const TvFlightCamera *player, double dt)
 {
     static const double heading[4] = {0.5, 1.0, 1.5, 0.0};
     static const double pitch_bias[4] = {1.0 / 8, 1.0 / 4, -1.0 / 8, -1.0 / 4};
+    if (fighter->walker) return crawler_step(fighter, definition, object_index, terrain, player, dt);
+    if (definition->logic == 2 || definition->logic == 4)
+        return chaser_step(fighter, definition, object_index, terrain, player, dt);
     double target_x, target_y, target_z, dx, dy, dz, horizontal, distance;
     double desired_yaw, desired_pitch, turn, speed, ground, clearance, terrain_pitch;
     if (!fighter->enabled || dt <= 0) return 0;

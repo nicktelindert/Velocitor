@@ -138,6 +138,9 @@ int main(int argc, char **argv)
         for (int frame = 0; frame < 120; ++frame)
             tv_fighter_step(&fighter, &def, 0, terrain, &nearby, 1.0 / 60);
         CHECK(hypot(remainder(fighter.x - x, 256), remainder(fighter.z - z, 256)) > .1);
+        /* The walker stays glued to the surface instead of flying. */
+        CHECK(fabs(fighter.y) < 1e-12);
+        CHECK(fighter.pitch == 0);
     }
     def.logic = 7;
     def.radius = 524288;

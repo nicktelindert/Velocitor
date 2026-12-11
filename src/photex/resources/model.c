@@ -202,16 +202,39 @@ fail:
     return 0;
 }
 
+/* Rescales a morph key to the first key's scale, as the original does before
+   blending (FUN_00040f70). */
+static void rescale_key(TvModel *key, int32_t scale)
+{
+    size_t v;
+    if (!scale || key->scale == scale) return;
+    for (v = 0; v < key->vertex_count; ++v) {
+        key->vertices[v].x = (int32_t)((int64_t)key->vertices[v].x * scale / key->scale);
+        key->vertices[v].y = (int32_t)((int64_t)key->vertices[v].y * scale / key->scale);
+        key->vertices[v].z = (int32_t)((int64_t)key->vertices[v].z * scale / key->scale);
+    }
+    key->scale = scale;
+}
+
+const TvModel *tv_model_morph_key(const TvModel *model, double time)
+{
+    int key;
+    if (!model || !model->key_count) return model;
+    key = (int)(time / (model->key_ticks / 65536.0)) % model->key_count;
+    if (key < 0) key += model->key_count;
+    return key ? &model->keys[key - 1] : model;
+}
+
 int tv_model_load(const char *path, const TvPod *pod, const char *name, TvModel *model)
 {
-    char resource[33], frame[17];
+    char resource[33];
     const TvPodEntry *entry;
     unsigned char *data = NULL;
-    int ok = 0, depth;
+    int ok = 0;
     if (!path || !pod || !name || !model) return 0;
     memset(model, 0, sizeof(*model));
     if (!tv_resource_name(resource, "MODELS\\", name)) return 0;
-    for (depth = 0; depth < 2; ++depth) {
+    for (;;) {
         entry = tv_pod_find(pod, resource);
         if (!entry || entry->size < 20 || entry->size > 4 * 1024 * 1024) {
             fprintf(stderr, "Missing or invalid model: %s\n", resource);
@@ -228,17 +251,62 @@ int tv_model_load(const char *path, const TvPod *pod, const char *name, TvModel 
             if (!ok) fprintf(stderr, "Failed to parse model: %s\n", resource);
             goto done;
         }
-        if (entry->size < 40 || read32(data + 8) == 0) {
-            fprintf(stderr, "Invalid model animation: %s\n", resource);
+        /* The morph animation record: key count and 16.16 ticks per key at
+           +8/+12, then the key model names (FUN_00040f70 cycles them). The
+           names copy out first so the record buffer can go; the morph fields
+           land on the model only after the first key parse filled it. */
+        {
+            int count = (int)read32(data + 8), key;
+            size_t names = 24 + (size_t)count * 16;
+            char (*frames)[16];
+            TvModel *keys;
+            double ticks = read32(data + 12);
+            if (count <= 0 || count > 16 || entry->size < names) {
+                fprintf(stderr, "Invalid model animation: %s\n", resource);
+                goto done;
+            }
+            frames = malloc((size_t)count * sizeof(*frames));
+            keys = calloc((size_t)count - 1, sizeof(*keys));
+            if (!frames || (!keys && count > 1)) {
+                fprintf(stderr, "Cannot allocate model animation\n");
+                free(frames); free(keys); goto done;
+            }
+            memcpy(frames, data + 24, (size_t)count * sizeof(*frames));
+            free(data);
+            data = NULL;
+            for (key = 0; key < count; ++key) {
+                char frame[17];
+                TvModel *target = key ? &keys[key - 1] : model;
+                memcpy(frame, frames[key], 16);
+                frame[16] = '\0';
+                if (!tv_resource_name(resource, "MODELS\\", frame)) { free(frames); free(keys); goto done; }
+                entry = tv_pod_find(pod, resource);
+                if (!entry || entry->size < 20 || entry->size > 4 * 1024 * 1024) {
+                    fprintf(stderr, "Missing or invalid model: %s\n", resource);
+                    free(frames); free(keys); goto done;
+                }
+                data = malloc(entry->size);
+                if (!data) {
+                    fprintf(stderr, "Cannot allocate model: %s\n", resource);
+                    free(frames); free(keys); goto done;
+                }
+                if (!tv_pod_read_entry(path, entry, data, entry->size)
+                    || !tv_model_parse(data, entry->size, target)) {
+                    fprintf(stderr, "Failed to parse model: %s\n", resource);
+                    free(frames); free(keys); goto done;
+                }
+                free(data);
+                data = NULL;
+            }
+            free(frames);
+            for (key = 1; key < count; ++key) rescale_key(&keys[key - 1], model->scale);
+            model->key_count = count;
+            model->key_ticks = ticks;
+            model->keys = keys;
+            ok = 1;
             goto done;
         }
-        memcpy(frame, data + 24, 16);
-        frame[16] = '\0';
-        free(data);
-        data = NULL;
-        if (!tv_resource_name(resource, "MODELS\\", frame)) goto done;
     }
-    fprintf(stderr, "Nested model animations are unsupported: %s\n", resource);
 done:
     free(data);
     return ok;
@@ -246,7 +314,11 @@ done:
 
 void tv_model_free(TvModel *model)
 {
+    size_t key;
     if (!model) return;
+    for (key = 0; model->key_count > 1 && key < (size_t)model->key_count - 1; ++key)
+        tv_model_free(&model->keys[key]);
+    free(model->keys);
     free(model->vertices);
     free(model->faces);
     memset(model, 0, sizeof(*model));
