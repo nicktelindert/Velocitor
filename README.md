@@ -67,10 +67,10 @@ If your shields run out, **Game Over** lets you retry the level.
 
 I added a wide screen HUD which is the default, the original HUD can be enabled in the option menu.
 
-## AI upscaling only used for UI elements
+## AI upscaling only used for UI elements, optional for textures
 
-We only upscale original artwork with some help of AI but keep the menu system 4/3.
-A stretch option is available. 
+We only upscale UI artwork with some help of AI but keep the menu system 4/3.
+A stretch option is available. You can however upscale it but i made it less front and center. 
 
 ## Performance and Quality based upscaling
 

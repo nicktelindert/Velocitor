@@ -1,4 +1,5 @@
 TV/*
+tv/*
 build/
 velocitor*
 !packaging/velocitor.desktop
