@@ -14,8 +14,6 @@
 #include "ao_frag.h"
 #include "ao_composite_frag.h"
 #include "fog_frag.h"
-#include "easu_frag.h"
-#include "rcas_frag.h"
 #include "particle_frag.h"
 #include "terrain_vert.h"
 #include "terrain_frag.h"
@@ -29,8 +27,6 @@
 #include "ao_frag_msl.h"
 #include "ao_composite_frag_msl.h"
 #include "fog_frag_msl.h"
-#include "easu_frag_msl.h"
-#include "rcas_frag_msl.h"
 #include "particle_frag_msl.h"
 #include "terrain_vert_msl.h"
 #include "terrain_frag_msl.h"
@@ -59,21 +55,17 @@ struct TvGpuScene {
     SDL_GPUDevice *device;
     SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
     SDL_GPUGraphicsPipeline *terrain_pipeline, *particle_pipeline, *cloud_pipeline;
-    SDL_GPUGraphicsPipeline *easu_pipeline, *rcas_pipeline;
     SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler;
     SDL_GPUTexture *depth, *normal, *ao;
     SDL_Texture *color, *composite, *fogged, *white;
-    /* The FSR1 frame upscale targets at the output resolution; the scene
-       itself renders at the size tv_gpu_scene_begin received. The requested
-       output size and the size the targets were created at are tracked
-       separately: the request arrives between begin and end. */
-    SDL_Texture *upscaled, *sharpened;
-    int output_width, output_height, created_width, created_height;
-    float rcas_sharpness;
     /* MSAA: the scene renders into multisample targets that resolve into
-       the 1x textures; the depth also lands in an R32F colour target so the
-       AO and fog passes keep a sampleable depth input. */
+        the 1x textures; the depth also lands in an R32F colour target so the
+        AO and fog passes keep a sampleable depth input. */
     int msaa;
+    /* The anisotropic filtering level of the surface sampler: a quality
+       raiser at every render mode (it resolves the AI 2x texture detail
+       into sharper surfaces), with 0 = the pixel-exact nearest sampler. */
+    int anisotropy;
     SDL_GPUTexture *color_msaa, *normal_msaa, *depth_color_msaa, *depth_msaa;
     SDL_GPUTexture *depth_color;
     SDL_GPUBuffer *buffer;
@@ -102,14 +94,6 @@ static int gpu_error(const char *operation)
 {
     fprintf(stderr, "%s: %s\n", operation, SDL_GetError());
     return 0;
-}
-
-/* The IEEE bit pattern of a float, for the FSR1 constant layout. */
-static Uint32 float_bits(float value)
-{
-    Uint32 bits;
-    memcpy(&bits, &value, sizeof(bits));
-    return bits;
 }
 
 static void SDLCALL release_texture(void *userdata, void *value)
@@ -148,7 +132,11 @@ static SDL_GPUTexture *native_texture(SDL_Texture *texture)
 }
 
 /* The render preset for the next tv_gpu_scene_create: the MSAA sample count
-   and the anisotropy level that come with the FSR1 frame upscale. */
+   and the anisotropy level of the surface sampler. The filtered sampling
+   (bilinear + anisotropy) is a quality raiser at every render mode — with
+   the grid atlas uploaded base-level-only, it resolves the AI 2x texture
+   detail into smoother, sharper surfaces without a mip chain bleeding
+   across the tile cells; 0 keeps the pixel-exact nearest sampler. */
 static struct {
     int msaa_samples, anisotropy;
 } render_preset;
@@ -334,6 +322,79 @@ static int downsample_kaiser_rgba(const unsigned char *src, int sw, int sh,
 /* The same upload with a full CPU Kaiser-windowed sinc mip chain: the 3D
    geometry textures sample with linear filtering and anisotropy, and CPU
    generation avoids driver box-filter blur and COLOR_TARGET usage flags. */
+/* The base-level upload for the tile-cell grid atlas: no mip chain. The
+   atlas is a grid of independent texture cells (16 columns x fog rows);
+   a mip chain would blend across the cell boundaries at distance into a
+   smear, so the atlas uploads base-level only and the filtered surface
+   sampling (bilinear + anisotropy) stays inside each cell, resolving the
+   AI detail into sharper surfaces instead of blurring it. */
+SDL_Texture *tv_gpu_texture_from_surface_flat(SDL_Renderer *renderer, SDL_Surface *surface)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_Surface *rgba = NULL;
+    SDL_Texture *texture = NULL;
+    SDL_GPUTexture *gpu = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    size_t bytes;
+    if (!scene) return SDL_CreateTextureFromSurface(renderer, surface);
+    rgba = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+    if (!rgba) return NULL;
+    bytes = (size_t)rgba->w * rgba->h * 4;
+    if (bytes > UINT32_MAX) { SDL_SetError("grid atlas exceeds GPU transfer limit"); goto done; }
+    {
+        SDL_GPUTextureCreateInfo info = {
+            .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            .width = rgba->w, .height = rgba->h,
+            .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1
+        };
+        gpu = SDL_CreateGPUTexture(scene->device, &info);
+    }
+    {
+        SDL_GPUTransferBufferCreateInfo upload = {
+            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (Uint32)bytes
+        };
+        transfer = SDL_CreateGPUTransferBuffer(scene->device, &upload);
+    }
+    if (!gpu || !transfer) goto done;
+    {
+        unsigned char *pixels = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+        if (!pixels) goto done;
+        for (int y = 0; y < rgba->h; ++y)
+            memcpy(pixels + (size_t)y * rgba->w * 4,
+                   (unsigned char *)rgba->pixels + (size_t)y * rgba->pitch, (size_t)rgba->w * 4);
+        SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    {
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        SDL_GPUTextureTransferInfo source = {.transfer_buffer = transfer};
+        SDL_GPUTextureRegion destination = {
+            .texture = gpu, .w = (Uint32)rgba->w, .h = (Uint32)rgba->h, .d = 1
+        };
+        if (!copy) {
+            SDL_CancelGPUCommandBuffer(commands);
+            commands = NULL;
+            goto done;
+        }
+        SDL_UploadToGPUTexture(copy, &source, &destination, false);
+        SDL_EndGPUCopyPass(copy);
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) { commands = NULL; goto done; }
+    commands = NULL;
+    texture = wrap_texture(renderer, scene->device, gpu, rgba->w, rgba->h);
+    if (texture) gpu = NULL;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (gpu) SDL_ReleaseGPUTexture(scene->device, gpu);
+    SDL_DestroySurface(rgba);
+    if (!texture) gpu_error("Cannot upload the grid atlas");
+    return texture;
+}
+
 SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface)
 {
     TvGpuScene *scene = tv_gpu_scene_get(renderer);
@@ -509,11 +570,8 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         }
     }, {.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT},
        {.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT}};
-    /* MSAA and anisotropy come with the FSR1 frame upscale preset (see
-       tv_gpu_scene_preset): the quality preset renders at half resolution
-       with 8 samples and 16x AF, the performance preset at quarter
-       resolution with 4 samples and 8x AF (validated against the device,
-       with fallbacks). */
+    /* MSAA comes from the persisted preset (see tv_gpu_scene_preset):
+       the sample count is validated against the device, with fallbacks. */
     int msaa = render_preset.msaa_samples, anisotropy = render_preset.anisotropy;
     if (msaa > SDL_GPU_SAMPLECOUNT_1) {
         SDL_GPUSampleCount wanted = msaa, fallback = msaa == SDL_GPU_SAMPLECOUNT_8
@@ -525,6 +583,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         }
     }
     scene->msaa = msaa;
+    scene->anisotropy = render_preset.anisotropy;
     SDL_GPUGraphicsPipelineCreateInfo pipeline = {
         .vertex_shader = vertex, .fragment_shader = fragment,
         .vertex_input_state = {&buffer, 1, attributes, SDL_arraysize(attributes)},
@@ -628,7 +687,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     if (!scene->surface_sampler) {
         /* The device may not expose the anisotropy feature; bilinear alone
            still beats nearest for the 3D surfaces. */
-        fprintf(stderr, "[fsr-debug] anisotropy %d failed: %s\n", anisotropy, SDL_GetError());
+        fprintf(stderr, "anisotropic filtering %dx failed: %s\n", anisotropy, SDL_GetError());
         surface_info.enable_anisotropy = false;
         scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
     }
@@ -638,15 +697,10 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         sizeof(tv_ao_composite_frag_shader), TV_MSL(tv_ao_composite_frag_shader_msl), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
         sizeof(tv_fog_frag_shader), TV_MSL(tv_fog_frag_shader_msl), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    scene->easu_pipeline = postprocess_pipeline(scene->device, tv_easu_frag_shader,
-        sizeof(tv_easu_frag_shader), TV_MSL(tv_easu_frag_shader_msl), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    scene->rcas_pipeline = postprocess_pipeline(scene->device, tv_rcas_frag_shader,
-        sizeof(tv_rcas_frag_shader), TV_MSL(tv_rcas_frag_shader_msl), 1, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    scene->rcas_sharpness = 0.25f;
     if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline
         || !scene->cloud_pipeline || !scene->sampler || !scene->linear_sampler
         || !scene->surface_sampler || !scene->ao_pipeline || !scene->composite_pipeline
-        || !scene->fog_pipeline || !scene->easu_pipeline || !scene->rcas_pipeline
+        || !scene->fog_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -704,10 +758,6 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
     if (scene->fog_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->fog_pipeline);
-    if (scene->easu_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->easu_pipeline);
-    if (scene->rcas_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rcas_pipeline);
-    SDL_DestroyTexture(scene->upscaled);
-    SDL_DestroyTexture(scene->sharpened);
     free(scene->terrain_indices);
     free(scene->vertices);
     free(scene->draws);
@@ -1099,7 +1149,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
     /* Encode prior SDL draws before cycling the shared color target. SDL's GPU
        renderer submits at Present, so this pass never reads SDL-owned targets. */
     if (!SDL_FlushRenderer(scene->renderer)) goto done;
-    /* The queued 2D draws may carry the FSR1 render scale; the presentation
+    /* The queued 2D draws draw in scene coordinates; the presentation
        below works in output coordinates. */
     SDL_SetRenderScale(scene->renderer, 1.0f, 1.0f);
     Uint32 bytes = (Uint32)(scene->vertex_count * sizeof(TvGpuVertex));
@@ -1211,10 +1261,13 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             }
             bound_kind = draw->kind;
         }
-        /* The anisotropic surface sampler belongs to the FSR1 render path;
-           the native resolution path keeps nearest for pixel-exact output,
-           and the cloud density map uses linear filtering when requested. */
-        SDL_GPUSampler *draw_sampler = scene->msaa > 1 ? scene->surface_sampler : scene->sampler;
+        /* The anisotropic surface sampler is the quality setting, at every
+           render mode: with the grid atlas uploaded without a mip chain,
+           bilinear + anisotropy resolves the AI 2x texture detail into
+           smoother, sharper surfaces and beats nearest aliasing on the
+           originals. ANISOTROPY 0 keeps the pixel-exact nearest sampler.
+           The cloud density map uses linear filtering when requested. */
+        SDL_GPUSampler *draw_sampler = scene->anisotropy > 0 ? scene->surface_sampler : scene->sampler;
         if (draw->kind == DRAW_CLOUD) {
             SDL_ScaleMode mode = SDL_SCALEMODE_NEAREST;
             SDL_GetTextureScaleMode(draw->texture, &mode);
@@ -1312,85 +1365,10 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         SDL_EndGPURenderPass(pass);
         break;
     }
-    /* FSR1: when an output resolution is set and the scene rendered below
-       it, EASU upscales the frame and RCAS sharpens it at the output
-       resolution (the AMD FidelityFX-FSR1 order). The scene colour is
-       premultiplied; the shaders carry the alpha through untouched. */
-    int output_width = scene->output_width ? scene->output_width : scene->width;
-    int output_height = scene->output_height ? scene->output_height : scene->height;
-    if (scene->output_width && (output_width != scene->width || output_height != scene->height)) {
-        if (output_width != scene->created_width || output_height != scene->created_height) {
-            SDL_GPUTextureCreateInfo info = {
-                .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-                .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                .width = (Uint32)output_width, .height = (Uint32)output_height,
-                .layer_count_or_depth = 1, .num_levels = 1, .sample_count = SDL_GPU_SAMPLECOUNT_1
-            };
-            SDL_GPUTexture *gpu = SDL_CreateGPUTexture(scene->device, &info);
-            SDL_Texture *upscaled = gpu ? wrap_texture(scene->renderer, scene->device, gpu,
-                                                       output_width, output_height) : NULL;
-            gpu = SDL_CreateGPUTexture(scene->device, &info);
-            SDL_Texture *sharpened = gpu ? wrap_texture(scene->renderer, scene->device, gpu,
-                                                        output_width, output_height) : NULL;
-            if (!upscaled || !sharpened
-                || !SDL_SetTextureBlendMode(upscaled, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
-                || !SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_NEAREST)
-                || !SDL_SetTextureBlendMode(sharpened, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
-                || !SDL_SetTextureScaleMode(sharpened, SDL_SCALEMODE_NEAREST)) {
-                gpu_error("Cannot resize the FSR1 targets");
-                if (upscaled) SDL_DestroyTexture(upscaled);
-                if (sharpened) SDL_DestroyTexture(sharpened);
-                goto done;
-            }
-            SDL_DestroyTexture(scene->upscaled);
-            SDL_DestroyTexture(scene->sharpened);
-            scene->upscaled = upscaled;
-            scene->sharpened = sharpened;
-            scene->created_width = output_width;
-            scene->created_height = output_height;
-        }
-        /* The EASU constants (FsrEasuCon): the output integer position maps
-           into the source through the scale and the half-texel centring. */
-        Uint32 con[16] = {
-            float_bits((float)scene->width / output_width),
-            float_bits((float)scene->height / output_height),
-            float_bits(.5f * scene->width / output_width - .5f),
-            float_bits(.5f * scene->height / output_height - .5f),
-            float_bits(1.0f / scene->width), float_bits(1.0f / scene->height),
-            float_bits(1.0f / scene->width), float_bits(-1.0f / scene->height),
-            float_bits(-1.0f / scene->width), float_bits(2.0f / scene->height),
-            float_bits(1.0f / scene->width), float_bits(2.0f / scene->height),
-            0, float_bits(4.0f / scene->height), 0, 0};
-        SDL_GPUColorTargetInfo target = {
-            .texture = native_texture(scene->upscaled), .load_op = SDL_GPU_LOADOP_DONT_CARE,
-            .store_op = SDL_GPU_STOREOP_STORE, .cycle = true
-        };
-        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
-        if (!pass) goto done;
-        SDL_BindGPUGraphicsPipeline(pass, scene->easu_pipeline);
-        SDL_GPUTextureSamplerBinding sample = {native_texture(result), scene->sampler};
-        SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
-        SDL_PushGPUFragmentUniformData(commands, 0, con, sizeof(con));
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-        SDL_EndGPURenderPass(pass);
-        /* The RCAS constant (FsrRcasCon): the sharpness in stops as
-           exp2(-stops), bit-cast for the shader. */
-        Uint32 rcon[4] = {float_bits(exp2f(-scene->rcas_sharpness)), 0, 0, 0};
-        target.texture = native_texture(scene->sharpened);
-        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
-        if (!pass) goto done;
-        SDL_BindGPUGraphicsPipeline(pass, scene->rcas_pipeline);
-        sample.texture = native_texture(scene->upscaled);
-        SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
-        SDL_PushGPUFragmentUniformData(commands, 0, rcon, sizeof(rcon));
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-        SDL_EndGPURenderPass(pass);
-        result = scene->sharpened;
-    }
     ok = SDL_SubmitGPUCommandBuffer(commands);
     commands = NULL;
     if (ok) {
-        SDL_FRect destination = {0, 0, output_width, output_height};
+        SDL_FRect destination = {0, 0, scene->width, scene->height};
         ok = SDL_RenderTexture(scene->renderer, result, NULL, &destination);
     }
 done:
@@ -1399,17 +1377,3 @@ done:
     return ok;
 }
 
-/* The RCAS sharpness in stops for the FSR1 frame upscale: 0 is maximum,
-   higher is milder. */
-void tv_gpu_scene_sharpness(TvGpuScene *scene, float stops)
-{
-    if (scene) scene->rcas_sharpness = stops;
-}
-
-/* Set the FSR1 output resolution; 0x0 presents the scene 1:1. */
-void tv_gpu_scene_output_size(TvGpuScene *scene, int width, int height)
-{
-    if (!scene) return;
-    scene->output_width = width;
-    scene->output_height = height;
-}

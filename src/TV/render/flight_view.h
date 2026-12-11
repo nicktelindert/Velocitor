@@ -19,9 +19,9 @@
 #include "gpu_scene.h"
 
 /* The 3D flight view, split from game.c per the bug list's clean-code pass:
-   it owns the session render settings (the FSR1 frame upscale, the ambient
-   occlusion, the slope UV correction and the native-path MSAA/anisotropy
-   filter levels) and draws the terrain, sky, models and projectiles. */
+   it owns the session render settings (the ambient occlusion, the slope UV
+   correction and the MSAA/anisotropy filter levels) and draws the terrain,
+   sky, models and projectiles. */
 
 /* A per-tile surface overlay drawn between the terrain batches (the tunnel
    mouths of the active and the neighbouring levels). */
@@ -30,23 +30,17 @@ typedef int (*TvSurfaceTileOverlay)(void *context, SDL_Renderer *renderer,
 
 /* --- Session render settings ------------------------------------------- */
 
-/* The FSR1 frame upscale factor: 0 = off (native resolution), 2 = quality
-   (half resolution), 4 = performance (quarter). */
-void tv_flight_view_set_mode(int fsr1_factor);
-int tv_flight_view_mode(void);
 /* The slope UV correction (F8) and the ambient occlusion pass. */
 void tv_flight_view_toggle_uv_correction(void);
 int tv_flight_view_uv_correction(void);
 void tv_flight_view_set_ambient_occlusion(int enable);
-/* The native-resolution anti-aliasing and texture filtering levels
-   (0 = off). They apply while the FSR1 frame upscale is off; the quality
-   preset keeps its fixed 8x/16x pair and the performance preset its 4x/8x. */
+/* The anti-aliasing sample count (1/2/4/8) and the anisotropic texture
+   filtering level (0 = the pixel-exact nearest sampler; 2..16 softens the
+   textures and is opt-in). */
 void tv_flight_view_set_filter(int msaa_samples, int anisotropy);
 int tv_flight_view_filter_msaa(void);
 int tv_flight_view_filter_anisotropy(void);
-/* Applies the render settings to the next tv_gpu_scene_create: the FSR1
-   presets carry their fixed MSAA/anisotropy pairs, the native path the
-   persisted filter settings. */
+/* Applies the render settings to the next tv_gpu_scene_create. */
 void tv_flight_view_scene_preset(SDL_Renderer *renderer);
 
 /* --- Shared flight helpers ---------------------------------------------- */

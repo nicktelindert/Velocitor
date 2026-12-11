@@ -351,13 +351,11 @@ static void option_lines(const TvFrontend *f, char option[10][96], const char *i
     snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
     snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
-    snprintf(option[3], 96, "RENDER: %s", f->render_mode == 0 ? "Off"
-        : f->render_mode == 4 ? "Performance" : "Quality");
-    snprintf(option[4], 96, "TEXTURES: %s", f->texture_mode ? "AI upscaling" : "Original");
-    snprintf(option[5], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
-    snprintf(option[6], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
-    snprintf(option[7], 96, "MSAA: %dx", f->filter_msaa);
-    snprintf(option[8], 96, "ANISOTROPY: %dx", f->filter_anisotropy);
+    snprintf(option[3], 96, "TEXTURES: %s", f->texture_mode ? "AI upscaling" : "Original");
+    snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
+    snprintf(option[5], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
+    snprintf(option[6], 96, "MSAA: %dx", f->filter_msaa);
+    snprintf(option[7], 96, "ANISOTROPY: %dx", f->filter_anisotropy);
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
@@ -366,8 +364,7 @@ static void option_lines(const TvFrontend *f, char option[10][96], const char *i
     items[5] = option[5];
     items[6] = option[6];
     items[7] = option[7];
-    items[8] = option[8];
-    items[9] = "CONTROLS";
+    items[8] = "CONTROLS";
 }
 
 /* Reproduces the DOS front end: a title band, frame and centred 23px font
@@ -881,7 +878,7 @@ static int menu_content(const TvFrontend *f, char option[10][96], const char *it
     case TV_FRONT_OPTIONS:
         *title = "OPTIONS";
         option_lines(f, option, items);
-        return 10;
+        return 9;
     case TV_FRONT_PLAY: {
         int count = 0;
         *title = "PLAY GAME";

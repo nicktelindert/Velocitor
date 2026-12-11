@@ -182,19 +182,48 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
         if (extractor.extract("output", out) != 0 && extractor.extract("out0", out) != 0)
             goto fail;
     }
-    /* The 2x models output directly; the 4x level model box-downsamples to
-       the 2x the texture pipeline uses. */
+    /* The 2x models output directly; the 4x level model downsamples to the
+       2x the texture pipeline uses. A box average of 16 texels would blur
+       the model's detail back toward the original look, so the 2x texel
+       samples a Catmull-Rom bicubic over its 4x4 neighbourhood instead:
+       sharper, and it preserves what the model actually added. */
     if (out.w == width * 4 && out.h == height * 4) {
+        static const float catmull[4] = {-1.0f / 16.0f, 9.0f / 16.0f,
+                                          9.0f / 16.0f, -1.0f / 16.0f};
         ncnn::Mat half(width * 2, height * 2, 3);
-        for (int c = 0; c < 3; ++c)
-            for (int y = 0; y < height * 2; ++y)
-                for (int x = 0; x < width * 2; ++x) {
-                    float total = 0;
-                    for (int sy = 0; sy < 2; ++sy)
-                        for (int sx = 0; sx < 2; ++sx)
-                            total += out.channel(c).row(y * 2 + sy)[x * 2 + sx];
-                    half.channel(c).row(y)[x] = total / 4;
+        for (int y = 0; y < height * 2; ++y) {
+            /* The source rows around the 2x texel centre: y*2 sits on a
+               4x texel boundary, so -1..+2 covers the bicubic taps. */
+            int sy[4];
+            for (int t = 0; t < 4; ++t) {
+                int row = y * 2 - 1 + t;
+                if (row < 0) row = 0;
+                if (row >= height * 4) row = height * 4 - 1;
+                sy[t] = row;
+            }
+            for (int x = 0; x < width * 2; ++x) {
+                int sx[4];
+                for (int t = 0; t < 4; ++t) {
+                    int column = x * 2 - 1 + t;
+                    if (column < 0) column = 0;
+                    if (column >= width * 4) column = width * 4 - 1;
+                    sx[t] = column;
                 }
+                for (int c = 0; c < 3; ++c) {
+                    float rows[4];
+                    for (int ry = 0; ry < 4; ++ry) {
+                        float value = 0;
+                        for (int rx = 0; rx < 4; ++rx)
+                            value += catmull[rx]
+                                * out.channel(c).row(sy[ry])[sx[rx]];
+                        rows[ry] = value;
+                    }
+                    float value = 0;
+                    for (int ry = 0; ry < 4; ++ry) value += catmull[ry] * rows[ry];
+                    half.channel(c).row(y)[x] = value;
+                }
+            }
+        }
         out = half;
     }
     if (out.w != width * 2 || out.h != height * 2) {

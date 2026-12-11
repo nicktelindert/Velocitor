@@ -139,179 +139,115 @@ static void remove_ai_leftovers(void)
     free(list.names);
 }
 
-/* The render mode replaces the old texture factor as the stored setting:
-   0 = off (the native resolution path), 2 = quality (half resolution
-   render), 4 = performance (quarter). The legacy factor values map onto
-   it. The file carries a second line with the UI mode. */
-int tv_render_mode_load(void)
+/* The settings file (textures.cfg) holds the UI mode, the HUD style, the
+   AI texture mode and the MSAA/anisotropy filter levels, one per line. The
+   FSR1 frame upscale was removed: its retired header line still starts
+   files from that era, and a second line carrying a UI mode instead of a
+   HUD style marks those files, so every logical line shifts up one. */
+static int read_setting_line(char option[32], unsigned line)
 {
-    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    char *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    char rows[8][32] = {{0}};
     FILE *file;
-    int mode = 2;
-    if (!path) return mode;
+    unsigned count = 0;
+    int legacy = 0;
+    if (!path) return 0;
     file = fopen(path, "rb");
     if (file) {
-        int ok = fgets(option, sizeof(option), file) && !ferror(file);
+        while (count < 8 && fgets(rows[count], sizeof(rows[0]), file)) ++count;
         fclose(file);
-        if (ok) {
-            if (!strcmp(option, "off\n") || !strcmp(option, "original\n") || !strcmp(option, "x1\n"))
-                mode = 0;
-            else if (!strcmp(option, "performance\n") || !strcmp(option, "x4\n")
-                     || !strcmp(option, "x6\n") || !strcmp(option, "ai-clearreality\n")
-                     || !strcmp(option, "ai-x4plus\n"))
-                mode = 4;
-            else if (strcmp(option, "quality\n") && strcmp(option, "x2\n"))
-                fprintf(stderr, "Invalid render mode in %s\n", path);
-        }
     }
     free(path);
-    return mode;
+    if (!count) return 0;
+    /* The current layout starts with a UI mode (original/stretch); anything
+       else heading the file is the retired render header. A UI mode on the
+       second line (instead of a HUD style) marks the same era. */
+    if (strcmp(rows[0], "original\n") && strcmp(rows[0], "stretch\n")) legacy = 1;
+    else if (count > 1 && strcmp(rows[1], "classic\n") && strcmp(rows[1], "wide\n"))
+        legacy = 1;
+    line += (unsigned)legacy;
+    if (line >= count) return 0;
+    memcpy(option, rows[line], 32);
+    return 1;
 }
 
 /* The flight UI presentation of the front end: 0 = original (the 4:3
-   letterbox), 1 = stretch (the per-screen fill). Settings from before the
-   UI option carry one line only; the default is original. */
+   letterbox), 1 = stretch (the per-screen fill). The default is original. */
 int tv_ui_mode_load(void)
 {
-    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
-    FILE *file;
+    char option[32];
     int mode = 0;
-    if (!path) return mode;
-    file = fopen(path, "rb");
-    if (file) {
-        char render[32];
-        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
-            && fgets(option, sizeof(option), file) && !ferror(file);
-        fclose(file);
-        if (ok) {
-            if (!strcmp(option, "stretch\n")) mode = 1;
-            else if (strcmp(option, "original\n") && strcmp(option, "\n"))
-                fprintf(stderr, "Invalid UI mode in %s\n", path);
-        }
-    }
-    free(path);
+    if (!read_setting_line(option, 0)) return mode;
+    if (!strcmp(option, "stretch\n")) mode = 1;
+    else if (strcmp(option, "original\n") && strcmp(option, "\n"))
+        fprintf(stderr, "Invalid UI mode in %s\n", TEXTURE_SETTING);
     return mode;
 }
 
 /* The flight HUD style: 0 = classic (the centred original status bar), 1 =
-   wide (the widescreen atlas HUD). Files without the third line default to
-   wide. */
+   wide (the widescreen atlas HUD). The default is wide. */
 int tv_hud_mode_load(void)
 {
-    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
-    FILE *file;
+    char option[32];
     int mode = 1;
-    if (!path) return mode;
-    file = fopen(path, "rb");
-    if (file) {
-        char render[32], ui[32];
-        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
-            && fgets(ui, sizeof(ui), file)             /* the UI mode line */
-            && fgets(option, sizeof(option), file) && !ferror(file);
-        fclose(file);
-        if (ok) {
-            if (!strcmp(option, "classic\n")) mode = 0;
-            else if (strcmp(option, "wide\n") && strcmp(option, "\n"))
-                fprintf(stderr, "Invalid HUD mode in %s\n", path);
-        }
-    }
-    free(path);
+    if (!read_setting_line(option, 1)) return mode;
+    if (!strcmp(option, "classic\n")) mode = 0;
+    else if (strcmp(option, "wide\n") && strcmp(option, "\n"))
+        fprintf(stderr, "Invalid HUD mode in %s\n", TEXTURE_SETTING);
     return mode;
 }
 
 /* The optional AI texture upscaling: 0 = the original game textures (the
-   default, so the option is never promoted), 1 = the AI 2x level textures.
-   Files without the fourth line default to original. */
+   default), 1 = the AI 2x level textures. */
 int tv_texture_mode_load(void)
 {
-    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
-    FILE *file;
+    char option[32];
     int mode = 0;
-    if (!path) return mode;
-    file = fopen(path, "rb");
-    if (file) {
-        char render[32], ui[32], hud[32];
-        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
-            && fgets(ui, sizeof(ui), file)             /* the UI mode line */
-            && fgets(hud, sizeof(hud), file)           /* the HUD mode line */
-            && fgets(option, sizeof(option), file) && !ferror(file);
-        fclose(file);
-        if (ok) {
-            if (!strcmp(option, "ai\n")) mode = 1;
-            else if (strcmp(option, "original\n") && strcmp(option, "\n"))
-                fprintf(stderr, "Invalid texture mode in %s\n", path);
-        }
-    }
-    free(path);
+    if (!read_setting_line(option, 2)) return mode;
+    if (!strcmp(option, "ai\n")) mode = 1;
+    else if (strcmp(option, "original\n") && strcmp(option, "\n"))
+        fprintf(stderr, "Invalid texture mode in %s\n", TEXTURE_SETTING);
     return mode;
 }
 
-/* The native-resolution anti-aliasing (bug list 3): the MSAA sample count
-   of the GPU scene while the FSR1 frame upscale is off. The default (8x)
-   matches the quality preset's smoothing; files without the line keep it. */
+/* The MSAA sample count of the 3D scene: 1, 2, 4 or 8 per pixel. */
 int tv_filter_msaa_load(void)
 {
-    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
-    FILE *file;
+    char option[32];
     int msaa = 8;
-    if (!path) return msaa;
-    file = fopen(path, "rb");
-    if (file) {
-        char render[32], ui[32], hud[32], texture[32];
-        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
-            && fgets(ui, sizeof(ui), file)             /* the UI mode line */
-            && fgets(hud, sizeof(hud), file)           /* the HUD mode line */
-            && fgets(texture, sizeof(texture), file)   /* the texture mode line */
-            && fgets(option, sizeof(option), file) && !ferror(file);
-        fclose(file);
-        if (ok) {
-            int value = atoi(option);
-            if (value == 1 || value == 2 || value == 4 || value == 8) msaa = value;
-            else fprintf(stderr, "Invalid MSAA sample count in %s\n", path);
-        }
+    if (!read_setting_line(option, 3)) return msaa;
+    {
+        int value = atoi(option);
+        if (value == 1 || value == 2 || value == 4 || value == 8) msaa = value;
+        else fprintf(stderr, "Invalid MSAA sample count in %s\n", TEXTURE_SETTING);
     }
-    free(path);
     return msaa;
 }
 
-/* The anisotropic texture filtering level (bug list 3): 0 = off, up to 16.
-   The default (16x) matches the quality preset; files without the line
-   keep it. */
+/* The anisotropic filtering level of the surface sampler: 0 = the
+   pixel-exact nearest sampler (the default), 2..16 softens the textures
+   and is opt-in. */
 int tv_filter_anisotropy_load(void)
 {
-    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
-    FILE *file;
-    int anisotropy = 16;
-    if (!path) return anisotropy;
-    file = fopen(path, "rb");
-    if (file) {
-        char render[32], ui[32], hud[32], texture[32], msaa[32];
-        int ok = fgets(render, sizeof(render), file)
-            && fgets(ui, sizeof(ui), file)
-            && fgets(hud, sizeof(hud), file)
-            && fgets(texture, sizeof(texture), file)
-            && fgets(msaa, sizeof(msaa), file)          /* the MSAA line */
-            && fgets(option, sizeof(option), file) && !ferror(file);
-        fclose(file);
-        if (ok) {
-            int value = atoi(option);
-            if (value >= 0 && value <= 16) anisotropy = value;
-            else fprintf(stderr, "Invalid anisotropy level in %s\n", path);
-        }
+    char option[32];
+    int anisotropy = 0;
+    if (!read_setting_line(option, 4)) return anisotropy;
+    {
+        int value = atoi(option);
+        if (value >= 0 && value <= 16) anisotropy = value;
+        else fprintf(stderr, "Invalid anisotropy level in %s\n", TEXTURE_SETTING);
     }
-    free(path);
     return anisotropy;
 }
 
-int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode,
-                        int filter_msaa, int filter_anisotropy)
+int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
+                             int filter_msaa, int filter_anisotropy)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
     char value[128];
     if (!state.directory) return 1;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n%s\n%d\n%d\n",
-             render_mode == 0 ? "off" : render_mode == 4 ? "performance" : "quality",
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
              texture_mode ? "ai" : "original",

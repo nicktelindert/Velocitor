@@ -1,7 +1,7 @@
 /* The 3D flight view, split from game.c per the clean-code pass: the sky,
    terrain, models, pickups and projectiles of one frame, plus the session
-   render settings (the FSR1 frame upscale, the ambient occlusion, the slope
-   UV correction and the native-path filter levels) it renders with. */
+   render settings (the ambient occlusion, the slope UV correction and the
+   MSAA/anisotropy filter levels) it renders with. */
 #include "flight_view.h"
 #include "camera.h"
 #include "cave.h"
@@ -16,19 +16,14 @@
 enum { RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
 static int ambient_occlusion = 1;
-/* The FSR1 frame upscale: 0 = off, 2 = quality (half resolution render),
-   4 = performance (quarter resolution render). */
-static int fsr1_factor;
-/* The native-resolution anti-aliasing and anisotropic filtering levels
-   (0 = off), applied while the FSR1 frame upscale is off; the quality
-   preset keeps 8x/16x and the performance preset 4x/8x. */
+/* The anti-aliasing sample count and the anisotropic filtering level
+   (0 = off). The filtering softens the textures and is opt-in: the default
+   keeps the pixel-exact original look. */
 static int filter_msaa, filter_anisotropy;
 /* F8 turns the slope UV correction on or off. It is separate from the
    terrain smoothing (F7) and from the GPU terrain buffer (F9). */
 static int terrain_uv_correction = 1;
 
-void tv_flight_view_set_mode(int mode) { fsr1_factor = mode; }
-int tv_flight_view_mode(void) { return fsr1_factor; }
 void tv_flight_view_toggle_uv_correction(void) { terrain_uv_correction = !terrain_uv_correction; }
 int tv_flight_view_uv_correction(void) { return terrain_uv_correction; }
 void tv_flight_view_set_ambient_occlusion(int enable) { ambient_occlusion = enable; }
@@ -40,22 +35,16 @@ void tv_flight_view_set_filter(int msaa_samples, int anisotropy)
 int tv_flight_view_filter_msaa(void) { return filter_msaa; }
 int tv_flight_view_filter_anisotropy(void) { return filter_anisotropy; }
 
-/* The scene preset for the next tv_gpu_scene_create: the FSR1 presets carry
-   their fixed MSAA/anisotropy pairs; the native path carries the persisted
-   filter settings, with the sample counts mapped onto the SDL enum values. */
+/* The scene preset for the next tv_gpu_scene_create: the MSAA sample count
+   and the surface sampler follow the persisted filter settings; the
+   anisotropic filtering (0 = pixel-exact) is opt-in. */
 void tv_flight_view_scene_preset(SDL_Renderer *renderer)
 {
-    int msaa, anisotropy;
-    if (fsr1_factor == 2) { msaa = SDL_GPU_SAMPLECOUNT_8; anisotropy = 16; }
-    else if (fsr1_factor == 4) { msaa = SDL_GPU_SAMPLECOUNT_4; anisotropy = 8; }
-    else {
-        msaa = filter_msaa == 2 ? SDL_GPU_SAMPLECOUNT_2
-            : filter_msaa == 4 ? SDL_GPU_SAMPLECOUNT_4
-            : filter_msaa == 8 ? SDL_GPU_SAMPLECOUNT_8 : SDL_GPU_SAMPLECOUNT_1;
-        anisotropy = filter_anisotropy;
-    }
+    int msaa = filter_msaa == 2 ? SDL_GPU_SAMPLECOUNT_2
+        : filter_msaa == 4 ? SDL_GPU_SAMPLECOUNT_4
+        : filter_msaa == 8 ? SDL_GPU_SAMPLECOUNT_8 : SDL_GPU_SAMPLECOUNT_1;
     (void)renderer;
-    tv_gpu_scene_preset(msaa, anisotropy);
+    tv_gpu_scene_preset(msaa, filter_anisotropy);
 }
 
 const TvFighter *tv_world_object_pose(const TvTerrain *terrain, const TvObjects *objects,
@@ -211,17 +200,6 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
     view.light = space == TV_SPACE_CAVE ? NULL : &terrain->light;
-    /* FSR1 renders the 3D view below the output resolution; the focal and
-       the clipping follow the render size, so the field of view stays
-       identical and the frame is upscaled by EASU+RCAS at present time.
-       Only the full-window flight view qualifies: the frontend preview
-       draws into a sub-viewport, where the render scale would shift the
-       2D layers. */
-    int output_width = view.width, output_height = view.height;
-    if (fsr1_factor > 1 && tv_gpu_scene_get(renderer) && !SDL_RenderViewportSet(renderer)) {
-        view.width = (output_width + fsr1_factor / 2) / fsr1_factor;
-        view.height = (output_height + fsr1_factor / 2) / fsr1_factor;
-    }
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
@@ -244,14 +222,6 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     int sx, sy;
     view.gpu = tv_gpu_scene_get(renderer);
     if (view.gpu && !tv_gpu_scene_begin(view.gpu, width, height)) return 0;
-    /* The FSR1 2D layers (the sky, the stars and the CPU-clipped batches)
-       draw in render coordinates and scale up to the window. */
-    if (view.gpu && fsr1_factor > 1 && !SDL_RenderViewportSet(renderer)) {
-        tv_gpu_scene_output_size(view.gpu, output_width, output_height);
-        SDL_SetRenderScale(renderer, (float)fsr1_factor, (float)fsr1_factor);
-    } else if (view.gpu) {
-        tv_gpu_scene_output_size(view.gpu, 0, 0);
-    }
     /* terrain.vert clips the near plane in hardware, so dive flights keep the
        GPU path: falling back to the CPU-clipped 2D terrain would drop the
        terrain out of the depth buffer, leaving models unoccluded when

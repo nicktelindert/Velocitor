@@ -337,7 +337,6 @@ int tv_game_run(int argc, char **argv)
     int check_cinematics = 0, cinematic_frames = 0, cinematic_departed = 0, cinematic_captured = 0;
     int frontend_enabled = 1, check_frontend = 0, frontend_stage = 0, frontend_frames = 0;
     int frontend_new_game = 0, frontend_music = -1;
-    int frontend_texture_mode = 0;
     int check_boss = 0, boss_check_stage = 0, boss_check_frames = 0;
     int32_t boss_check_part = -1;
     size_t boss_waypoint = SIZE_MAX;
@@ -369,20 +368,6 @@ int tv_game_run(int argc, char **argv)
     TvGpuScene *gpu_scene = NULL;
     int software_check = 0;
     const char *texture_cache = NULL;
-    /* The FSR1 frame upscale: TV_FSR1 overrides the persisted render mode
-       for the session (performance, quality or off). */
-    const char *fsr1 = getenv("TV_FSR1");
-    int fsr1_override = -1;
-    if (fsr1) {
-        if (!strcmp(fsr1, "performance") || !strcmp(fsr1, "4")) fsr1_override = 4;
-        else if (!strcmp(fsr1, "quality") || !strcmp(fsr1, "2")) fsr1_override = 2;
-        else if (!strcmp(fsr1, "off") || !strcmp(fsr1, "0")) fsr1_override = 0;
-        else fprintf(stderr, "Unknown TV_FSR1 mode %s (performance, quality or off)\n", fsr1);
-    }
-    /* The persisted mode loads once the texture directory exists; without
-       it (the standalone checks) only the override or the native path
-       applies. */
-    tv_flight_view_set_mode(fsr1_override >= 0 ? fsr1_override : 0);
     SDL_Texture *textures = NULL, *sky = NULL;
     TvModelScene *models = NULL;
     TvModelScene *tunnel_models = NULL;
@@ -734,16 +719,9 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
-                /* The xBRZ texture enhancement is retired: the FSR1 frame
-                   upscale replaces it, so the textures stay original and
-                   the level-load enhancement cost is gone. */
-                tv_flight_view_set_mode(fsr1_override >= 0 ? fsr1_override : tv_render_mode_load());
-                /* The native-resolution filter levels load alongside the
-                   render mode; they apply while the frame upscale is off. */
+                /* The MSAA/anisotropy filter levels load from the
+                   persisted settings. */
                 tv_flight_view_set_filter(tv_filter_msaa_load(), tv_filter_anisotropy_load());
-                /* The pixel-exact rendering checks stay on the native path
-                   unless TV_FSR1 explicitly selects the frame upscale. */
-                if (check && fsr1_override < 0) tv_flight_view_set_mode(0);
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -758,7 +736,6 @@ load_level:
             }
         }
     }
-    front.render_mode = tv_flight_view_mode();
     front.ui_mode = tv_ui_mode_load();
     front.hud_mode = tv_hud_mode_load();
     front.texture_mode = tv_texture_mode_load();
@@ -1428,7 +1405,6 @@ run_loop:
     chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
-        front.render_mode = tv_flight_view_mode();
         SDL_Event event;
         const bool *keys;
         Uint64 now = SDL_GetPerformanceCounter();
@@ -1567,21 +1543,16 @@ run_loop:
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 6 && front.screen == TV_FRONT_OPTIONS) {
                 if (front.music_volume != 0) { fprintf(stderr, "Music option was not applied\n"); goto done; }
-                frontend_texture_mode = front.render_mode;
+                /* Two DOWN steps move from the music volume onto the
+                   textures line; RETURN toggles the AI upscaling on. */
                 if (!frontend_check_key(SDLK_DOWN) || !frontend_check_key(SDLK_DOWN)) goto done;
                 key = SDLK_RETURN; frontend_stage = 60;
             } else if (frontend_stage == 60 && front.screen == TV_FRONT_OPTIONS) {
-                /* The render option cycles off -> performance -> quality -> off. */
-                if (front.render_mode == frontend_texture_mode) {
-                    key = SDLK_ESCAPE; frontend_stage = 61;
-                } else key = SDLK_RETURN;
-            } else if (frontend_stage == 61 && (front.screen == TV_FRONT_OPTIONS
-                                                || front.screen == TV_FRONT_MAIN)) {
-                /* The stage 60 escape may already have closed the options; a
-                   second escape at the main menu would open the quit screen
-                   instead. */
-                if (front.screen == TV_FRONT_OPTIONS) key = SDLK_ESCAPE;
-                frontend_stage = 7;
+                if (front.texture_mode != 1) {
+                    fprintf(stderr, "Texture option was not applied\n"); goto done;
+                }
+                /* Escape returns from the options screen to the main menu. */
+                key = SDLK_ESCAPE; frontend_stage = 7;
             } else if (frontend_stage == 7 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; ++frontend_stage;
             } else if (frontend_stage == 8 && front.screen == TV_FRONT_PLAY) {
@@ -1840,7 +1811,6 @@ run_loop:
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 int ww, wh;
                 int was_fullscreen = front.fullscreen;
-                int was_render = front.render_mode;
                 int was_texture = front.texture_mode;
                 int was_ui = front.ui_mode;
                 int was_hud = front.hud_mode;
@@ -1860,14 +1830,13 @@ run_loop:
                     accumulator = 0;
                 }
                 if (action == TV_FRONT_SETTINGS) {
-                    if (front.render_mode != was_render || front.ui_mode != was_ui
+                    if (front.ui_mode != was_ui
                         || front.hud_mode != was_hud || front.texture_mode != was_texture
                         || front.filter_msaa != was_msaa
                         || front.filter_anisotropy != was_anisotropy) {
-                        if (!tv_render_mode_save(front.render_mode, front.ui_mode, front.hud_mode,
+                        if (!tv_texture_settings_save(front.ui_mode, front.hud_mode,
                                                  front.texture_mode, front.filter_msaa,
                                                  front.filter_anisotropy)) {
-                            front.render_mode = was_render;
                             front.texture_mode = was_texture;
                             front.ui_mode = was_ui;
                             front.hud_mode = was_hud;
@@ -1877,7 +1846,6 @@ run_loop:
                                 "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
-                        tv_flight_view_set_mode(front.render_mode);
                         tv_flight_view_set_filter(front.filter_msaa, front.filter_anisotropy);
                     }
                     if (front.texture_mode != was_texture && textures) {
@@ -1917,19 +1885,6 @@ run_loop:
                 front.held_key = SDLK_F1;
                 flight_controls = (TvFlightControls){0};
                 accumulator = 0;
-                continue;
-            }
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-                && (event.key.key == SDLK_F5 || event.key.key == SDLK_F6)) {
-                static char notice[32];
-                /* FSR1 renders below the output resolution: F5 selects the
-                   performance mode (quarter resolution), F6 the quality
-                   mode (half). The next frame picks the new size up and no
-                   texture re-enhancement is needed. */
-                tv_flight_view_set_mode(event.key.key == SDLK_F5 ? 4 : 2);
-                status_notice = tv_flight_view_mode() == 4 ? "RENDER: PERFORMANCE"
-                    : (snprintf(notice, sizeof(notice), "RENDER: QUALITY"), notice);
-                status_notice_time = 2.5;
                 continue;
             }
             /* F7, F8 and F9 are three independent diagnostic switches: the
@@ -2801,8 +2756,7 @@ release_level:
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
             front.fullscreen = saved_fullscreen;
-            front.render_mode = tv_flight_view_mode();
-            if (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)) goto done;
+                if (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)) goto done;
             front.screen = TV_FRONT_LEVEL_ERROR;
             SDL_strlcpy(front.load_error, level_name, sizeof(front.load_error));
             if (audio) tv_audio_stop_effects(audio);

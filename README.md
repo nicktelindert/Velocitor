@@ -73,18 +73,7 @@ We only upscale UI artwork with some help of AI but keep the menu system 4/3.
 A stretch option is available. You can however upscale it but i made it less front and center.
 
 The **Options > Textures** switch (Original / AI upscaling) applies the optional
-AI upscale to the level textures as well. It applies immediately and caches the
-upscaled level atlas per level, so the inference only runs on the first load of
-a level. The level textures use the general-purpose Real-ESRGAN x4plus model
-(run at 4x and downsampled to the 2x the texture pipeline uses); the UI artwork
-keeps the anime model. A user-supplied 2x model in `assets/ai/level-x2.param`
-and `assets/ai/level-x2.bin` takes precedence for the level textures.
-
-## Performance and Quality based upscaling
-
-We added a FSR based upscaling combined met MSAA and Anisotropic filtering instead of AI upscaling.
-The results are less spectacular but this avoid AI hallucination and reduces system requirements as AI upscaling for everything is way too heavy.
-I use the original game data for everything except for explosions and some game effects.
+AI upscale to the level textures as well.
 
 ## Optimized rendering paths 
 

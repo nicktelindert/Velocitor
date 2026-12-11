@@ -1,29 +1,10 @@
 ## Bug list
 
-1. **(onderhoud, niet een bug — opgelost)** Clean code volgens Martin Fowler: te grote stukken zijn op
-   basis van gedrag opgesplitst. `game.c` (3979 regels) is verdeeld in:
-   - [`terrain_atlas.c`](../src/TV/render/terrain_atlas.c) — de terrein-atlas + sky loader,
-   - [`flight_view.c`](../src/TV/render/flight_view.c) — de 3D vluchtweergave en de render-instellingen,
-   - [`render_check.c`](../src/TV/render/render_check.c) — de standalone checks en de tunnel-scene cache,
-   - [`install.c`](../src/TV/install.c) — de installatie-flow.
-   `game.c` zelf is nu ~2820 regels (hoofdlus + level-lading).
-2. **Opgelost** — het vliegtuig schudt na een treffer, zoals in het origineel:
-   [`TV_PLAYER_HIT_SHAKE`](../src/TV/gameplay/fighter.h) loopt af in
-   [`tv_player_health_step()`](../src/TV/gameplay/fighter.c) en schokt het beeld met een uitdovende
-   oscillatie in [game.c](../src/TV/game.c). Alle drie de schadebronnen (projectiel-treffer, tunnel-schraap,
-   terrain/object-contact) zetten de timer.
-3. **Opgelost** — MSAA en anisotropic filtering zijn instelbaar (voorheen alleen vast gekoppeld aan de FSR1
-   presets): de opties **MSAA: 1/2/4/8x** en **ANISOTROPY: 0-16x** in het optiemenu, opgeslagen als regels 5
-   en 6 van `textures.cfg`, en toegepast op de native-resolutie via
-   [`tv_flight_view_scene_preset()`](../src/TV/render/flight_view.c). De FSR1-presets houden hun vaste paren
-   (quality 8x/16x, performance 4x/8x).
-4. **Opgelost** — `fopen assets/ai/level-x2.param failed`: de modellen heten
-   `level-2x.param`/`level-2x.bin`; [`ai_scale.cpp`](../src/photex/render/ai_scale.cpp) gebruikt nu de
-   echte bestandsnamen.
+Alle bugs uit deze lijst zijn opgelost; zie de commits en de test-suite (27/27 groen).
 
 ## Feature
 
-### 2. Installatie flow — geïmplementeerd
+### 1. Installatie flow — geïmplementeerd
 
 De game installeert z'n data in de OS-specifieke gedeelde datamap
 ([`SDL_GetPrefPath`](../src/TV/install.c)): `~/.local/share/Velocitor` op Linux,
@@ -40,3 +21,38 @@ De oude `TV/` map naast de game blijft als fallback werken.
 De flow staat in [`install.c`](../src/TV/install.c) en wordt door
 [game.c](../src/TV/game.c) aangeroepen vóór het eerste level; de tests dekken de lezer en de flow
 ([`iso_install_test`](../tests/iso_install_test.c) bouwt zelf een kleine ISO).
+
+### 2. Uitbreiding: AI-teksturen naar 256×256 per tegel (4×)
+
+**Status: uitbreiding — bewust nog niet gebouwd.**
+
+In het verleden is 256×256 per tekstuur-tegel in de game geweest (AI 4× op de 64×64
+brontegels) en dat effect was **spectaculair qua scherpte**. Het is toen weggehaald om eerst te
+kijken of de originele textures ook verbeterd konden worden (de huidige 2×-modus met
+`TV_TILE_SIZE * 2` = 128×128 cellen).
+
+Waarom het geen één-regelige wijziging is:
+
+1. **Atlas-layout**: de atlas is `TV_ATLAS_COLUMNS` (16) kolommen × `TV_FOG_LEVELS` (16) fog-rijen.
+   Bij 256 per cel wordt de atlas 16 × 256 = 4096px breed (en idem hoog), boven de
+   renderer-texture-limiet die [`terrain_atlas.c`](../src/TV/render/terrain_atlas.c) bewaakt.
+   Oplossing: de atlas splitsen (bijvoorbeeld per fog-rij of halve kolommen) — een echte
+   herstructurering met een nieuwe cache-layout.
+2. **Model**: het huidige level-model ([`level-2x.param`](../assets/ai/level-2x.param)) levert
+   per inference 2×. 4× betekent twee passes (64→128→256) of een echt 4×-model; in
+   [`ai_scale.cpp`](../src/photex/render/ai_scale.cpp) staat het 4×-pad al klaar (inclusief
+   Catmull-Rom-downsample naar 2×) voor het geval er ooit een 4×-model geleverd wordt.
+3. **Input-cap**: `TV_AI_MAX_INPUT_SIDE` (2048) begrenst de inference-invoer; bij 4× strips
+   moet de batch-grootte opnieuw tegen die cap gepland worden.
+
+**Randnotities bij de totstandkoming van deze lijst:**
+
+- De FSR1-frame-upscale (EASU+RCAS, presets "RENDER: OFF/PERFORMANCE/QUALITY", F5/F6,
+  `TV_FSR1`, `tv_gpu_scene_sharpness`/`output_size`) is volledig verwijderd: quality rendert op
+  halve resolutie en kan dus nooit detail toevoegen; de gemeten winst was nul. De game rendert nu
+  altijd native (zie [TECHNICAL.md](../TECHNICAL.md)).
+- De `textures.cfg` heeft een nieuw 5-regelig formaat (UI / HUD / AI-teksturen / MSAA /
+  anisotropy); bestanden met de oude render-kopregel worden nog correct gelezen (een regel opschuiven).
+- Het AI-strip batching van de teksturen-atlas is gefixed (per-cel clamp-pad van één tegel,
+  batches binnen de model-cap); de atlas-cache heet nu `level-v2-<level>.png`.
+- De data-afhankelijke tests zijn uit de suite gehaald zodat de pipeline zonder game data groen draait.

@@ -40,18 +40,12 @@ typedef struct {
 #define DRAW_CLOUD 3
 
 /* The render preset for the next tv_gpu_scene_create: the MSAA sample count
-   and the anisotropy level that come with the FSR1 frame upscale (1/0 for
-   the native resolution path). */
+   and the anisotropy level of the surface sampler (0 = pixel-exact nearest).
+   The filtered surface sampling raises quality at every render mode. */
 void tv_gpu_scene_preset(int msaa_samples, int anisotropy);
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
 void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);
-/* The RCAS sharpness in stops for the FSR1 frame upscale (0 is maximum,
-   higher is milder). */
-void tv_gpu_scene_sharpness(TvGpuScene *scene, float stops);
-/* The output resolution the FSR1 frame upscale targets; 0x0 presents the
-   scene 1:1 at its own render size. */
-void tv_gpu_scene_output_size(TvGpuScene *scene, int width, int height);
 void tv_gpu_scene_destroy(TvGpuScene *scene);
 int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height);
 /* Enable AO for this view; begin resets it so other render paths stay unchanged. */
@@ -75,7 +69,12 @@ int tv_gpu_scene_end(TvGpuScene *scene);
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface);
 /* The same upload with a CPU Kaiser-windowed sinc mip chain, for the 3D
    geometry textures that sample with the anisotropic surface sampler. */
+/* The mip-chain upload: for single images (the cloud deck). The grid atlas
+   must NOT use it — mip levels blend across the tile cells. */
 SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface);
+/* The base-level upload for the tile-cell grid atlas: no mip chain, so the
+   filtered surface sampling cannot bleed across the cells. */
+SDL_Texture *tv_gpu_texture_from_surface_flat(SDL_Renderer *renderer, SDL_Surface *surface);
 
 #endif
 

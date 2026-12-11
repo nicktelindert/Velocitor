@@ -56,7 +56,7 @@ endif()
 # cross-compiled to Metal source and wrapped in a C-string header per shader;
 # tvgpu then compiles with TV_ENABLE_MSL_SHADERS and prefers MSL at runtime.
 set(TV_SHADERS flight.vert flight.frag ao.vert ao.frag ao_composite.frag fog.frag
-    easu.frag rcas.frag particle.frag terrain.vert terrain.frag cloud.vert cloud.frag)
+    particle.frag terrain.vert terrain.frag cloud.vert cloud.frag)
 find_program(SPIRV_CROSS spirv-cross)
 if(APPLE AND SPIRV_CROSS)
     set(TV_MSL_SHADERS ON)
@@ -109,9 +109,9 @@ if(TV_MSL_SHADERS)
     # The Metal C-string headers exist; gpu_scene.c prefers them at runtime.
     target_compile_definitions(tvgpu PRIVATE TV_ENABLE_MSL_SHADERS)
 endif()
-# The FSR1 frame upscale is the only scaling path; the xBRZ reference
-# (GPL-3.0) retired with the per-texture enhancement. The AI UI upscaler
-# (ncnn + the Real-ESRGAN animevideov3 x2 model) runs once at load time.
+# The AI 2x upscaler is the only scaling path; the xBRZ per-texture
+# enhancement and the FSR1 frame upscale both retired. (ncnn + the
+# Real-ESRGAN animevideov3 x2 model) runs once at load time.
 add_library(tvtexture src/photex/render/texture.c src/photex/render/ai_scale.cpp)
 target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn)
@@ -147,6 +147,11 @@ target_link_libraries(ai_scale_probe PRIVATE tvdata tvtexture PNG::PNG)
 add_executable(atlas_batch_probe tools/atlas_batch_probe.c src/TV/render/terrain_atlas.c)
 target_include_directories(atlas_batch_probe PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
 target_link_libraries(atlas_batch_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
+# The AI-vs-original atlas comparison: dumps PNGs and pixel statistics for
+# the visual check. Local tool only; never a suite test.
+add_executable(atlas_diff_probe tools/atlas_diff_probe.c src/TV/render/terrain_atlas.c)
+target_include_directories(atlas_diff_probe PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_link_libraries(atlas_diff_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_executable(hud_atlas tools/hud_atlas.c)
 target_link_libraries(hud_atlas PRIVATE PNG::PNG ${TV_LIBM})
 add_executable(texture_test tests/texture_test.c)

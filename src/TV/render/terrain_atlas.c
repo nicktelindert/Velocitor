@@ -148,7 +148,7 @@ SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
         SDL_Surface *cached = tv_texture_cache_load(cache_name);
         if (cached && cached->w == columns * TV_TILE_SIZE * 2
             && cached->h == (int)(rows * TV_FOG_LEVELS * TV_TILE_SIZE * 2)) {
-            original = tv_gpu_texture_from_surface_mips(renderer, cached);
+            original = tv_gpu_texture_from_surface_flat(renderer, cached);
             SDL_DestroySurface(cached);
             if (original) {
                 terrain_atlas_cell = TV_TILE_SIZE * 2;
@@ -240,7 +240,7 @@ SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
     }
     if (ai_textures && !tv_texture_cache_store(cache_name, surface))
         fprintf(stderr, "The AI texture atlas of %s will regenerate next time\n", level_name);
-    original = tv_gpu_texture_from_surface_mips(renderer, surface);
+    original = tv_gpu_texture_from_surface_flat(renderer, surface);
     SDL_DestroySurface(surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
