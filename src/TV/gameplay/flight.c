@@ -182,6 +182,26 @@ double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point
          + (dx * sin(camera->yaw) + dz * cos(camera->yaw)) * cos(camera->pitch);
 }
 
+/* The half-texel inset of the atlas cell mapping: filtered sampling stops
+   at the outer texel centres instead of crossing into the next cell. */
+#define TV_TILE_UV_INSET 0.5f
+
+float tv_flight_atlas_u(float local, unsigned texture_index, unsigned columns,
+                        float atlas_width)
+{
+    float origin = (float)(texture_index % columns) * TV_TILE_SIZE;
+    return (origin + TV_TILE_UV_INSET + local * (TV_TILE_SIZE - 2 * TV_TILE_UV_INSET))
+        / atlas_width;
+}
+
+float tv_flight_atlas_v(float local, unsigned texture_index, unsigned level,
+                        unsigned columns, float atlas_height)
+{
+    float origin = (float)((texture_index / columns) * TV_FOG_LEVELS + level) * TV_TILE_SIZE;
+    return (origin + TV_TILE_UV_INSET + local * (TV_TILE_SIZE - 2 * TV_TILE_UV_INSET))
+        / atlas_height;
+}
+
 int tv_flight_fog_level(double depth)
 {
     if (depth <= 64.0 / 31.0) return 0;
@@ -237,12 +257,11 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
         else
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
         if (batch) {
+            unsigned columns = (unsigned)batch->texture_width / TV_TILE_SIZE;
             for (i = 0; (size_t)i < n; ++i) {
-                unsigned columns = (unsigned)batch->texture_width / TV_TILE_SIZE;
-                b[i].u = (float)(((texture_index % columns) * TV_TILE_SIZE + b[i].u * TV_TILE_SIZE)
-                                 / batch->texture_width);
-                b[i].v = (float)((((texture_index / columns) * TV_FOG_LEVELS + level) * TV_TILE_SIZE
-                                  + b[i].v * TV_TILE_SIZE) / batch->texture_height);
+                b[i].u = tv_flight_atlas_u(b[i].u, texture_index, columns, batch->texture_width);
+                b[i].v = tv_flight_atlas_v(b[i].v, texture_index, level, columns,
+                                           batch->texture_height);
             }
         }
         /* Terrain winding points downward; lighting needs the sky-facing normal. */

@@ -315,9 +315,8 @@ static int upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_T
                    stretches with the height gradient along its own axis. */
                 tv_terrain_gradient(terrain, x + v, z + u, &dx, &dz);
                 grid[j][k] = (TvFlightVertex){x + v, terrain->smooth_heights[(size_t)gz * size + gx], z + u,
-                    ((tex % columns) * TV_TILE_SIZE + slope_tile_coordinate(u, dz) * TV_TILE_SIZE) / width,
-                    (((tex / columns) * TV_FOG_LEVELS) * TV_TILE_SIZE
-                     + slope_tile_coordinate(v, dx) * TV_TILE_SIZE) / height};
+                    tv_flight_atlas_u(slope_tile_coordinate(u, dz), tex, columns, width),
+                    tv_flight_atlas_v(slope_tile_coordinate(v, dx), tex, 0, columns, height)};
             }
         for (unsigned j = 0; j < TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k < TV_TERRAIN_SUBDIVISIONS; ++k) {

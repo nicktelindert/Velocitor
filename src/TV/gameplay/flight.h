@@ -78,6 +78,15 @@ TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrai
 double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point);
 int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, double z, double radius);
 int tv_flight_fog_level(double depth);
+/* Maps a local [0,1] tile coordinate into the terrain atlas cell of
+   `texture_index` (u) and its fog row `level` (v). The half-texel inset
+   keeps linear, mipmap and anisotropic sampling inside the cell, so the
+   filtered terrain never bleeds the neighbouring cell in as a stripe
+   along the tiling edges. */
+float tv_flight_atlas_u(float local, unsigned texture_index, unsigned columns,
+                        float atlas_width);
+float tv_flight_atlas_v(float local, unsigned texture_index, unsigned level,
+                        unsigned columns, float atlas_height);
 int tv_flight_fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FOG_LEVELS],
                           const TvFlightCamera *camera, const TvFlightVertex points[3]);
 int tv_flight_batch_init(TvFlightBatch *batch, SDL_Renderer *renderer, SDL_Texture *texture);
