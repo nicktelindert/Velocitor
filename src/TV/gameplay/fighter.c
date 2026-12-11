@@ -32,15 +32,22 @@ void tv_fighter_set_radius(TvFighter *fighter, const TvTerrain *terrain, double 
                                                    fighter->clearance - .1) + fighter->clearance);
 }
 
+/* The moving ground units (the C-Nome robots and their kin, logic 19) walk
+   the surface with the same pursuit AI as the aircraft: the ground-following
+   clearance keeps them on the terrain instead of flying. */
+static int fighter_moves(int32_t logic)
+{
+    return logic == 7 || logic == 8 || logic == 19 || logic == 28
+        || logic == 29 || logic == 38 || logic == 39;
+}
+
 void tv_fighter_init(TvFighter *fighter, const TvObject *object,
                      const TvObjectDefinition *definition, const TvTerrain *terrain)
 {
     double ground_x = tv_world_to_map(object->x);
     double ground_z = tv_world_to_map(object->z);
     *fighter = (TvFighter){0};
-    if (object->strength <= 0 || !(definition->logic == 7 || definition->logic == 8
-        || definition->logic == 28 || definition->logic == 29
-        || definition->logic == 38 || definition->logic == 39)) return;
+    if (object->strength <= 0 || !fighter_moves(definition->logic)) return;
     fighter->enabled = 1;
     fighter->x = tv_world_offset_to_map(object->x, definition->offset_x);
     fighter->z = tv_world_offset_to_map(object->z, definition->offset_z);

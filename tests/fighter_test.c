@@ -124,6 +124,25 @@ int main(int argc, char **argv)
     tv_fighter_init(&fighter, &object, &def, terrain);
     CHECK(!fighter.enabled);
 
+    /* The C-Nome ground robots (logic 19, episode three) walk toward the
+       player instead of standing still. */
+    def.logic = 19;
+    def.radius = 214232;
+    def.motion_weapon.speed = 250000;
+    object.strength = 1;
+    tv_fighter_init(&fighter, &object, &def, terrain);
+    CHECK(fighter.enabled && fighter.state == TV_FIGHTER_ATTACK);
+    {
+        TvFlightCamera nearby = {.y = .5, .x = fighter.x, .z = fighter.z + 2};
+        double x = fighter.x, z = fighter.z;
+        for (int frame = 0; frame < 120; ++frame)
+            tv_fighter_step(&fighter, &def, 0, terrain, &nearby, 1.0 / 60);
+        CHECK(hypot(remainder(fighter.x - x, 256), remainder(fighter.z - z, 256)) > .1);
+    }
+    def.logic = 7;
+    def.radius = 524288;
+    def.motion_weapon.speed = 0;
+
     {
         TvObjectDefinition mothership = {.logic = 28, .motion_weapon = {.fire_interval = 32768}};
         TvObject boss = {.strength = 65535};
