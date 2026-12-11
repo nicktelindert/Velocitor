@@ -39,9 +39,19 @@ static int wall(SDL_Renderer *renderer, const TvFlightCamera *camera, double z, 
                     : tv_flight_polygon(renderer, NULL, camera, vertices, 4, color);
 }
 
+/* True when the original game data is present: the archive-based effects
+   checks need it; the pipeline has no data and skips them. */
+static int game_data_available(void)
+{
+    SDL_PathInfo info;
+    return SDL_GetPathInfo("TV/STARTUP.POD", &info)
+        && info.type == SDL_PATHTYPE_FILE;
+}
+
 int main(int argc, char **argv)
 {
     int gpu = argc > 1 && !strcmp(argv[1], "--vulkan");
+    int data = game_data_available();
     SDL_Window *window = NULL;
     SDL_Surface *surface = NULL;
     SDL_Renderer *renderer;
@@ -100,6 +110,14 @@ int main(int argc, char **argv)
         tv_explosion_frames_free(frames);
     }
 
+    /* The archive-based effects checks need the game data; the
+       generated explosion frames above already prove the sprite
+       pipeline without it. */
+    if (!data) {
+        puts("No game data; skipping the archive-based effects checks.");
+        SDL_Quit();
+        return 0;
+    }
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     if (gpu) {
         CHECK(SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan"));
