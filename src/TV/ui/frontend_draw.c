@@ -1,6 +1,7 @@
 /* Frontend rendering: the original bitmap font system and every frontend
    screen (menus, cockpit text screens and notices). */
 #include "frontend_internal.h"
+#include "credits.h"
 #include "hud.h"
 #include "texture.h"
 
@@ -584,16 +585,65 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     return ok;
 }
 
+/* One credits line centred in the 320x200 overlay space; a name^call-sign
+   pair renders in the two columns of the original beta tester list. */
+static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const char *text)
+{
+    const float scale = .4f;
+    char name[64];
+    const char *callsign = strchr(text, '^');
+    size_t length = callsign ? (size_t)(callsign - text) : strlen(text);
+    if (length >= sizeof(name)) length = sizeof(name) - 1;
+    memcpy(name, text, length);
+    name[length] = '\0';
+    if (callsign) {
+        /* The two columns of the original beta tester list: the names start
+           at x=20, the call signs at x=190; each column shrinks to fit. */
+        int name_width = 0, sign_width = 0;
+        SDL_Texture *left = menu_line(f, r, name, 0, white, &name_width);
+        SDL_Texture *right = menu_line(f, r, callsign + 1, 0, white, &sign_width);
+        if (left && right) {
+            float name_fit = fminf(scale, 160.f / name_width);
+            float sign_fit = fminf(scale, 110.f / sign_width);
+            return SDL_RenderTexture(r, left, NULL, &(SDL_FRect){
+                       x0 + 20, y, name_width * name_fit, (FONT_HEIGHT + 2) * name_fit})
+                && SDL_RenderTexture(r, right, NULL, &(SDL_FRect){
+                       x0 + 190, y, sign_width * sign_fit, (FONT_HEIGHT + 2) * sign_fit});
+        }
+        return label(r, x0 + 20, y, scale * 3, name, white)
+            && label(r, x0 + 190, y, scale * 3, callsign + 1, white);
+    }
+    {
+        int width = 0;
+        SDL_Texture *line = menu_line(f, r, name, 0, white, &width);
+        if (line) {
+            float fit = fminf(scale, 312.f / width);
+            return SDL_RenderTexture(r, line, NULL, &(SDL_FRect){
+                x0 + (320 - width * fit) / 2, y, width * fit, (FONT_HEIGHT + 2) * fit});
+        }
+        return label(r, x0 + (320 - strlen(name) * 7 * scale * 3) / 2, y, scale * 3, name, white);
+    }
+}
+
+/* The original credits: the GAME.EXE text scrolls over the CREDITS.RAW
+   artwork, like the 1995 front end. */
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    float scale, x0, y0;
-    int ok = overlay_begin(f, r, width, height, &scale, &x0, &y0)
-        && menu_rect(r, x0 + 30, y0 + 30, 260, 150, (SDL_Color){0, 0, 0, 170})
-        && font_body(f, r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\n"
-                   "COPYRIGHT 1995 TERMINAL REALITY, INC.\n\n"
-                   "A MODERN PORT USING YOUR ORIGINAL GAME DATA.\n\n"
-                   "HIGH SCORES ARE NOT IMPLEMENTED YET.\n\nENTER OR ESC: BACK",
-                 x0 + 40, y0 + 40, 240, y0 + 170, .4f, white);
+    const float gap = TV_CREDITS_LINE_GAP;
+    float scale, x0, y0, scroll = (float)f->scroll;
+    size_t i;
+    int ok;
+    SDL_Rect clip;
+    if (!overlay_begin(f, r, width, height, &scale, &x0, &y0)) return 0;
+    clip.x = (int)x0; clip.y = (int)y0; clip.w = 320; clip.h = 200;
+    ok = SDL_SetRenderClipRect(r, &clip);
+    for (i = 0; ok && i < tv_credits_line_count; ++i) {
+        float y = y0 + 200 - scroll + i * gap;
+        if (y > y0 + 200) break;
+        if (y + (FONT_HEIGHT + 2) * .4f > y0)
+            ok = credits_line(f, r, x0, y, tv_credits_lines[i]);
+    }
+    if (!SDL_SetRenderClipRect(r, NULL)) ok = 0;
     return overlay_end(r, ok);
 }
 
@@ -743,7 +793,9 @@ static int intro_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 
 static int credits_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    if (!background(f, r, CREDITS, width, height, 0, 4.0 / 3)) return 0;
+    /* The original credits share the transmission screen's VEL2 artwork. */
+    const double aspect = f->ui_mode ? 16.0 / 9 : 4.0 / 3;
+    if (!background(f, r, STORY, width, height, 1, aspect)) return 0;
     return credits_overlay(f, r, width, height);
 }
 

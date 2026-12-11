@@ -191,6 +191,7 @@ set(VELOCITOR_SOURCES
     src/TV/ui/frontend.c
     src/TV/ui/frontend_assets.c
     src/TV/ui/frontend_draw.c
+    src/TV/ui/credits.c
     src/TV/ui/hud.c
     src/TV/ui/notice.c
     src/photex/video/movie.c)
@@ -225,7 +226,7 @@ endif()
 add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
 target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME cinematic_test COMMAND cinematic_test)
-add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
+add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/credits.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
 target_link_libraries(frontend_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_test(NAME frontend_test COMMAND frontend_test)
 add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)

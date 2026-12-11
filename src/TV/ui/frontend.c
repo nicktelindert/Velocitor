@@ -2,6 +2,7 @@
    Rendering lives in frontend_draw.c, resource loading in frontend_assets.c. */
 #include "frontend.h"
 #include "frontend_internal.h"
+#include "credits.h"
 #include "flight.h"
 
 #include <ctype.h>
@@ -174,6 +175,11 @@ TvFrontendAction tv_frontend_step(TvFrontend *f, double dt)
     if (f->screen == TV_FRONT_BRIEFING) {
         f->scroll += dt * 20;
         if (f->scroll >= briefing_height(f)) return advance(f);
+    }
+    if (f->screen == TV_FRONT_CREDITS) {
+        /* The original credits scroll by and return to the main menu. */
+        f->scroll += dt * tv_credits_scroll_speed;
+        if (f->scroll >= tv_credits_scroll_end()) screen(f, TV_FRONT_MAIN);
     }
     if (f->screen == TV_FRONT_TACTICAL) {
         const char *description = f->objects->definitions[

@@ -540,6 +540,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
         f.screen = (TvFrontendScreen)i;
         f.test_campaign = i == TV_FRONT_LEVELS ? &campaign : NULL;
         f.time = 60;
+        if (i == TV_FRONT_CREDITS) f.scroll = 260; /* mid-scroll capture */
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
         CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
@@ -555,6 +556,11 @@ static int render_size(int width, int height, int vulkan, const char *output)
             char path[1024];
             CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output,
                            i == TV_FRONT_OPTIONS ? "options" : "quit") < (int)sizeof(path));
+            CHECK(SDL_SaveBMP(surface, path));
+        }
+        if (output && width == 1920 && i == TV_FRONT_CREDITS) {
+            char path[1024];
+            CHECK(snprintf(path, sizeof(path), "%s.credits.bmp", output) < (int)sizeof(path));
             CHECK(SDL_SaveBMP(surface, path));
         }
         if (output && width == 1920 && (i <= TV_FRONT_TITLE
@@ -632,6 +638,13 @@ static int render_size(int width, int height, int vulkan, const char *output)
 int main(int argc, char **argv)
 {
     int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan");
+    /* The pixel-exact artwork checks compare the original bitmaps; the AI
+       upscaler stays off here (its own probe covers the scaled path). */
+#ifdef _WIN32
+    _putenv("TV_AI_SCALE=0");
+#else
+    setenv("TV_AI_SCALE", "0", 1);
+#endif
     CHECK(!state_tests());
     CHECK(!level_selection_tests());
     if (argc > 1) {
