@@ -21,4 +21,26 @@ float tv_terrain_atlas_cell(void);
 int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer,
                 TvTerrain *terrain, SDL_Texture **sky);
 
+/* --- The AI batch strip layout (bug list) -------------------------------
+   The AI texture mode upscales an atlas row's cells in batches: the
+   batch's source cells are assembled into one strip with clamp-to-edge
+   padding one source tile wide on each side of EVERY cell, so every cell
+   upscales exactly as it would alone while the model processes one large
+   input instead of many tiny ones. The geometry is shared between the
+   strip fill and the upscaled blits, and exposed here for the layout
+   regression test. */
+
+/* The clamp pad width around each cell, in source texels. */
+int tv_terrain_atlas_strip_pad(void);
+/* The per-cell stride of the strip: pad + tile + pad. */
+int tv_terrain_atlas_strip_stride(void);
+/* The source rectangle of cell `cell`'s own pixels inside the strip. */
+SDL_Rect tv_terrain_atlas_strip_interior(unsigned cell);
+/* The same rectangle in the 2x upscaled strip's coordinates. */
+SDL_Rect tv_terrain_atlas_strip_interior_upscaled(unsigned cell);
+/* Builds the strip for cells [first, first + cells): a fresh RGBA32
+   surface of cells * stride wide and stride high, or NULL. */
+SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
+                                     unsigned cells, int fog_enabled);
+
 #endif

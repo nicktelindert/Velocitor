@@ -142,6 +142,11 @@ target_link_libraries(tvgame PUBLIC photex_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
 add_executable(ai_scale_probe tools/ai_scale_probe.c)
 target_link_libraries(ai_scale_probe PRIVATE tvdata tvtexture PNG::PNG)
+# The batch strip layout check against standalone cell upscaling: needs the
+# game data and the model, so it is a local tool and never a suite test.
+add_executable(atlas_batch_probe tools/atlas_batch_probe.c src/TV/render/terrain_atlas.c)
+target_include_directories(atlas_batch_probe PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_link_libraries(atlas_batch_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_executable(hud_atlas tools/hud_atlas.c)
 target_link_libraries(hud_atlas PRIVATE PNG::PNG ${TV_LIBM})
 add_executable(texture_test tests/texture_test.c)
@@ -154,6 +159,13 @@ target_include_directories(iso_install_test PRIVATE ${TV_INCLUDE_DIRS} src/phote
 target_link_libraries(iso_install_test PRIVATE PkgConfig::SDL3)
 add_test(NAME iso_install COMMAND iso_install_test)
 set_tests_properties(iso_install PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+# The AI batch strip layout (the last bug): the strip geometry without game
+# data or model inference.
+add_executable(atlas_layout_test tests/atlas_layout_test.c src/TV/render/terrain_atlas.c)
+target_include_directories(atlas_layout_test PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_link_libraries(atlas_layout_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
+add_test(NAME atlas_layout COMMAND atlas_layout_test)
+set_tests_properties(atlas_layout PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 
 add_executable(tvformat_test tests/tvformat_test.c)
 target_link_libraries(tvformat_test PRIVATE tvdata)

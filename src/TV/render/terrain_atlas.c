@@ -46,6 +46,79 @@ static void blit_cell_2x(SDL_Surface *target, unsigned column, unsigned row, int
     }
 }
 
+/* --- The AI batch strip layout ------------------------------------------
+   Every cell of the strip sits one clamp pad away from its neighbours:
+   [pad | tile | pad] per cell. The pad mirrors the cell's own edge texels
+   (clamp-to-edge), so the model never sees a neighbour's pixels and every
+   cell upscales exactly as it would alone. */
+
+int tv_terrain_atlas_strip_pad(void)
+{
+    /* One source tile of clamp on each side: enough context for the model
+       without any cross-cell bleed. */
+    return TV_TILE_SIZE;
+}
+
+int tv_terrain_atlas_strip_stride(void)
+{
+    return tv_terrain_atlas_strip_pad() * 2 + TV_TILE_SIZE;
+}
+
+SDL_Rect tv_terrain_atlas_strip_interior(unsigned cell)
+{
+    const int pad = tv_terrain_atlas_strip_pad();
+    return (SDL_Rect){(int)cell * tv_terrain_atlas_strip_stride() + pad, pad,
+                      TV_TILE_SIZE, TV_TILE_SIZE};
+}
+
+SDL_Rect tv_terrain_atlas_strip_interior_upscaled(unsigned cell)
+{
+    SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
+    return (SDL_Rect){interior.x * 2, interior.y * 2,
+                      interior.w * 2, interior.h * 2};
+}
+
+SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
+                                     unsigned cells, int fog_enabled)
+{
+    const int tile = TV_TILE_SIZE, pad = tv_terrain_atlas_strip_pad();
+    const int stride = tv_terrain_atlas_strip_stride();
+    const int strip_w = (int)cells * stride, strip_h = stride;
+    SDL_Surface *strip = SDL_CreateSurface(strip_w, strip_h, SDL_PIXELFORMAT_RGBA32);
+    unsigned cell;
+    if (!strip) { fprintf(stderr, "Cannot allocate the AI strip: %s\n", SDL_GetError()); return NULL; }
+    /* Clamp-to-edge padding around every cell, and each cell's own interior
+       copied from the terrain's indexed textures. The cell's window starts
+       one pad before its interior; x runs over the window, not the
+       interior, or every cell would bleed one pad into its neighbour. */
+    for (cell = 0; cell < cells; ++cell) {
+        const unsigned char *indices = terrain->textures + first * tile * tile
+                                      + (size_t)cell * tile * tile;
+        SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
+        int window_x = interior.x - pad;
+        for (int y = 0; y < strip_h; ++y) {
+            unsigned char *out = (unsigned char *)strip->pixels + (size_t)y * strip->pitch
+                                 + (size_t)window_x * 4;
+            /* The vertical clamp reaches into the cell's own rows. */
+            int ly = y - pad;
+            if (ly < 0) ly = 0;
+            if (ly >= tile) ly = tile - 1;
+            for (int x = 0; x < stride; ++x) {
+                /* The horizontal clamp reaches into the cell's own columns:
+                   the pads mirror the cell's edge, never a neighbour. */
+                int lx = x - pad;
+                if (lx < 0) lx = 0;
+                if (lx >= tile) lx = tile - 1;
+                unsigned index = indices[ly * tile + lx];
+                if (fog_enabled) index = terrain->fog[index];
+                memcpy(out + 4 * x, terrain->palette + index * 3, 3);
+                out[4 * x + 3] = 255;
+            }
+        }
+    }
+    return strip;
+}
+
 SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
                               int fog_enabled, const char *level_name, int ai_textures)
 {
@@ -61,7 +134,10 @@ SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
     /* The AI atlas doubles the cells; levels whose doubled atlas would
        exceed the renderer limit keep the original textures. */
     if (ai_textures) {
-        snprintf(cache_name, sizeof(cache_name), "level-%s", level_name);
+        /* The cache name carries the layout version: the strip batching
+           layout changed (one pad per cell, batched), so atlases cached by
+           the old layout regenerate instead of loading back stale. */
+        snprintf(cache_name, sizeof(cache_name), "level-v2-%s", level_name);
         if ((int)(rows * TV_FOG_LEVELS * TV_TILE_SIZE * 2) > max_texture_size && max_texture_size) {
             fprintf(stderr, "AI texture atlas for %s exceeds the renderer limit; "
                             "keeping the original textures\n", level_name);
@@ -92,70 +168,56 @@ SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
         unsigned cells = terrain->texture_count - row * columns;
         if (cells > (unsigned)columns) cells = columns;
         if (ai_textures) {
-            /* One level-model inference per atlas row: the row's source
-               cells are assembled into a strip with clamp-to-edge padding
-               (one source tile wide), so every cell upscales exactly as it
-               would alone while the GPU processes one large input instead
-               of many tiny ones. */
-            const int tile = TV_TILE_SIZE;
-            const int pad = tile;
-            const int strip_w = cells * tile + 2 * pad, strip_h = tile + 2 * pad;
-            SDL_Surface *strip = SDL_CreateSurface(strip_w, strip_h, SDL_PIXELFORMAT_RGBA32);
-            SDL_Surface *upscaled = NULL;
-            fprintf(stderr, "AI texture atlas: row %u/%u\n", row + 1, rows);
-            if (strip) {
-                for (int y = 0; y < strip_h; ++y) {
-                    unsigned char *out = (unsigned char *)strip->pixels + (size_t)y * strip->pitch;
-                    int ly = y - pad;
-                    if (ly < 0) ly = 0;
-                    if (ly >= tile) ly = tile - 1;
-                    for (int x = 0; x < strip_w; ++x) {
-                        int cx = x - pad, c, lx;
-                        unsigned index;
-                        const unsigned char *indices;
-                        if (cx < 0) { c = 0; lx = 0; }
-                        else {
-                            c = cx / (tile + 2 * pad);
-                            lx = cx - c * (tile + 2 * pad) - pad;
-                            if (c >= (int)cells) { c = (int)cells - 1; lx = tile - 1; }
-                            if (lx < 0) lx = 0;
-                            if (lx >= tile) lx = tile - 1;
+            /* The row's cells upscale in batches through the level model:
+               each batch assembles into a strip whose cells sit one clamp
+               pad apart (pad + tile + pad per cell, so the padded neighbours
+               never bleed into the interiors), the model runs once per
+               batch, and the 2x upscaled interiors blit into the atlas.
+               The batch size keeps the strip inside the model's input
+               limit; the pad also caps it so no cell can ever see a
+               neighbour's pixels. */
+            const int stride = tv_terrain_atlas_strip_stride();
+            unsigned first = 0;
+            while (first < cells) {
+                /* How many cells fit: the model input cap over the padded
+                   stride, and never more than the row has left. */
+                unsigned batch = (unsigned)(TV_AI_MAX_INPUT_SIDE / stride);
+                if (batch < 1) batch = 1;
+                if (batch > cells - first) batch = cells - first;
+                SDL_Surface *strip = tv_terrain_atlas_strip(terrain,
+                    (size_t)row * columns + first, batch, fog_enabled);
+                SDL_Surface *upscaled = NULL;
+                if (strip) upscaled = tv_ai_scale_level_2x(strip);
+                for (unsigned c = 0; c < batch; ++c) {
+                    unsigned cell = first + c;
+                    size_t i = (size_t)row * columns + cell;
+                    const unsigned char *indices = terrain->textures
+                        + i * TV_TILE_SIZE * TV_TILE_SIZE;
+                    if (upscaled) {
+                        SDL_Rect src = tv_terrain_atlas_strip_interior_upscaled(c);
+                        SDL_Rect dst = {(int)(cell * side),
+                                        (int)(row * TV_FOG_LEVELS) * side,
+                                        side, side};
+                        if (!SDL_BlitSurface(upscaled, &src, surface, &dst)) {
+                            fprintf(stderr, "Cannot place the AI texture cell: %s\n",
+                                    SDL_GetError());
+                            SDL_DestroySurface(upscaled);
+                            SDL_DestroySurface(strip);
+                            SDL_DestroySurface(surface);
+                            return NULL;
                         }
-                        indices = terrain->textures
-                            + (size_t)(row * columns + c) * tile * tile;
-                        index = indices[ly * tile + lx];
-                        if (fog_enabled) index = terrain->fog[index];
-                        memcpy(out + 4 * x, terrain->palette + index * 3, 3);
-                        out[4 * x + 3] = 255;
+                    } else {
+                        /* The model is unavailable or the inference failed: the
+                           nearest 2x copy keeps the atlas consistent. */
+                        blit_cell_2x(surface, cell, row, 0, indices, terrain, fog_enabled);
                     }
+                    for (int level = 1; level < TV_FOG_LEVELS; ++level)
+                        blit_cell_2x(surface, cell, row, level, indices, terrain, fog_enabled);
                 }
-                upscaled = tv_ai_scale_level_2x(strip);
+                SDL_DestroySurface(upscaled);
+                SDL_DestroySurface(strip);
+                first += batch;
             }
-            for (unsigned c = 0; c < cells; ++c) {
-                size_t i = row * columns + c;
-                const unsigned char *indices = terrain->textures + i * tile * tile;
-                if (upscaled) {
-                    SDL_Rect src = {2 * pad + (int)c * 2 * (tile + 2 * pad), 2 * pad,
-                                    tile * 2, tile * 2};
-                    SDL_Rect dst = {(int)(c * side), (int)(row * TV_FOG_LEVELS) * side,
-                                    side, side};
-                    if (!SDL_BlitSurface(upscaled, &src, surface, &dst)) {
-                        fprintf(stderr, "Cannot place the AI texture cell: %s\n", SDL_GetError());
-                        SDL_DestroySurface(upscaled);
-                        SDL_DestroySurface(strip);
-                        SDL_DestroySurface(surface);
-                        return NULL;
-                    }
-                } else {
-                    /* The model is unavailable or the inference failed: the
-                       nearest 2x copy keeps the atlas consistent. */
-                    blit_cell_2x(surface, c, row, 0, indices, terrain, fog_enabled);
-                }
-                for (int level = 1; level < TV_FOG_LEVELS; ++level)
-                    blit_cell_2x(surface, c, row, level, indices, terrain, fog_enabled);
-            }
-            SDL_DestroySurface(upscaled);
-            SDL_DestroySurface(strip);
         } else {
             for (unsigned c = 0; c < cells; ++c) {
                 size_t i = row * columns + c;

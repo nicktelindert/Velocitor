@@ -157,7 +157,8 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
     int width, height;
     width = surface->w;
     height = surface->h;
-    if (width <= 0 || height <= 0 || width > 2048 || height > 2048) return NULL;
+    if (width <= 0 || height <= 0 || width > TV_AI_MAX_INPUT_SIDE
+        || height > TV_AI_MAX_INPUT_SIDE) return NULL;
     /* The alpha channel travels separately: the model sees RGB only, and
        the mask (the HUD dial interior, the notice transparency) scales with
        the Catmull-Rom kernel instead. */
