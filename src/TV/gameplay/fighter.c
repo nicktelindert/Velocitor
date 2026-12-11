@@ -307,6 +307,7 @@ void tv_player_health_step(TvPlayerHealth *health, double dt)
             health->invisibility_time = fmax(0, health->invisibility_time - dt);
             health->invincibility_time = fmax(0, health->invincibility_time - dt);
         }
+        health->shake_time = fmax(0, health->shake_time - dt);
     }
 }
 
@@ -367,6 +368,7 @@ int tv_fighter_shot_step_collide(TvFighterShot *shot, const TvTerrain *terrain,
             if (!tv_player_health_protected(health))
                 health->shields = damage >= health->shields ? 0 : health->shields - damage;
             health->grace = 1.0;
+            health->shake_time = TV_PLAYER_HIT_SHAKE;
             shot->active = 0;
             return 1;
         }

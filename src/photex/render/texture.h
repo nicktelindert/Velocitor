@@ -23,7 +23,13 @@ int tv_hud_mode_load(void);
    default), 1 = the level textures run through the AI 2x upscaler once per
    level and cache. */
 int tv_texture_mode_load(void);
-int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode);
+/* The native-resolution filter levels (bug list 3): the MSAA sample count
+   and the anisotropic filtering level of the GPU scene while the FSR1 frame
+   upscale is off. Both default to the quality preset values (8 and 16). */
+int tv_filter_msaa_load(void);
+int tv_filter_anisotropy_load(void);
+int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode,
+                        int filter_msaa, int filter_anisotropy);
 /* The AI texture cache: the upscaled level atlas is stored as a PNG under
    the texture directory and loaded from there on the next level with the
    same name, so the inference runs only on the first load. */

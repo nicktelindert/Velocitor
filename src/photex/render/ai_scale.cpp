@@ -11,6 +11,7 @@
 
 #include <new>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AI_MODEL_PARAM "assets/ai/realesr-animevideov3-x2.param"
@@ -19,10 +20,9 @@
    (BSD-3-Clause, xinntao), run at 4x and box-downsampled to the 2x the
    texture pipeline uses. A user-supplied 2x model in level-x2.* takes
    precedence. */
-#define LEVEL_MODEL_PARAM "assets/ai/realesrgan-x4plus.param"
-#define LEVEL_MODEL_BIN "assets/ai/realesrgan-x4plus.bin"
-#define LEVEL_MODEL_OVERRIDE_PARAM "assets/ai/level-x2.param"
-#define LEVEL_MODEL_OVERRIDE_BIN "assets/ai/level-x2.bin"
+
+#define LEVEL_MODEL_PARAM "assets/ai/level-2x.param"
+#define LEVEL_MODEL_BIN "assets/ai/level-2x.bin"
 
 static ncnn::Net *net;
 static ncnn::Net *level_net;   /* the level-texture model, when present */
@@ -176,8 +176,10 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
     }
     {
         ncnn::Extractor extractor = model->create_extractor();
-        if (extractor.input("data", in)) goto fail;
-        if (extractor.extract("output", out)) goto fail;
+        if (extractor.input("data", in) != 0 && extractor.input("in0", in) != 0)
+            goto fail;
+        if (extractor.extract("output", out) != 0 && extractor.extract("out0", out) != 0)
+            goto fail;
     }
     /* The 2x models output directly; the 4x level model box-downsamples to
        the 2x the texture pipeline uses. */

@@ -314,10 +314,25 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 1);
     key(&f, SDLK_DOWN);
+    /* The native-resolution filter levels (bug list 3): MSAA cycles
+       8 -> 1 -> 2 -> 4 -> 8, anisotropy 16 -> 0 -> 2 -> 4 ... -> 16. */
+    CHECK(f.filter_msaa == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 4);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 8);
+    key(&f, SDLK_DOWN);
+    CHECK(f.filter_anisotropy == 16);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 4);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 16);
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 7);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 9);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);

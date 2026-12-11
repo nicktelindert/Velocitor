@@ -148,6 +148,12 @@ add_executable(texture_test tests/texture_test.c)
 target_link_libraries(texture_test PRIVATE tvtexture)
 add_test(NAME texture_settings COMMAND texture_test)
 set_tests_properties(texture_settings PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+# The ISO9660 reader and the install flow (bug list feature 2).
+add_executable(iso_install_test tests/iso_install_test.c src/TV/install.c src/photex/resources/iso9660.c)
+target_include_directories(iso_install_test PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_link_libraries(iso_install_test PRIVATE PkgConfig::SDL3)
+add_test(NAME iso_install COMMAND iso_install_test)
+set_tests_properties(iso_install PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 
 add_executable(tvformat_test tests/tvformat_test.c)
 target_link_libraries(tvformat_test PRIVATE tvdata)
@@ -174,6 +180,8 @@ set(VELOCITOR_SOURCES
     src/main.c
     src/app/app.c
     src/TV/game.c
+    src/TV/install.c
+    src/photex/resources/iso9660.c
     src/TV/audio/audio.c
     src/TV/gameplay/cave.c
     src/TV/gameplay/enemy_shots.c
@@ -186,8 +194,11 @@ set(VELOCITOR_SOURCES
     src/TV/render/cinematic.c
     src/TV/render/effects.c
     src/TV/render/explosion_frames.c
+    src/TV/render/flight_view.c
     src/TV/render/model_render.c
     src/TV/render/player_weapon.c
+    src/TV/render/render_check.c
+    src/TV/render/terrain_atlas.c
     src/TV/ui/frontend.c
     src/TV/ui/frontend_assets.c
     src/TV/ui/frontend_draw.c

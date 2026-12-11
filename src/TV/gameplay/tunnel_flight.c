@@ -550,6 +550,8 @@ int tv_tunnel_player_damage(const TvTunnelFlight *flight, TvPlayerHealth *health
     int32_t damage = tv_player_damage_amount(health, 0x800);
     if (!tv_player_health_protected(health)) health->shields = health->shields <= damage ? 0 : health->shields - damage;
     health->grace = 1;
+    /* Scraping the tunnel wall jolts the view like a shot hit. */
+    health->shake_time = TV_PLAYER_HIT_SHAKE;
     return 1;
 }
 

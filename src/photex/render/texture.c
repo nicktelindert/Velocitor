@@ -246,17 +246,76 @@ int tv_texture_mode_load(void)
     return mode;
 }
 
-int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode)
+/* The native-resolution anti-aliasing (bug list 3): the MSAA sample count
+   of the GPU scene while the FSR1 frame upscale is off. The default (8x)
+   matches the quality preset's smoothing; files without the line keep it. */
+int tv_filter_msaa_load(void)
+{
+    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    FILE *file;
+    int msaa = 8;
+    if (!path) return msaa;
+    file = fopen(path, "rb");
+    if (file) {
+        char render[32], ui[32], hud[32], texture[32];
+        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
+            && fgets(ui, sizeof(ui), file)             /* the UI mode line */
+            && fgets(hud, sizeof(hud), file)           /* the HUD mode line */
+            && fgets(texture, sizeof(texture), file)   /* the texture mode line */
+            && fgets(option, sizeof(option), file) && !ferror(file);
+        fclose(file);
+        if (ok) {
+            int value = atoi(option);
+            if (value == 1 || value == 2 || value == 4 || value == 8) msaa = value;
+            else fprintf(stderr, "Invalid MSAA sample count in %s\n", path);
+        }
+    }
+    free(path);
+    return msaa;
+}
+
+/* The anisotropic texture filtering level (bug list 3): 0 = off, up to 16.
+   The default (16x) matches the quality preset; files without the line
+   keep it. */
+int tv_filter_anisotropy_load(void)
+{
+    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    FILE *file;
+    int anisotropy = 16;
+    if (!path) return anisotropy;
+    file = fopen(path, "rb");
+    if (file) {
+        char render[32], ui[32], hud[32], texture[32], msaa[32];
+        int ok = fgets(render, sizeof(render), file)
+            && fgets(ui, sizeof(ui), file)
+            && fgets(hud, sizeof(hud), file)
+            && fgets(texture, sizeof(texture), file)
+            && fgets(msaa, sizeof(msaa), file)          /* the MSAA line */
+            && fgets(option, sizeof(option), file) && !ferror(file);
+        fclose(file);
+        if (ok) {
+            int value = atoi(option);
+            if (value >= 0 && value <= 16) anisotropy = value;
+            else fprintf(stderr, "Invalid anisotropy level in %s\n", path);
+        }
+    }
+    free(path);
+    return anisotropy;
+}
+
+int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode,
+                        int filter_msaa, int filter_anisotropy)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
-    char value[96];
+    char value[128];
     if (!state.directory) return 1;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n%s\n",
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%s\n%d\n%d\n",
              render_mode == 0 ? "off" : render_mode == 4 ? "performance" : "quality",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
-             texture_mode ? "ai" : "original");
+             texture_mode ? "ai" : "original",
+             filter_msaa, filter_anisotropy);
     return save_setting(TEXTURE_SETTING, value);
 }
 

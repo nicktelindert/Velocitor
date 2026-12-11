@@ -33,15 +33,18 @@ int main(void)
        upscale; the render mode is the stored setting, with the legacy
        factor values mapped onto it. */
     CHECK(mkdtemp(directory) && tv_texture_init(directory));
-    CHECK(tv_render_mode_save(4, 0, 0, 0) && tv_render_mode_load() == 4
+    CHECK(tv_render_mode_save(4, 0, 0, 0, 8, 16) && tv_render_mode_load() == 4
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 0
-          && tv_texture_mode_load() == 0);
-    CHECK(tv_render_mode_save(0, 1, 1, 1) && tv_render_mode_load() == 0
+          && tv_texture_mode_load() == 0
+          && tv_filter_msaa_load() == 8 && tv_filter_anisotropy_load() == 16);
+    CHECK(tv_render_mode_save(0, 1, 1, 1, 2, 4) && tv_render_mode_load() == 0
           && tv_ui_mode_load() == 1 && tv_hud_mode_load() == 1
-          && tv_texture_mode_load() == 1);
-    CHECK(tv_render_mode_save(2, 0, 0, 0) && tv_render_mode_load() == 2
+          && tv_texture_mode_load() == 1
+          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 4);
+    CHECK(tv_render_mode_save(2, 0, 0, 0, 4, 8) && tv_render_mode_load() == 2
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 0
-          && tv_texture_mode_load() == 0);
+          && tv_texture_mode_load() == 0
+          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8);
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     {
         FILE *legacy = fopen(path, "wb");
