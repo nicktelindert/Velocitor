@@ -343,22 +343,24 @@ static int menu_rect(SDL_Renderer *r, float x, float y, float w, float h, SDL_Co
         && SDL_RenderFillRect(r, &rect);
 }
 
-static void option_lines(const TvFrontend *f, char option[6][96], const char *items[7])
+static void option_lines(const TvFrontend *f, char option[8][96], const char *items[8])
 {
     snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
     snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
     snprintf(option[3], 96, "RENDER: %s", f->render_mode == 0 ? "Off"
         : f->render_mode == 4 ? "Performance" : "Quality");
-    snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
-    snprintf(option[5], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
+    snprintf(option[4], 96, "TEXTURES: %s", f->texture_mode ? "AI upscaling" : "Original");
+    snprintf(option[5], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
+    snprintf(option[6], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
     items[3] = option[3];
     items[4] = option[4];
     items[5] = option[5];
-    items[6] = "CONTROLS";
+    items[6] = option[6];
+    items[7] = "CONTROLS";
 }
 
 /* Reproduces the DOS front end: a title band, frame and centred 23px font
@@ -370,9 +372,10 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     const unsigned char *palette = f->movie_palette;
     SDL_Color mix = palette_color(palette, 8), band = palette_color(palette, 100);
     SDL_Color frame = palette_color(palette, 16), text = palette_color(palette, 7);
-    const float band_h = 32, line_gap = 23, box_y = 10, margin = 8;
-    SDL_Texture *heading, *lines[6] = {0};
-    int heading_width = 0, line_width[6] = {0};
+    const float band_h = 32, box_y = 10, margin = 8;
+    float line_gap, text_scale;
+    SDL_Texture *heading, *lines[8] = {0};
+    int heading_width = 0, line_width[8] = {0};
     /* The original presentation fills the centred 4:3 region exactly (the
        vertical scale 1.2x the horizontal one, like the DOS front end); the
        stretch presentation centres the 320x200 space on the window. Both
@@ -393,7 +396,9 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         x0 = (float)((width - region) / 2 / kx);
     }
     float space_w = (float)(width / kx);
-    if (count > 6) count = 6;
+    /* Menus with more items than the original 23px grid holds shrink their
+       lines to fit between the title band and the footer. */
+    tv_menu_line_geometry(count, &line_gap, &text_scale);
     heading = menu_line(f, r, title, 1, (SDL_Color){0, 0, 0, 0}, &heading_width);
     if (heading_width > max_width) max_width = (float)heading_width;
     for (i = 0; i < count; ++i) {
@@ -405,7 +410,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (box_w > 312) box_w = 312;
     box_x = x0 + (320 - box_w) / 2;
     line_y = box_y + band_h + 6;
-    box_h = line_y + (count - 1) * line_gap + FONT_HEIGHT + 2 + margin - box_y;
+    box_h = line_y + (count - 1) * line_gap + (FONT_HEIGHT + 2) * text_scale + margin - box_y;
     if (box_h < 140) box_h = 140;
     if (box_h > 188 - box_y) box_h = 188 - box_y;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
@@ -432,12 +437,13 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     for (i = 0; i < count; ++i) {
         float y = line_y + offset + i * line_gap;
         if (lines[i]) {
-            SDL_FRect dst = {box_x + (box_w - line_width[i]) / 2.0f,
-                y - 1, (float)line_width[i], FONT_HEIGHT + 2};
+            SDL_FRect dst = {box_x + (box_w - line_width[i] * text_scale) / 2.0f,
+                y - 1, (float)line_width[i] * text_scale, (FONT_HEIGHT + 2) * text_scale};
             if (!SDL_RenderTexture(r, lines[i], NULL, &dst)) goto done;
         } else {
-            float x = box_x + (box_w - strlen(items[i]) * 7 * 2) / 2.0f;
-            if (!label(r, x, y + 4, 2, items[i], i == f->selection ? orange : green)) goto done;
+            float x = box_x + (box_w - strlen(items[i]) * 7 * 2 * text_scale) / 2.0f;
+            if (!label(r, x, y + 4, 2 * text_scale, items[i],
+                       i == f->selection ? orange : green)) goto done;
         }
     }
     if (hint) {
@@ -853,7 +859,7 @@ static int cockpit_text(TvFrontend *f, SDL_Renderer *r, int width, int height,
 
 /* Fills title, items and optional hint for the current original_menu screen.
    Returns the item count, or 0 when the screen has no menu content. */
-static int menu_content(const TvFrontend *f, char option[6][96], const char *items[8],
+static int menu_content(const TvFrontend *f, char option[8][96], const char *items[8],
                         const char **title, const char **hint)
 {
     *hint = NULL;
@@ -920,7 +926,7 @@ static int menu_content(const TvFrontend *f, char option[6][96], const char *ite
 
 static int menu_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    char option[6][96];
+    char option[8][96];
     const char *items[8];
     const char *title, *hint;
     int count = menu_content(f, option, items, &title, &hint);

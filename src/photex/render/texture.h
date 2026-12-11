@@ -19,7 +19,16 @@ void tv_texture_shutdown(void);
 int tv_render_mode_load(void);
 int tv_ui_mode_load(void);
 int tv_hud_mode_load(void);
-int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode);
+/* The optional AI texture upscaling: 0 = the original game textures (the
+   default), 1 = the level textures run through the AI 2x upscaler once per
+   level and cache. */
+int tv_texture_mode_load(void);
+int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode);
+/* The AI texture cache: the upscaled level atlas is stored as a PNG under
+   the texture directory and loaded from there on the next level with the
+   same name, so the inference runs only on the first load. */
+SDL_Surface *tv_texture_cache_load(const char *name);
+int tv_texture_cache_store(const char *name, const SDL_Surface *surface);
 int tv_texture_start(void);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int mips);

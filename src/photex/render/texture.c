@@ -2,6 +2,7 @@
 #include "gpu_scene.h"
 
 #include <png.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -218,17 +219,135 @@ int tv_hud_mode_load(void)
     return mode;
 }
 
-int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode)
+/* The optional AI texture upscaling: 0 = the original game textures (the
+   default, so the option is never promoted), 1 = the AI 2x level textures.
+   Files without the fourth line default to original. */
+int tv_texture_mode_load(void)
+{
+    char option[32], *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
+    FILE *file;
+    int mode = 0;
+    if (!path) return mode;
+    file = fopen(path, "rb");
+    if (file) {
+        char render[32], ui[32], hud[32];
+        int ok = fgets(render, sizeof(render), file)   /* the render mode line */
+            && fgets(ui, sizeof(ui), file)             /* the UI mode line */
+            && fgets(hud, sizeof(hud), file)           /* the HUD mode line */
+            && fgets(option, sizeof(option), file) && !ferror(file);
+        fclose(file);
+        if (ok) {
+            if (!strcmp(option, "ai\n")) mode = 1;
+            else if (strcmp(option, "original\n") && strcmp(option, "\n"))
+                fprintf(stderr, "Invalid texture mode in %s\n", path);
+        }
+    }
+    free(path);
+    return mode;
+}
+
+int tv_render_mode_save(int render_mode, int ui_mode, int hud_mode, int texture_mode)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
-    char value[64];
+    char value[96];
     if (!state.directory) return 1;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n",
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%s\n",
              render_mode == 0 ? "off" : render_mode == 4 ? "performance" : "quality",
              ui_mode ? "stretch" : "original",
-             hud_mode ? "wide" : "classic");
+             hud_mode ? "wide" : "classic",
+             texture_mode ? "ai" : "original");
     return save_setting(TEXTURE_SETTING, value);
+}
+
+/* The upscaled level atlas cache lives in a texture-cache folder next to
+   the settings file; the name is the level's. */
+static char *cache_path(const char *name)
+{
+    size_t size = strlen(state.directory) + sizeof("texture-cache/") + strlen(name)
+        + sizeof(".png");
+    char *path = malloc(size);
+    if (!path) { fprintf(stderr, "Cannot allocate texture cache path\n"); return NULL; }
+    snprintf(path, size, "%s/texture-cache/%s.png", state.directory, name);
+    return path;
+}
+
+SDL_Surface *tv_texture_cache_load(const char *name)
+{
+    char *path;
+    SDL_Surface *surface;
+    if (!state.directory || !name || !*name) return NULL;
+    path = cache_path(name);
+    if (!path) return NULL;
+    surface = tv_surface_from_png(path);
+    free(path);
+    return surface;
+}
+
+/* The standard libpng writer for one RGBA32 surface; the simplified image
+   API's write path rejects valid calls on this libpng build. */
+static int write_png(const char *path, const SDL_Surface *surface)
+{
+    FILE *file = fopen(path, "wb");
+    png_structp png;
+    png_infop info;
+    png_bytep *rows;
+    int height = surface->h, y, ok = 0;
+    if (!file) {
+        fprintf(stderr, "Cannot create %s: %s\n", path, strerror(errno));
+        return 0;
+    }
+    png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    info = png ? png_create_info_struct(png) : NULL;
+    rows = png ? malloc((size_t)height * sizeof(*rows)) : NULL;
+    if (!png || !info || !rows) {
+        fprintf(stderr, "Cannot allocate the PNG writer\n");
+        goto done;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        fprintf(stderr, "Cannot write %s\n", path);
+        goto done;
+    }
+    png_init_io(png, file);
+    png_set_IHDR(png, info, (png_uint_32)surface->w, (png_uint_32)height, 8,
+                 PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
+                 PNG_FILTER_TYPE_DEFAULT);
+    for (y = 0; y < height; ++y)
+        rows[y] = (png_bytep)((const unsigned char *)surface->pixels + (size_t)y * surface->pitch);
+    png_set_rows(png, info, rows);
+    png_write_png(png, info, PNG_TRANSFORM_IDENTITY, NULL);
+    ok = !fclose(file);
+    file = NULL;
+done:
+    if (file) fclose(file);
+    free(rows);
+    png_destroy_write_struct(&png, info ? &info : NULL);
+    return ok;
+}
+
+int tv_texture_cache_store(const char *name, const SDL_Surface *surface)
+{
+    char *path, *folder;
+    int ok;
+    if (!state.directory || !name || !*name || !surface
+        || surface->format != SDL_PIXELFORMAT_RGBA32) return 0;
+    folder = join_path(state.directory, "texture-cache");
+    if (!folder) return 0;
+    if (!SDL_CreateDirectory(folder)) {
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(folder, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+            fprintf(stderr, "Cannot create the texture cache directory: %s\n", SDL_GetError());
+            free(folder);
+            return 0;
+        }
+    }
+    free(folder);
+    path = cache_path(name);
+    if (!path) return 0;
+    ok = write_png(path, surface);
+    if (!ok) fprintf(stderr, "Cannot write the texture cache %s\n", path);
+    free(path);
+    return ok;
 }
 
 /* The setting moved from the AI-era textures-ai.cfg to textures.cfg: a

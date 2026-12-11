@@ -114,46 +114,196 @@ static SDL_Texture *indexed_texture(SDL_Renderer *renderer, const unsigned char 
     do { if (tv_texture_profile()) \
         fprintf(stderr, "[profile] %8.1f ms %s\n", tv_texture_profile_ms(), name); } while (0)
 
-static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain, int fog_enabled)
+/* The terrain atlas: 16 columns of tile textures, each with its fog rows.
+   The optional AI texture mode doubles the cell: the first fog row of every
+   cell runs through the AI 2x upscaler (cached per level as a PNG) while
+   the other fog rows keep the original pixels at 2x, since the GPU path
+   only samples the first row. */
+enum { TV_ATLAS_COLUMNS = 16 };
+static float terrain_atlas_cell = TV_TILE_SIZE;
+
+/* Nearest-2x copy of one indexed tile cell into the doubled atlas. */
+static void blit_cell_2x(SDL_Surface *target, unsigned column, unsigned row, int level,
+                         const unsigned char *indices, const TvTerrain *terrain, int fog_enabled)
+{
+    int side = (int)terrain_atlas_cell;
+    unsigned char *base = (unsigned char *)target->pixels
+        + ((size_t)row * TV_FOG_LEVELS + level) * side * target->pitch
+        + (size_t)column * side * 4;
+    for (int y = 0; y < side; ++y) {
+        unsigned char *pixels = base + (size_t)y * target->pitch;
+        const unsigned char *source = indices + (size_t)(y / 2) * TV_TILE_SIZE;
+        for (int x = 0; x < side; ++x) {
+            unsigned index = source[x / 2];
+            if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
+            memcpy(pixels + 4 * x, terrain->palette + index * 3, 3);
+            pixels[4 * x + 3] = 255;
+        }
+    }
+}
+
+/* One fog-level-0 tile cell as RGBA32, the input of the AI upscaler. */
+static SDL_Surface *cell_surface(const unsigned char *indices, const TvTerrain *terrain,
+                                 int fog_enabled)
+{
+    SDL_Surface *cell = SDL_CreateSurface(TV_TILE_SIZE, TV_TILE_SIZE, SDL_PIXELFORMAT_RGBA32);
+    if (!cell) return NULL;
+    for (int y = 0; y < TV_TILE_SIZE; ++y) {
+        unsigned char *row = (unsigned char *)cell->pixels + (size_t)y * cell->pitch;
+        for (int x = 0; x < TV_TILE_SIZE; ++x) {
+            unsigned index = indices[y * TV_TILE_SIZE + x];
+            if (fog_enabled) index = terrain->fog[index];
+            memcpy(row + 4 * x, terrain->palette + index * 3, 3);
+            row[4 * x + 3] = 255;
+        }
+    }
+    return cell;
+}
+
+static SDL_Texture *terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                  int fog_enabled, const char *level_name, int ai_textures)
 {
     SDL_Texture *original = NULL;
     SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
     int max_texture_size = (int)SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
-    int columns = 16, side = TV_TILE_SIZE, width, height;
+    int columns = TV_ATLAS_COLUMNS, side = TV_TILE_SIZE, width, height;
+    unsigned rows = (unsigned)(terrain->texture_count + columns - 1) / columns;
     SDL_Surface *surface;
+    char cache_name[64];
     if (tv_gpu_scene_get(renderer)) fog_enabled = 0;
     if (!properties) return NULL;
-    width = columns * side;
-    height = (int)((terrain->texture_count + columns - 1) / columns) * TV_FOG_LEVELS * side;
-    if (max_texture_size && (width > max_texture_size || height > max_texture_size)) {
-        fprintf(stderr, "Terrain atlas %dx%d exceeds renderer limit %dx%d\n",
-                width, height, max_texture_size, max_texture_size);
-        return NULL;
+    /* The AI atlas doubles the cells; levels whose doubled atlas would
+       exceed the renderer limit keep the original textures. */
+    if (ai_textures) {
+        snprintf(cache_name, sizeof(cache_name), "level-%s", level_name);
+        if ((int)(rows * TV_FOG_LEVELS * TV_TILE_SIZE * 2) > max_texture_size && max_texture_size) {
+            fprintf(stderr, "AI texture atlas for %s exceeds the renderer limit; "
+                            "keeping the original textures\n", level_name);
+            ai_textures = 0;
+        }
+    } else cache_name[0] = 0;
+    if (ai_textures) {
+        SDL_Surface *cached = tv_texture_cache_load(cache_name);
+        if (cached && cached->w == columns * TV_TILE_SIZE * 2
+            && cached->h == (int)(rows * TV_FOG_LEVELS * TV_TILE_SIZE * 2)) {
+            original = tv_gpu_texture_from_surface_mips(renderer, cached);
+            SDL_DestroySurface(cached);
+            if (original) {
+                terrain_atlas_cell = TV_TILE_SIZE * 2;
+                goto done;
+            }
+            fprintf(stderr, "Cannot use the cached AI texture atlas: %s\n", SDL_GetError());
+        } else SDL_DestroySurface(cached);
     }
+    side = ai_textures ? TV_TILE_SIZE * 2 : TV_TILE_SIZE;
+    /* The cell size must be current before any cell is blitted. */
+    terrain_atlas_cell = (float)side;
+    width = columns * side;
+    height = (int)(rows * TV_FOG_LEVELS) * side;
     surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
     if (!surface) { fprintf(stderr, "Cannot allocate terrain atlas: %s\n", SDL_GetError()); return NULL; }
-    for (size_t i = 0; i < terrain->texture_count; ++i) {
-        const unsigned char *indices = terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE;
-        for (int level = 0; level < TV_FOG_LEVELS; ++level) {
-            for (int y = 0; y < side; ++y) {
-                unsigned char *row = (unsigned char *)surface->pixels
-                    + ((i / columns * TV_FOG_LEVELS + level) * side + y) * surface->pitch
-                    + (i % columns) * side * 4;
-                for (int x = 0; x < side; ++x) {
-                    unsigned index = indices[y * side + x];
-                    if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
-                    memcpy(row + 4 * x, terrain->palette + index * 3, 3);
-                    row[4 * x + 3] = 255;
+    for (unsigned row = 0; row < rows; ++row) {
+        unsigned cells = terrain->texture_count - row * columns;
+        if (cells > (unsigned)columns) cells = columns;
+        if (ai_textures) {
+            /* One level-model inference per atlas row: the row's source
+               cells are assembled into a strip with clamp-to-edge padding
+               (one source tile wide), so every cell upscales exactly as it
+               would alone while the GPU processes one large input instead
+               of many tiny ones. */
+            const int tile = TV_TILE_SIZE;
+            const int pad = tile;
+            const int strip_w = cells * tile + 2 * pad, strip_h = tile + 2 * pad;
+            SDL_Surface *strip = SDL_CreateSurface(strip_w, strip_h, SDL_PIXELFORMAT_RGBA32);
+            SDL_Surface *upscaled = NULL;
+            fprintf(stderr, "AI texture atlas: row %u/%u\n", row + 1, rows);
+            if (strip) {
+                for (int y = 0; y < strip_h; ++y) {
+                    unsigned char *out = (unsigned char *)strip->pixels + (size_t)y * strip->pitch;
+                    int ly = y - pad;
+                    if (ly < 0) ly = 0;
+                    if (ly >= tile) ly = tile - 1;
+                    for (int x = 0; x < strip_w; ++x) {
+                        int cx = x - pad, c, lx;
+                        unsigned index;
+                        const unsigned char *indices;
+                        if (cx < 0) { c = 0; lx = 0; }
+                        else {
+                            c = cx / (tile + 2 * pad);
+                            lx = cx - c * (tile + 2 * pad) - pad;
+                            if (c >= (int)cells) { c = (int)cells - 1; lx = tile - 1; }
+                            if (lx < 0) lx = 0;
+                            if (lx >= tile) lx = tile - 1;
+                        }
+                        indices = terrain->textures
+                            + (size_t)(row * columns + c) * tile * tile;
+                        index = indices[ly * tile + lx];
+                        if (fog_enabled) index = terrain->fog[index];
+                        memcpy(out + 4 * x, terrain->palette + index * 3, 3);
+                        out[4 * x + 3] = 255;
+                    }
+                }
+                upscaled = tv_ai_scale_level_2x(strip);
+            }
+            for (unsigned c = 0; c < cells; ++c) {
+                size_t i = row * columns + c;
+                const unsigned char *indices = terrain->textures + i * tile * tile;
+                if (upscaled) {
+                    SDL_Rect src = {2 * pad + (int)c * 2 * (tile + 2 * pad), 2 * pad,
+                                    tile * 2, tile * 2};
+                    SDL_Rect dst = {(int)(c * side), (int)(row * TV_FOG_LEVELS) * side,
+                                    side, side};
+                    if (!SDL_BlitSurface(upscaled, &src, surface, &dst)) {
+                        fprintf(stderr, "Cannot place the AI texture cell: %s\n", SDL_GetError());
+                        SDL_DestroySurface(upscaled);
+                        SDL_DestroySurface(strip);
+                        SDL_DestroySurface(surface);
+                        return NULL;
+                    }
+                } else {
+                    /* The model is unavailable or the inference failed: the
+                       nearest 2x copy keeps the atlas consistent. */
+                    blit_cell_2x(surface, c, row, 0, indices, terrain, fog_enabled);
+                }
+                for (int level = 1; level < TV_FOG_LEVELS; ++level)
+                    blit_cell_2x(surface, c, row, level, indices, terrain, fog_enabled);
+            }
+            SDL_DestroySurface(upscaled);
+            SDL_DestroySurface(strip);
+        } else {
+            for (unsigned c = 0; c < cells; ++c) {
+                size_t i = row * columns + c;
+                const unsigned char *indices = terrain->textures + i * side * side;
+                for (int level = 0; level < TV_FOG_LEVELS; ++level) {
+                    for (int y = 0; y < side; ++y) {
+                        unsigned char *out = (unsigned char *)surface->pixels
+                            + ((row * TV_FOG_LEVELS + level) * side + y) * surface->pitch
+                            + (size_t)c * side * 4;
+                        for (int x = 0; x < side; ++x) {
+                            unsigned index = indices[y * side + x];
+                            if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
+                            memcpy(out + 4 * x, terrain->palette + index * 3, 3);
+                            out[4 * x + 3] = 255;
+                        }
+                    }
                 }
             }
         }
     }
+    if (ai_textures && !tv_texture_cache_store(cache_name, surface))
+        fprintf(stderr, "The AI texture atlas of %s will regenerate next time\n", level_name);
     original = tv_gpu_texture_from_surface_mips(renderer, surface);
     SDL_DestroySurface(surface);
     if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
         fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
         SDL_DestroyTexture(original);
         return NULL;
+    }
+done:
+    if (!SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
+        fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
+        SDL_DestroyTexture(original);
+        original = NULL;
     }
     return original;
 }
@@ -280,10 +430,17 @@ enum { TERRAIN_GPU_VERTICES_PER_TILE = TV_TERRAIN_SUBDIVISIONS * TV_TERRAIN_SUBD
    clamped edge bands stay a minority of the tile on the steepest cliffs. */
 #define SLOPE_UV_STRETCH_MAX 2.0f
 
-static float slope_tile_coordinate(float t, double gradient)
+/* F8 turns the slope UV correction on or off. It is separate from the
+   terrain smoothing (F7) and from the GPU terrain buffer (F9). */
+static int terrain_uv_correction = 1;
+
+static float slope_tile_coordinate(float t, double gradient, int natural)
 {
-    float stretch = sqrtf(1.0f + (float)gradient * (float)gradient);
-    float scaled;
+    float stretch, scaled;
+    /* The correction only applies to natural ground: constructed tiles
+       such as walls keep their original texture mapping. */
+    if (!terrain_uv_correction || !natural) return t;
+    stretch = sqrtf(1.0f + (float)gradient * (float)gradient);
     if (stretch > SLOPE_UV_STRETCH_MAX) stretch = SLOPE_UV_STRETCH_MAX;
     scaled = 0.5f + (t - 0.5f) * stretch;
     return scaled < 0 ? 0 : scaled > 1 ? 1 : scaled;
@@ -301,10 +458,11 @@ static int upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_T
     if (!terrain->smooth_heights || !SDL_GetTextureSize(textures, &width, &height) || width < TV_TILE_SIZE) {
         fprintf(stderr, "Cannot prepare GPU terrain: %s\n", SDL_GetError()); goto done;
     }
-    unsigned columns = (unsigned)width / TV_TILE_SIZE;
+    unsigned columns = (unsigned)width / (unsigned)terrain_atlas_cell;
     for (unsigned z = 0; z < TV_MAP_SIZE; ++z) for (unsigned x = 0; x < TV_MAP_SIZE; ++x) {
         TvFlightVertex grid[TV_TERRAIN_SUBDIVISIONS + 1][TV_TERRAIN_SUBDIVISIONS + 1];
         unsigned tex = terrain->tiles[z * TV_MAP_SIZE + x];
+        int natural = tv_terrain_tile_natural(terrain, tex);
         for (unsigned j = 0; j <= TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k <= TV_TERRAIN_SUBDIVISIONS; ++k) {
                 unsigned gx = (x * TV_TERRAIN_SUBDIVISIONS + k) % size;
@@ -314,9 +472,15 @@ static int upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_T
                 /* The u axis follows world z and the v axis world x; each
                    stretches with the height gradient along its own axis. */
                 tv_terrain_gradient(terrain, x + v, z + u, &dx, &dz);
-                grid[j][k] = (TvFlightVertex){x + v, terrain->smooth_heights[(size_t)gz * size + gx], z + u,
-                    tv_flight_atlas_u(slope_tile_coordinate(u, dz), tex, columns, width),
-                    tv_flight_atlas_v(slope_tile_coordinate(v, dx), tex, 0, columns, height)};
+                /* With the terrain smoothing off (F7) the buffer follows the
+                   original surface instead of the smoothed heights. */
+                float ground = terrain->smooth_enabled ? terrain->smooth_heights[(size_t)gz * size + gx]
+                    : (float)tv_terrain_height(terrain, x + v, z + u);
+                grid[j][k] = (TvFlightVertex){x + v, ground, z + u,
+                    tv_flight_atlas_u(slope_tile_coordinate(u, dz, natural), tex, columns,
+                                      terrain_atlas_cell, width),
+                    tv_flight_atlas_v(slope_tile_coordinate(v, dx, natural), tex, 0, columns,
+                                      terrain_atlas_cell, height)};
             }
         for (unsigned j = 0; j < TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k < TV_TERRAIN_SUBDIVISIONS; ++k) {
@@ -400,7 +564,9 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
        GPU path: falling back to the CPU-clipped 2D terrain would drop the
        terrain out of the depth buffer, leaving models unoccluded when
        flying low over them. */
-    gpu_terrain = gpu_terrain && view.gpu && terrain->smooth_enabled && space != TV_SPACE_CAVE;
+    /* The GPU terrain buffer (F9) does not depend on the terrain smoothing
+       (F7): the buffer holds the heights that F7 selects. */
+    gpu_terrain = gpu_terrain && view.gpu && space != TV_SPACE_CAVE;
     if (gpu_terrain) {
         TvGpuTerrainCamera gpu_camera = {
             {(float)camera->x, (float)camera->y, (float)camera->z, (float)(camera->near_clip > 0 ? camera->near_clip : .15)},
@@ -417,6 +583,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
     }
     if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
+    batch.texture_cell = terrain_atlas_cell;
     if (space == TV_SPACE_CAVE) {
         if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) return 0;
     } else if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
@@ -581,6 +748,7 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         unsigned tex = terrain->tiles[tz * 256 + tx];
+        int natural_tile = tv_terrain_tile_natural(terrain, tex);
         if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
             if (terrain->smooth_enabled) {
                 enum { N = TV_TERRAIN_SUBDIVISIONS };
@@ -589,8 +757,8 @@ static int draw_flight_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     double x = x0 + k / (double)N, z = z0 + j / (double)N, dx, dz;
                     tv_terrain_gradient(terrain, x, z, &dx, &dz);
                     grid[j][k] = (TvFlightVertex){x, tv_terrain_height(terrain, x, z), z,
-                                                   slope_tile_coordinate(j / (float)N, dz),
-                                                   slope_tile_coordinate(k / (float)N, dx)};
+                                                   slope_tile_coordinate(j / (float)N, dz, natural_tile),
+                                                   slope_tile_coordinate(k / (float)N, dx, natural_tile)};
                 }
                 for (int j = 0; j < N; ++j) for (int k = 0; k < N; ++k) {
                     TvFlightVertex p = grid[j][k], q = grid[j][k + 1];
@@ -1575,7 +1743,10 @@ int tv_game_run(int argc, char **argv)
     if (record_path && (standalone_check || check_startup)) {
         fprintf(stderr, "--record cannot be combined with standalone checks or --output\n"); goto done;
     }
-    frontend_enabled = check_frontend || pilot_enabled || !(explicit_level || standalone_check);
+    /* An explicit level starts the pilot straight in the flight, without the
+       menu flow that would otherwise pick its own episode. */
+    frontend_enabled = check_frontend || (pilot_enabled && !explicit_level)
+        || !(explicit_level || standalone_check);
 #endif
     if (test_mode) puts("Test mode enabled: player damage disabled, unlimited afterburner.");
     {
@@ -1609,6 +1780,19 @@ int tv_game_run(int argc, char **argv)
                     }
             if (!found) { fprintf(stderr, "Pilot level is not in the campaign: %s\n", pilot_level); goto done; }
             printf("Test pilot starts at %s; earlier levels are not tested.\n", pilot_level);
+        } else if (explicit_level) {
+            /* --level starts the pilot there as well. */
+            int found = 0;
+            for (size_t episode = 0; episode < 3 && !found; ++episode)
+                for (size_t stage = 0; stage < campaign.episodes[episode].entry_count; ++stage)
+                    if (!SDL_strcasecmp(level_name, campaign.episodes[episode].entries[stage].level_name)) {
+                        campaign.episode = episode;
+                        campaign.level = stage;
+                        found = 1;
+                        break;
+                    }
+            if (!found) { fprintf(stderr, "Pilot level is not in the campaign: %s\n", level_name); goto done; }
+            printf("Test pilot starts at %s; earlier levels are not tested.\n", level_name);
         }
 #endif
         if (frontend_enabled || pilot_enabled) level_name = tv_campaign_current(&campaign)->level_name;
@@ -1746,6 +1930,7 @@ load_level:
     front.render_mode = fsr1_factor;
     front.ui_mode = tv_ui_mode_load();
     front.hud_mode = tv_hud_mode_load();
+    front.texture_mode = tv_texture_mode_load();
     {
         /* Session overrides for the A/B captures, like TV_AI_SCALE. */
         const char *mode = SDL_getenv("TV_UI_MODE");
@@ -1853,7 +2038,7 @@ load_level:
     effects = tv_effects_load(startup_path, path, renderer, terrain);
     if (!effects) goto done;
     PROFILE_STEP("level: effects loaded");
-    textures = terrain_atlas(renderer, terrain, fog_enabled);
+    textures = terrain_atlas(renderer, terrain, fog_enabled, level_name, front.texture_mode);
     if (!textures) goto done;
     PROFILE_STEP("level: terrain atlas built");
     if (gpu_scene && gpu_terrain_enabled && !upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
@@ -2824,6 +3009,7 @@ run_loop:
                 int ww, wh;
                 int was_fullscreen = front.fullscreen;
                 int was_render = front.render_mode;
+                int was_texture = front.texture_mode;
                 int was_ui = front.ui_mode;
                 int was_hud = front.hud_mode;
                 TvFrontendAction action;
@@ -2841,9 +3027,11 @@ run_loop:
                 }
                 if (action == TV_FRONT_SETTINGS) {
                     if (front.render_mode != was_render || front.ui_mode != was_ui
-                        || front.hud_mode != was_hud) {
-                        if (!tv_render_mode_save(front.render_mode, front.ui_mode, front.hud_mode)) {
+                        || front.hud_mode != was_hud || front.texture_mode != was_texture) {
+                        if (!tv_render_mode_save(front.render_mode, front.ui_mode, front.hud_mode,
+                                                 front.texture_mode)) {
                             front.render_mode = was_render;
+                            front.texture_mode = was_texture;
                             front.ui_mode = was_ui;
                             front.hud_mode = was_hud;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
@@ -2851,6 +3039,24 @@ run_loop:
                                 "See the application log for details.", window)) goto done;
                         }
                         fsr1_factor = front.render_mode;
+                    }
+                    if (front.texture_mode != was_texture && textures) {
+                        /* The texture option applies immediately: the atlas
+                           rebuilds and the GPU terrain re-uploads with the
+                           new cell size. */
+                        SDL_Texture *rebuilt = terrain_atlas(renderer, terrain, fog_enabled,
+                                                             level_name, front.texture_mode);
+                        if (rebuilt) {
+                            tv_texture_destroy(textures);
+                            textures = rebuilt;
+                            if (gpu_scene && gpu_terrain_enabled && !upload_gpu_terrain(gpu_scene, terrain, textures))
+                                goto done;
+                        } else {
+                            front.texture_mode = was_texture;
+                            if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Textures unavailable",
+                                "Could not switch the level textures. The previous setting is still active.\n"
+                                "See the application log for details.", window)) goto done;
+                        }
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if (front.fullscreen != was_fullscreen
@@ -2886,11 +3092,30 @@ run_loop:
                 status_notice_time = 2.5;
                 continue;
             }
+            /* F7, F8 and F9 are three independent diagnostic switches: the
+               terrain heights, the slope UV correction and the GPU terrain
+               buffer. The buffer holds heights and texture coordinates, so
+               it is rebuilt whenever one of those two changes. */
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F7) {
                 smooth_terrain = !smooth_terrain;
                 terrain->smooth_enabled = smooth_terrain;
                 status_notice = smooth_terrain ? "TERRAIN: ROUNDED" : "TERRAIN: ORIGINAL";
                 status_notice_time = 2.5;
+                if (gpu_scene && gpu_terrain_enabled && !upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F8) {
+                terrain_uv_correction = !terrain_uv_correction;
+                status_notice = terrain_uv_correction ? "SLOPE UV: ON" : "SLOPE UV: OFF";
+                status_notice_time = 2.5;
+                if (gpu_scene && gpu_terrain_enabled && !upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F9) {
+                gpu_terrain_enabled = !gpu_terrain_enabled;
+                status_notice = gpu_terrain_enabled ? "TERRAIN RENDER: GPU" : "TERRAIN RENDER: CPU";
+                status_notice_time = 2.5;
+                if (gpu_scene && gpu_terrain_enabled && !upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
                 continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat

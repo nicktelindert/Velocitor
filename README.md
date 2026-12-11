@@ -70,7 +70,15 @@ I added a wide screen HUD which is the default, the original HUD can be enabled 
 ## AI upscaling only used for UI elements, optional for textures
 
 We only upscale UI artwork with some help of AI but keep the menu system 4/3.
-A stretch option is available. You can however upscale it but i made it less front and center. 
+A stretch option is available. You can however upscale it but i made it less front and center.
+
+The **Options > Textures** switch (Original / AI upscaling) applies the optional
+AI upscale to the level textures as well. It applies immediately and caches the
+upscaled level atlas per level, so the inference only runs on the first load of
+a level. The level textures use the general-purpose Real-ESRGAN x4plus model
+(run at 4x and downsampled to the 2x the texture pipeline uses); the UI artwork
+keeps the anime model. A user-supplied 2x model in `assets/ai/level-x2.param`
+and `assets/ai/level-x2.bin` takes precedence for the level textures.
 
 ## Performance and Quality based upscaling
 

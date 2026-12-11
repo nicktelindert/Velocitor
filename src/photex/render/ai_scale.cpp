@@ -15,8 +15,18 @@
 
 #define AI_MODEL_PARAM "assets/ai/realesr-animevideov3-x2.param"
 #define AI_MODEL_BIN "assets/ai/realesr-animevideov3-x2.bin"
+/* The default level-texture model: the general-purpose Real-ESRGAN x4plus
+   (BSD-3-Clause, xinntao), run at 4x and box-downsampled to the 2x the
+   texture pipeline uses. A user-supplied 2x model in level-x2.* takes
+   precedence. */
+#define LEVEL_MODEL_PARAM "assets/ai/realesrgan-x4plus.param"
+#define LEVEL_MODEL_BIN "assets/ai/realesrgan-x4plus.bin"
+#define LEVEL_MODEL_OVERRIDE_PARAM "assets/ai/level-x2.param"
+#define LEVEL_MODEL_OVERRIDE_BIN "assets/ai/level-x2.bin"
 
 static ncnn::Net *net;
+static ncnn::Net *level_net;   /* the level-texture model, when present */
+static int level_net_failed;
 static int ready, failed;
 
 static int ai_init(void)
@@ -118,14 +128,33 @@ static unsigned char *scale_alpha_2x(const unsigned char *alpha, int width, int 
     return out;
 }
 
-SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
+static int level_init(void)
+{
+    if (level_net) return 1;
+    if (level_net_failed) return 0;
+    if (!ai_init()) return 0;
+    level_net = new (std::nothrow) ncnn::Net();
+    if (!level_net) { level_net_failed = 1; return 0; }
+    level_net->opt = net->opt;
+    if (level_net->load_param(LEVEL_MODEL_PARAM) || level_net->load_model(LEVEL_MODEL_BIN)) {
+        /* No level model shipped: the anime model handles everything. */
+        delete level_net;
+        level_net = NULL;
+        level_net_failed = 1;
+        return 0;
+    }
+    fprintf(stderr, "AI upscaler: level model " LEVEL_MODEL_PARAM "\n");
+    return 1;
+}
+
+/* The shared inference: one RGBA32 surface in, its 2x RGBA32 upscale out,
+   through `model`. */
+static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
 {
     ncnn::Mat in, out;
     SDL_Surface *result;
     unsigned char *alpha = NULL, *alpha2 = NULL;
     int width, height;
-    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
-    if (!ai_init()) return NULL;
     width = surface->w;
     height = surface->h;
     if (width <= 0 || height <= 0 || width > 2048 || height > 2048) return NULL;
@@ -146,9 +175,24 @@ SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
         in.substract_mean_normalize(mean, norm);
     }
     {
-        ncnn::Extractor extractor = net->create_extractor();
+        ncnn::Extractor extractor = model->create_extractor();
         if (extractor.input("data", in)) goto fail;
         if (extractor.extract("output", out)) goto fail;
+    }
+    /* The 2x models output directly; the 4x level model box-downsamples to
+       the 2x the texture pipeline uses. */
+    if (out.w == width * 4 && out.h == height * 4) {
+        ncnn::Mat half(width * 2, height * 2, 3);
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < height * 2; ++y)
+                for (int x = 0; x < width * 2; ++x) {
+                    float total = 0;
+                    for (int sy = 0; sy < 2; ++sy)
+                        for (int sx = 0; sx < 2; ++sx)
+                            total += out.channel(c).row(y * 2 + sy)[x * 2 + sx];
+                    half.channel(c).row(y)[x] = total / 4;
+                }
+        out = half;
     }
     if (out.w != width * 2 || out.h != height * 2) {
         fprintf(stderr, "AI upscaler produced %dx%d, expected %dx%d\n",
@@ -176,8 +220,29 @@ fail:
     return NULL;
 }
 
+SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
+{
+    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
+    if (!ai_init()) return NULL;
+    return ai_run(surface, net);
+}
+
+SDL_Surface *tv_ai_scale_level_2x(SDL_Surface *surface)
+{
+    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
+    /* The level model when the user dropped one in, the anime model
+       otherwise. */
+    if (level_init()) return ai_run(surface, level_net);
+    return tv_ai_scale_2x(surface);
+}
+
 void tv_ai_shutdown(void)
 {
+    if (level_net) {
+        delete level_net;
+        level_net = NULL;
+    }
+    level_net_failed = 0;
     if (net) {
         delete net;
         net = NULL;

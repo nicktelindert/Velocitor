@@ -123,6 +123,14 @@ static int natural_ground_texture(const char *name)
         || !SDL_strcasecmp(name, "GOODSAND.RAW") || !SDL_strcasecmp(name, "GBUBBLE.RAW");
 }
 
+/* Whether a texture index is natural ground. Out-of-range indices count as
+   constructed, so they keep the original shape. */
+int tv_terrain_tile_natural(const TvTerrain *terrain, unsigned texture)
+{
+    if (!terrain || texture >= terrain->texture_count || texture >= TV_MAX_TEXTURES) return 0;
+    return natural_ground_texture(terrain->texture_names[texture]);
+}
+
 int tv_terrain_smooth(TvTerrain *terrain)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;

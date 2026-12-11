@@ -187,18 +187,18 @@ double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point
 #define TV_TILE_UV_INSET 0.5f
 
 float tv_flight_atlas_u(float local, unsigned texture_index, unsigned columns,
-                        float atlas_width)
+                        float cell, float atlas_width)
 {
-    float origin = (float)(texture_index % columns) * TV_TILE_SIZE;
-    return (origin + TV_TILE_UV_INSET + local * (TV_TILE_SIZE - 2 * TV_TILE_UV_INSET))
+    float origin = (float)(texture_index % columns) * cell;
+    return (origin + TV_TILE_UV_INSET + local * (cell - 2 * TV_TILE_UV_INSET))
         / atlas_width;
 }
 
 float tv_flight_atlas_v(float local, unsigned texture_index, unsigned level,
-                        unsigned columns, float atlas_height)
+                        unsigned columns, float cell, float atlas_height)
 {
-    float origin = (float)((texture_index / columns) * TV_FOG_LEVELS + level) * TV_TILE_SIZE;
-    return (origin + TV_TILE_UV_INSET + local * (TV_TILE_SIZE - 2 * TV_TILE_UV_INSET))
+    float origin = (float)((texture_index / columns) * TV_FOG_LEVELS + level) * cell;
+    return (origin + TV_TILE_UV_INSET + local * (cell - 2 * TV_TILE_UV_INSET))
         / atlas_height;
 }
 
@@ -257,10 +257,13 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
         else
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
         if (batch) {
-            unsigned columns = (unsigned)batch->texture_width / TV_TILE_SIZE;
+            unsigned columns = (unsigned)batch->texture_width
+                / (unsigned)(batch->texture_cell ? batch->texture_cell : TV_TILE_SIZE);
+            float cell = batch->texture_cell ? batch->texture_cell : (float)TV_TILE_SIZE;
             for (i = 0; (size_t)i < n; ++i) {
-                b[i].u = tv_flight_atlas_u(b[i].u, texture_index, columns, batch->texture_width);
-                b[i].v = tv_flight_atlas_v(b[i].v, texture_index, level, columns,
+                b[i].u = tv_flight_atlas_u(b[i].u, texture_index, columns, cell,
+                                           batch->texture_width);
+                b[i].v = tv_flight_atlas_v(b[i].v, texture_index, level, columns, cell,
                                            batch->texture_height);
             }
         }
@@ -439,6 +442,7 @@ int tv_flight_batch_init(TvFlightBatch *batch, SDL_Renderer *renderer, SDL_Textu
     batch->texture = texture;
     batch->color = (SDL_Color){255, 255, 255, 255};
     batch->count = 0;
+    batch->texture_cell = 0; /* the plain tile size unless the caller sets it */
     if (!SDL_GetTextureSize(texture, &batch->texture_width, &batch->texture_height)) {
         fprintf(stderr, "Cannot query terrain atlas: %s\n", SDL_GetError());
         return 0;

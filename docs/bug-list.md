@@ -1,9 +1,6 @@
 ## Bug list
 1. Kijk goed of wij ons netjes houden aan de clean code principes van Martin Fowler, de code moet makkelijk te onderhouden zijn. Te grote stukken moeten netjes op basis van gedrag opgesplits worden.(geen bug maar meer onderhoud) 
-2. Ik zie wat strepen op de tiling randen van de textures
-3. In episode 3 eerste level bewegen de robots op de grond niet(Wat staat er in de gamedata over hun gedrag?).
-4. Credits in het menu moeten uit de originele game komen
-5. We accepteren nu alleen hoofdletters voor de bestandsnamen van de game, deze restrictie moet weg(makkelijkste is de bestandnames automatisch omzetten naar hoofdletter als dit nog niet het geval is).
+2. In de echte game gaat he vliegtuig schudden als je geraakt wordt. We moeten dit gedrag uit de originele game zien te halen
 
 ## Feature
 

@@ -16,6 +16,11 @@ extern "C" {
    size, or NULL when the model is unavailable or the inference fails (the
    caller keeps the original bitmap). */
 SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface);
+/* The same, but through the level-texture model (assets/ai/level-x2.*):
+   a general-purpose 2x ESRGAN suits the game's textures better than the
+   anime model. Falls back to the anime model when the level model files
+   are absent. */
+SDL_Surface *tv_ai_scale_level_2x(SDL_Surface *surface);
 
 /* Release the model and the GPU context; called at shutdown. */
 void tv_ai_shutdown(void);

@@ -218,24 +218,40 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
-    case TV_FRONT_OPTIONS: return 7;
+    case TV_FRONT_OPTIONS: return 8;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
 }
 
-static SDL_FRect original_button(int width, int height, int index)
+/* The menu line geometry shared with the renderer: the original 23px grid
+   holds six lines between the title band and the footer; menus with more
+   items shrink their lines to fit. */
+void tv_menu_line_geometry(int count, float *gap, float *scale)
+{
+    const float line = FONT_HEIGHT + 2;
+    *scale = 1;
+    *gap = 23;
+    if (count > 6) {
+        *scale = 140.f / ((count - 1) * (line + 2) + line);
+        *gap = (line + 2) * *scale;
+    }
+}
+
+static SDL_FRect original_button(int width, int height, int index, int count)
 {
     /* Original menus: centered 23px lines inside the 320x200 art. */
     float scale = (float)fmin(width / 320.0, height / 200.0);
     float offset = (float)((height / scale - 200) / 2);
-    return (SDL_FRect){20 * scale, (offset + 48 + index * 23) * scale, 280 * scale, 25 * scale};
+    float gap, text_scale;
+    tv_menu_line_geometry(count, &gap, &text_scale);
+    return (SDL_FRect){20 * scale, (offset + 48 + index * gap) * scale,
+                        280 * scale, (FONT_HEIGHT + 2) * text_scale * scale};
 }
 
 SDL_FRect tv_frontend_button(int width, int height, int index, int count)
 {
-    (void)count;
-    return original_button(width, height, index);
+    return original_button(width, height, index, count);
 }
 
 static TvFrontendAction new_game(TvFrontend *f)
@@ -344,11 +360,13 @@ static TvFrontendAction choose(TvFrontend *f)
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
         else if (f->selection == 3)  /* The render mode: off, performance, quality. */
             f->render_mode = f->render_mode == 0 ? 4 : f->render_mode == 4 ? 2 : 0;
-        else if (f->selection == 4)  /* The front end: original 4:3 or stretched. */
+        else if (f->selection == 4)  /* The textures: original or AI upscaling. */
+            f->texture_mode = !f->texture_mode;
+        else if (f->selection == 5)  /* The front end: original 4:3 or stretched. */
             f->ui_mode = !f->ui_mode;
-        else if (f->selection == 5)  /* The flight HUD: classic or wide. */
+        else if (f->selection == 6)  /* The flight HUD: classic or wide. */
             f->hud_mode = !f->hud_mode;
-        else if (f->selection == 6) tv_frontend_controls(f);
+        else if (f->selection == 7) tv_frontend_controls(f);
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:
         if (!f->selection) return TV_FRONT_EXIT;

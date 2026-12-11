@@ -58,6 +58,9 @@ typedef struct {
     /* The render mode: 0 = off (native resolution), 2 = quality (half
        resolution render), 4 = performance (quarter). */
     int render_mode;
+    /* The optional AI texture upscaling: 0 = the original game textures,
+       1 = the AI 2x level textures (applied at the next level load). */
+    int texture_mode;
     /* The front end presentation: 0 = original (the 4:3 letterbox),
        1 = stretch (the per-screen fill). */
     int ui_mode;
