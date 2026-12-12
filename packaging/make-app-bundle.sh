@@ -37,6 +37,19 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 command -v cmake >/dev/null || die "cmake is missing: brew install cmake ninja pkg-config libopenmpt libpng glslang spirv-cross"
 command -v otool >/dev/null || die "otool is missing: install Xcode Command Line Tools"
 command -v install_name_tool >/dev/null || die "install_name_tool is missing: install Xcode Command Line Tools"
+command -v codesign >/dev/null || die "codesign is missing: install Xcode Command Line Tools"
+command -v ditto >/dev/null || die "ditto is missing"
+command -v glslangValidator >/dev/null || die "glslangValidator is missing: brew install glslang (the 3D shaders compile through it)"
+command -v spirv-cross >/dev/null || die "spirv-cross is missing: brew install spirv-cross (the Metal shaders cross-compile through it)"
+
+# Homebrew's pkg-config entries (sdl3, openmpt, png) are not always on the
+# default search path, especially on arm64 (/opt/homebrew).
+if command -v brew >/dev/null; then
+    BREW_PREFIX=$(brew --prefix)
+    export PKG_CONFIG_PATH="${BREW_PREFIX}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+else
+    BREW_PREFIX=""
+fi
 
 # --- SDL3 from source when Homebrew does not provide new-enough pkg data ---
 SDL3_PREFIX=""
@@ -70,6 +83,24 @@ say "Configuring and building Velocitor"
 cmake -S "$ROOT" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" --parallel 2
 [ -x "$BUILD/velocitor" ] || die "the build did not produce a velocitor binary"
+
+# --- Verify the Metal shaders: CMakeLists.txt only cross-compiles the GLSL
+#     through glslang + spirv-cross when spirv-cross was found (TV_MSL_SHADERS),
+#     and gpu_scene.c then compiles with TV_ENABLE_MSL_SHADERS. A bundle
+#     without them cannot render on Metal, so fail loudly instead. ---
+if [ -f "$BUILD/CMakeCache.txt" ] && grep -q "TV_ENABLE_MSL_SHADERS:BOOL=ON" "$BUILD/CMakeCache.txt"; then
+    say "Metal shaders: TV_ENABLE_MSL_SHADERS is set"
+else
+    say "CMakeCache:"
+    grep -i "msl\|spirv" "$BUILD/CMakeCache.txt" || true
+    die "the build did not enable the Metal (MSL) shaders: is spirv-cross on PATH?"
+fi
+for header in flight_vertex flight_fragment terrain_vert terrain_frag cloud_vert cloud_frag \
+              ao_vert ao_frag ao_composite_frag fog_frag particle_frag; do
+    [ -f "$BUILD/${header}_msl.h" ] \
+        || die "the generated Metal shader header ${header}_msl.h is missing"
+done
+say "Metal shader headers verified"
 
 VERSION=$(tr -d ' \r\n' < "$ROOT/src/version.txt")
 BREW_LIB="$(brew --prefix)/lib"

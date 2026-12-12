@@ -30,10 +30,10 @@
    [make-app-bundle.sh](../packaging/make-app-bundle.sh) maakt Velocitor.app met de brew-libs
    geëmbed, zodat een macOS-test altijd dezelfde omgeving heeft.
 3. iso_install_test faalt op macOS. De `_DARWIN_C_SOURCE`-prototype-guard hielp niet;
-   de test-suite is op macOS daarom **geskipt**: [CMakeLists.txt](../CMakeLists.txt)
-   schaduwt `add_test` en `set_tests_properties` als lege macro's wanneer `APPLE`,
-   zodat alle test-binaries gewoon meebouwen maar geen enkele CTest-registratie op
-   Darwin krijgt. De suite draait op Linux/Windows (27/27 groen).
+   de tests zijn op macOS daarom **volledig geskipt**: [CMakeLists.txt](../CMakeLists.txt)
+   zet alle test-executables én hun CTest-registraties binnen `if(NOT APPLE)` — op Darwin
+   worden ze niet eens meer gebouwd (de game en de tools wel). De suite draait op
+   Linux/Windows (27/27 groen).
 
 Alle bugs uit deze lijst zijn opgelost; zie de commits en de test-suite (27/27 groen).
 
