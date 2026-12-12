@@ -139,10 +139,9 @@ jobs:
 
       - name: Attach the AppImage to the release
         # Each platform attaches its own archive, so one job never blocks
-        # the others: a cancelled macOS run still leaves the AppImage and
-        # the Windows zip on the release. The create fails when the release
-        # already exists (another platform won the race, or a re-run) and
-        # the upload replaces the archive in place.
+        # the others. The create fails when the release already exists
+        # (another platform won the race, or a re-run) and the upload
+        # replaces the archive in place.
         if: github.ref_type == 'tag'
         run: |
           gh release create "${GITHUB_REF_NAME}" "${APPIMAGE_NAME}" \

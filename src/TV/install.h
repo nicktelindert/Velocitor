@@ -6,8 +6,8 @@
 /* The game data installation (bug list feature 2): the retail data lives
    in a TV directory that the original game found next to its executable.
    This port keeps it in the OS-shared data directory instead:
-   ~/.local/share/Velocitor on Linux, %AppData%\Velocitor on Windows and
-   ~/Library/Application Support/Velocitor on macOS (SDL_GetPrefPath).
+   ~/.local/share/Velocitor on Linux and %AppData%\Velocitor on Windows
+   (SDL_GetPrefPath).
 
    When no data is installed there yet, the game asks where to install it
    from before it starts: an ISO image, a folder, or a CD-ROM drive. The

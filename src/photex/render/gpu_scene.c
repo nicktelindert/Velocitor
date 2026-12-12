@@ -20,22 +20,8 @@
 #include "cloud_vert.h"
 #include "cloud_frag.h"
 
-#ifdef TV_ENABLE_MSL_SHADERS
-#include "flight_vertex_msl.h"
-#include "flight_fragment_msl.h"
-#include "ao_vert_msl.h"
-#include "ao_frag_msl.h"
-#include "ao_composite_frag_msl.h"
-#include "fog_frag_msl.h"
-#include "particle_frag_msl.h"
-#include "terrain_vert_msl.h"
-#include "terrain_frag_msl.h"
-#include "cloud_vert_msl.h"
-#include "cloud_frag_msl.h"
-#define TV_MSL(symbol) (symbol)
-#else
-#define TV_MSL(symbol) NULL
-#endif
+/* (The Metal-shader path was removed with the macOS build support; the
+    shaders load as SPIR-V on Vulkan only.) */
 
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
@@ -482,35 +468,26 @@ TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer)
 }
 
 static SDL_GPUShader *create_gpu_shader(SDL_GPUDevice *device, const void *spirv, size_t spirv_size,
-                                        const char *msl, SDL_GPUShaderStage stage,
+                                        SDL_GPUShaderStage stage,
                                         Uint32 samplers, Uint32 uniforms)
 {
-    SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
     SDL_GPUShaderCreateInfo info = {
-        .stage = stage, .num_samplers = samplers, .num_uniform_buffers = uniforms
+        .stage = stage, .num_samplers = samplers, .num_uniform_buffers = uniforms,
+        .code = (const Uint8 *)spirv,
+        .code_size = spirv_size,
+        .entrypoint = "main",
+        .format = SDL_GPU_SHADERFORMAT_SPIRV
     };
-    if (msl && (formats & SDL_GPU_SHADERFORMAT_MSL)) {
-        info.code = (const Uint8 *)msl;
-        info.code_size = strlen(msl);
-        info.entrypoint = "main0";
-        info.format = SDL_GPU_SHADERFORMAT_MSL;
-    } else {
-        info.code = (const Uint8 *)spirv;
-        info.code_size = spirv_size;
-        info.entrypoint = "main";
-        info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-    }
     return SDL_CreateGPUShader(device, &info);
 }
 
 static SDL_GPUGraphicsPipeline *postprocess_pipeline(SDL_GPUDevice *device, const void *code,
-                                                      size_t code_size, const char *msl,
+                                                      size_t code_size,
                                                       Uint32 samplers, SDL_GPUTextureFormat format)
 {
     SDL_GPUShader *vertex = create_gpu_shader(device, tv_ao_vert_shader, sizeof(tv_ao_vert_shader),
-                                              TV_MSL(tv_ao_vert_shader_msl),
                                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    SDL_GPUShader *fragment = create_gpu_shader(device, code, code_size, msl,
+    SDL_GPUShader *fragment = create_gpu_shader(device, code, code_size,
                                                 SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, 1);
     SDL_GPUGraphicsPipeline *result = NULL;
     if (vertex && fragment) {
@@ -538,11 +515,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->device = SDL_GetGPURendererDevice(renderer);
     if (!scene->device) goto fail;
     vertex = create_gpu_shader(scene->device, tv_flight_vertex_shader, sizeof(tv_flight_vertex_shader),
-                               TV_MSL(tv_flight_vertex_shader_msl), SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     fragment = create_gpu_shader(scene->device, tv_flight_fragment_shader, sizeof(tv_flight_fragment_shader),
-                                 TV_MSL(tv_flight_fragment_shader_msl), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
     particle_fragment = create_gpu_shader(scene->device, tv_particle_frag_shader, sizeof(tv_particle_frag_shader),
-                                          TV_MSL(tv_particle_frag_shader_msl), SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
+                                          SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
     if (!vertex || !fragment || !particle_fragment) goto fail;
     SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = sizeof(TvGpuVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
@@ -613,9 +590,9 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
     SDL_ReleaseGPUShader(scene->device, particle_fragment); particle_fragment = NULL;
     vertex = create_gpu_shader(scene->device, tv_terrain_vert_shader, sizeof(tv_terrain_vert_shader),
-                               TV_MSL(tv_terrain_vert_shader_msl), SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     fragment = create_gpu_shader(scene->device, tv_terrain_frag_shader, sizeof(tv_terrain_frag_shader),
-                                 TV_MSL(tv_terrain_frag_shader_msl), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
     if (!vertex || !fragment) goto fail;
     SDL_GPUVertexBufferDescription terrain_buffer = {
         .slot = 0, .pitch = sizeof(TvGpuTerrainVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
@@ -634,9 +611,9 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     /* Cloud deck pipeline: draws inside the scene pass before fog with write
        masks disabled on the normal and depth-colour targets. */
     vertex = create_gpu_shader(scene->device, tv_cloud_vert_shader, sizeof(tv_cloud_vert_shader),
-                               TV_MSL(tv_cloud_vert_shader_msl), SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     fragment = create_gpu_shader(scene->device, tv_cloud_frag_shader, sizeof(tv_cloud_frag_shader),
-                                 TV_MSL(tv_cloud_frag_shader_msl), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
     if (!vertex || !fragment) goto fail;
     {
         SDL_GPUVertexBufferDescription cloud_buffer = {
@@ -692,11 +669,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
     }
     scene->ao_pipeline = postprocess_pipeline(scene->device, tv_ao_frag_shader,
-        sizeof(tv_ao_frag_shader), TV_MSL(tv_ao_frag_shader_msl), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
+        sizeof(tv_ao_frag_shader), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
     scene->composite_pipeline = postprocess_pipeline(scene->device, tv_ao_composite_frag_shader,
-        sizeof(tv_ao_composite_frag_shader), TV_MSL(tv_ao_composite_frag_shader_msl), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+        sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
-        sizeof(tv_fog_frag_shader), TV_MSL(tv_fog_frag_shader_msl), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+        sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline
         || !scene->cloud_pipeline || !scene->sampler || !scene->linear_sampler
         || !scene->surface_sampler || !scene->ao_pipeline || !scene->composite_pipeline

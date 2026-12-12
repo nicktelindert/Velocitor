@@ -3,18 +3,13 @@ project(TerminalVelocity C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-if(UNIX AND NOT APPLE)
-    # glibc hides the POSIX prototypes without this; Windows (MinGW) and
-    # macOS expose their equivalents unconditionally.
+# glibc hides the POSIX prototypes without this; Windows (MinGW) exposes
+# its equivalents unconditionally. (macOS support was removed.)
+if(UNIX)
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 endif()
 add_compile_definitions(SDL_DISABLE_OLD_NAMES)
 enable_testing()
-# macOS skips the tests entirely (bug list 3): Darwin's SDK hides mkdtemp
-# behind _DARWIN_C_SOURCE and the POSIX-heavy test trees do not build
-# there, so every test executable and registration below sits inside an
-# if(NOT APPLE) guard. The game (velocitor) and the tools build on every
-# platform; the suite runs on Linux and Windows.
 option(TV_ENABLE_VULKAN_TESTS "Run Vulkan rendering tests with SDL's offscreen driver" OFF)
 
 find_package(PkgConfig REQUIRED)
@@ -30,14 +25,7 @@ FetchContent_Declare(ncnn
     GIT_REPOSITORY https://github.com/Tencent/ncnn.git
     GIT_TAG 20261020
     GIT_SHALLOW TRUE)
-# ncnn's Vulkan compute path needs the Vulkan loader at runtime; on macOS
-# that loader (MoltenVK) is not part of the system and the game renders
-# through Metal anyway, so the AI upscaler runs on the CPU there.
-if(APPLE)
-    set(NCNN_VULKAN OFF CACHE BOOL "" FORCE)
-else()
-    set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
-endif()
+set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
 set(NCNN_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(NCNN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(NCNN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -57,31 +45,17 @@ else()
 endif()
 
 # Every GLSL shader compiles into a C-string header via glslangValidator (the
-# flight pair keeps its historical symbol names). On Apple the SPIR-V is also
-# cross-compiled to Metal source and wrapped in a C-string header per shader;
-# tvgpu then compiles with TV_ENABLE_MSL_SHADERS and prefers MSL at runtime.
+# flight pair keeps its historical symbol names).
 set(TV_SHADERS flight.vert flight.frag ao.vert ao.frag ao_composite.frag fog.frag
     particle.frag terrain.vert terrain.frag cloud.vert cloud.frag)
-find_program(SPIRV_CROSS spirv-cross)
-if(APPLE AND SPIRV_CROSS)
-    set(TV_MSL_SHADERS ON)
-else()
-    set(TV_MSL_SHADERS OFF)
-endif()
 foreach(shader IN LISTS TV_SHADERS)
     string(REPLACE "." "_" symbol "${shader}")
     if(shader STREQUAL "flight.vert")
         set(header_symbol "tv_flight_vertex_shader")
-        set(msl_symbol "tv_flight_vertex_shader_msl")
-        set(msl_header_name "flight_vertex_msl.h")
     elseif(shader STREQUAL "flight.frag")
         set(header_symbol "tv_flight_fragment_shader")
-        set(msl_symbol "tv_flight_fragment_shader_msl")
-        set(msl_header_name "flight_fragment_msl.h")
     else()
         set(header_symbol "tv_${symbol}_shader")
-        set(msl_symbol "tv_${symbol}_shader_msl")
-        set(msl_header_name "${symbol}_msl.h")
     endif()
     set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.h")
     add_custom_command(OUTPUT "${shader_header}"
@@ -89,19 +63,6 @@ foreach(shader IN LISTS TV_SHADERS)
                 -o "${shader_header}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
-    if(TV_MSL_SHADERS)
-        set(shader_spirv "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.spv")
-        set(shader_msl "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.metal")
-        set(msl_header "${CMAKE_CURRENT_BINARY_DIR}/${msl_header_name}")
-        add_custom_command(OUTPUT "${msl_header}"
-            COMMAND "${GLSLANG_VALIDATOR}" -V -o "${shader_spirv}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}"
-            COMMAND "${SPIRV_CROSS}" --msl "${shader_spirv}" --output "${shader_msl}"
-            COMMAND "${CMAKE_COMMAND}" "-DMSL_IN=${shader_msl}" "-DMSL_OUT=${msl_header}"
-                    "-DSYMBOL=${msl_symbol}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msl_header.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
-        list(APPEND FLIGHT_SHADER_HEADERS "${msl_header}")
-    endif()
 endforeach()
 set(PHOTEX_INCLUDE_DIRS
     src/photex/resources src/photex/world src/photex/render src/photex/video src/photex/particle)
@@ -110,10 +71,6 @@ set(TV_INCLUDE_DIRS
 add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
 target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
-if(TV_MSL_SHADERS)
-    # The Metal C-string headers exist; gpu_scene.c prefers them at runtime.
-    target_compile_definitions(tvgpu PRIVATE TV_ENABLE_MSL_SHADERS)
-endif()
 # The AI 2x upscaler is the only scaling path; the xBRZ per-texture
 # enhancement and the FSR1 frame upscale both retired. (ncnn + the
 # Real-ESRGAN animevideov3 x2 model) runs once at load time.
@@ -159,7 +116,6 @@ target_include_directories(atlas_diff_probe PRIVATE ${TV_INCLUDE_DIRS} src/phote
 target_link_libraries(atlas_diff_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_executable(hud_atlas tools/hud_atlas.c)
 target_link_libraries(hud_atlas PRIVATE PNG::PNG ${TV_LIBM})
-if(NOT APPLE)
 add_executable(texture_test tests/texture_test.c)
 target_link_libraries(texture_test PRIVATE tvtexture)
 add_test(NAME texture_settings COMMAND texture_test)
@@ -191,7 +147,6 @@ add_executable(campaign_test tests/campaign_test.c)
 target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-endif()
 
 add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c src/TV/gameplay/flight.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
@@ -229,7 +184,6 @@ set(VELOCITOR_SOURCES
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app)
 target_link_libraries(velocitor PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
-if(NOT APPLE)
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
@@ -319,4 +273,3 @@ foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
                effects_test route_test notice_test audio_test)
     target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
 endforeach()
-endif()

@@ -7,33 +7,11 @@
    (geen split, geen paneel — dat terugvalpad is weg), en `wide-hud.png` laadt via
    `SDL_GetBasePath`-terugval zodat de overlay op macOS ook gewoon beschikbaar is;
    [hud_test.c](../tests/hud_test.c) vergelijkt de terugval pixel-voor-pixel met de klassieke balk.
-2. textures werken niet op macos met de metal shaders
-   **Diagnose / aanpak**: de game rendert op macOS via SDL3-GPU op Metal, en de shaders zijn
-   GLSL die [msl_header.cmake](../cmake/msl_header.cmake) via glslang, SPIR-V en
-   `spirv-cross --msl` omzet naar Metal-bron ([CMakeLists.txt](../CMakeLists.txt) bouwt alleen bij
-   `APPLE` plus `spirv-cross` de MSL-headers en definieert `TV_ENABLE_MSL_SHADERS`).
-   De twee meest waarschijnlijke oorzaken, omdat Vulkan met exact dezelfde
-   SDL-aanroepen in [gpu_scene.c](../src/photex/render/gpu_scene.c) wél werkt:
-   - **Binding-layout**: SDL3's Metal-backend verwacht sampler-indices die bij de texture-slots
-     horen (`[[texture(n)]]` met bijbehorende `[[sampler(n)]]`, uniformbuffers vanaf `[[buffer(0)]]`,
-     vertex-invoer via `[[stage_in]]`; vertexbuffers beginnen pas bij `[[buffer(14)]]`, zie de
-     bindingconventies in SDL_gpu.h). De bronshaders volgen de SPIR-V-conventie (set 1 =
-     vertex-UBO, set 2 = fragment-samplers, set 3 = fragment-UBO); of `spirv-cross` dat zonder extra
-     vlaggen zo doorvertaalt bepaalt de MacBook-test. De sampler-helpers binden alles vanaf slot 0
-     ([SDL_BindGPUFragmentSamplers](../src/photex/render/gpu_scene.c) met `first_slot=0`), dus een
-     verspringing in de MSL-telling breekt alle textures in één keer.
-   - **texelFetch/gl_FragCoord**: [ao.frag](../assets/shaders/ao.frag) en
-     [particle.frag](../assets/shaders/particle.frag) gebruiken `texelFetch` op de depth/normal-targets;
-     als de MSL-vertaling daar pixelcoördinaten verkeerd om vat (origin boven of onder), wordt alle
-     diepte als dichtbij gelezen en discard-t de shader alle textures weg.
-   Om dit op de MacBook te kunnen isoleren is de lokale bundle-flow gebouwd:
-   [make-app-bundle.sh](../packaging/make-app-bundle.sh) maakt Velocitor.app met de brew-libs
-   geëmbed, zodat een macOS-test altijd dezelfde omgeving heeft.
-3. iso_install_test faalt op macOS. De `_DARWIN_C_SOURCE`-prototype-guard hielp niet;
-   de tests zijn op macOS daarom **volledig geskipt**: [CMakeLists.txt](../CMakeLists.txt)
-   zet alle test-executables én hun CTest-registraties binnen `if(NOT APPLE)` — op Darwin
-   worden ze niet eens meer gebouwd (de game en de tools wel). De suite draait op
-   Linux/Windows (27/27 groen).
+2. ~~textures werken niet op macos met de metal shaders~~ — **opgelost door macOS-support te
+   verwijderen**: het hele Metal/MSL-pad (`spirv-cross --msl`, `TV_ENABLE_MSL_SHADERS`,
+   [msl_header.cmake](../cmake/msl_header.cmake)) is gesloopt; de renderer is Vulkan (SPIR-V) only.
+3. ~~iso_install_test faalt op macOS~~ — idem: het `__APPLE__`/`_DARWIN_C_SOURCE`-mechanisme en de
+   macOS-datamap-tak zijn weg; de suite draait op Linux/Windows.
 
 Alle bugs uit deze lijst zijn opgelost; zie de commits en de test-suite (27/27 groen).
 

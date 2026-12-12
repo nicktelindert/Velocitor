@@ -59,9 +59,8 @@ static int ai_init(void)
         fprintf(stderr, "AI upscaler: no Vulkan device, using the CPU\n");
     }
 #else
-    /* The build has no Vulkan support at all (Apple: the game renders
-       through Metal and the loader is not part of the system): the CPU
-       path runs the inference once per bitmap at load time. */
+    /* The build has no Vulkan support at all: the CPU path runs the
+       inference once per bitmap at load time. */
     net->opt.use_vulkan_compute = false;
     fprintf(stderr, "AI upscaler: built without Vulkan, using the CPU\n");
 #endif

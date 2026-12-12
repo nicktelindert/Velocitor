@@ -2,10 +2,6 @@
    image is built at runtime, its TVINST tree is listed and extracted, and
    the folder source copies into a scratch data root. */
 #define _POSIX_C_SOURCE 200809L
-/* Darwin hides the mkdtemp prototype once _POSIX_C_SOURCE is defined. */
-#ifdef __APPLE__
-#define _DARWIN_C_SOURCE
-#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "../../src/TV/install.h"

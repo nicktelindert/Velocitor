@@ -9,9 +9,8 @@ The current development environment is Linux/Fedora. Requirements: a C11
 compiler, CMake, pkg-config, SDL3 >= 3.4, libopenmpt, libpng, glslangValidator,
 and a working Vulkan driver for normal play (the Vulkan SDK headers are not
 needed; the game talks to the loader through SDL). Fedora packages include
-`SDL3-devel`, `libopenmpt-devel`, `libpng-devel` and `glslang`. On macOS the
-build additionally uses `spirv-cross` to generate Metal shaders from the same
-GLSL sources (see the Releases section).
+`SDL3-devel`, `libopenmpt-devel`, `libpng-devel` and `glslang`.
+(macOS support was removed; the renderer is Vulkan/SPIR-V only.)
 
 Run from the repository root:
 
@@ -178,17 +177,11 @@ sync, builds the project on GitHub runners and attaches the archives to a
 GitHub release for the tag. `workflow_dispatch` builds the same archives as
 test artifacts without creating a release.
 
-Three build jobs run: the Linux **AppImage** (Ubuntu 24.04, named
-`velocitor-<tag without dots>.appimage`), the **Windows x64** zip
+Two build jobs run: the Linux **AppImage** (Ubuntu 24.04, named
+`velocitor-<tag without dots>.appimage`) and the **Windows x64** zip
 (`windows-latest` + MSYS2 MinGW64; the SDL3, libopenmpt, libpng and MinGW
-runtime DLLs are bundled, found with `ntldd`) and the **macOS arm64** zip
-(`macos-latest`; `spirv-cross` turns the shaders into Metal source and the
-build compiles `tvgpu` with `TV_ENABLE_MSL_SHADERS`). The macOS bundle is a
-self-contained `Velocitor.app`: the Homebrew/SDL dylibs are embedded in
-`Contents/Frameworks` with their load paths rewritten through
-`install_name_tool`, the bundle is ad-hoc signed (`codesign --force --deep
--s -`), and the launcher script looks for the `TV/` game data next to the
-app or in `$VELOCITOR_TV_DIR`. A release job combines the three archives on
+runtime DLLs are bundled, found with `ntldd`). (The macOS arm64 job was
+removed with the platform support.) A release job combines the archives on
 tag pushes.
 
 The archives bundle `assets/` and `version.txt` next to the executable. The

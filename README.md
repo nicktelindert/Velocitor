@@ -89,24 +89,9 @@ Way higher FPS
 
 ## Multiplatform
 
-Linux and Windows are support. macOS can be build manually. ***Github actions is too unreliable for macOS building**
-
-### macOS: build an app bundle locally
-
-On a Mac with [Homebrew](https://brew.sh) and the Xcode Command Line Tools:
-
-```sh
-brew install cmake ninja pkg-config libopenmpt libpng glslang spirv-cross
-packaging/make-app-bundle.sh            # builds Velocitor.app + velocitor-<version>-macos.zip
-```
-
-The script configures and builds the game (with the Metal shaders through `spirv-cross`),
-assembles `Velocitor.app` with the assets in `Contents/Resources`, embeds every non-system
-dynamic library (SDL3, openmpt, png) into `Contents/Frameworks` so the app does not depend on
-the Homebrew prefix, and ad-hoc code-signs the bundle. The game data itself is not bundled
-(commercial content): on first run the in-game install flow copies it from an ISO image or
-folder into `~/Library/Application Support/Velocitor`. Re-sign with a Developer ID for
-distribution outside your own machine.
+Linux and Windows are supported. **macOS support was removed**: the Metal/MSL shader path,
+the local app-bundle script and the CI attempts cost too much for what it delivered.
+The renderer is Vulkan (SPIR-V) only.
 
 ## Work in progress
 

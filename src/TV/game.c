@@ -758,17 +758,12 @@ load_level:
         }
         SDL_GPUDevice *device = software_check ? NULL : SDL_GetGPURendererDevice(renderer);
         const char *driver = device ? SDL_GetGPUDeviceDriver(device) : NULL;
-        /* Vulkan everywhere; macOS only exposes the Metal GPU backend. */
-        int gpu_driver = driver && (!strcmp(driver, "vulkan")
-#ifdef __APPLE__
-            || !strcmp(driver, "metal")
-#endif
-        );
+        /* Vulkan everywhere (the macOS Metal backend was removed). */
+        int gpu_driver = driver && !strcmp(driver, "vulkan");
         if (!software_check && (strcmp(name, "gpu") != 0 || !gpu_driver)) {
             fprintf(stderr, "GPU renderer unavailable (selected %s)\n", name); goto done;
         }
-        printf("Renderer: %s (%s)\n", name, software_check ? "software"
-            : driver && !strcmp(driver, "metal") ? "Metal" : "Vulkan");
+        printf("Renderer: %s (%s)\n", name, software_check ? "software" : "Vulkan");
         if (!software_check && !gpu_scene) {
             /* The scene preset follows the render mode: the quality preset
                carries 8x MSAA and 16x anisotropic filtering, the performance
