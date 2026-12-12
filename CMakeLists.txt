@@ -10,17 +10,11 @@ if(UNIX AND NOT APPLE)
 endif()
 add_compile_definitions(SDL_DISABLE_OLD_NAMES)
 enable_testing()
-if(APPLE)
-    # macOS skips the test suite (bug list 3): the test binaries still
-    # build, but their CTest registration is dropped — the POSIX-heavy
-    # tests (mkdtemp scratch trees, ISO and recording flows) are not
-    # reliable on Darwin. Shadowing the built-ins with empty macros turns
-    # every add_test/set_tests_properties below into a no-op on Apple.
-    macro(add_test)
-    endmacro()
-    macro(set_tests_properties)
-    endmacro()
-endif()
+# macOS skips the tests entirely (bug list 3): Darwin's SDK hides mkdtemp
+# behind _DARWIN_C_SOURCE and the POSIX-heavy test trees do not build
+# there, so every test executable and registration below sits inside an
+# if(NOT APPLE) guard. The game (velocitor) and the tools build on every
+# platform; the suite runs on Linux and Windows.
 option(TV_ENABLE_VULKAN_TESTS "Run Vulkan rendering tests with SDL's offscreen driver" OFF)
 
 find_package(PkgConfig REQUIRED)
@@ -165,6 +159,7 @@ target_include_directories(atlas_diff_probe PRIVATE ${TV_INCLUDE_DIRS} src/phote
 target_link_libraries(atlas_diff_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_executable(hud_atlas tools/hud_atlas.c)
 target_link_libraries(hud_atlas PRIVATE PNG::PNG ${TV_LIBM})
+if(NOT APPLE)
 add_executable(texture_test tests/texture_test.c)
 target_link_libraries(texture_test PRIVATE tvtexture)
 add_test(NAME texture_settings COMMAND texture_test)
@@ -196,9 +191,11 @@ add_executable(campaign_test tests/campaign_test.c)
 target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+endif()
 
 add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c src/TV/gameplay/flight.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+target_include_directories(terrain_viewer PRIVATE ${TV_INCLUDE_DIRS})
 set(VELOCITOR_SOURCES
     src/main.c
     src/app/app.c
@@ -232,6 +229,7 @@ set(VELOCITOR_SOURCES
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app)
 target_link_libraries(velocitor PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
+if(NOT APPLE)
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
@@ -241,6 +239,7 @@ target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor_check>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/recording_cli.cmake")
+
 add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
@@ -316,7 +315,8 @@ add_executable(audio_test tests/audio_test.c)
 target_link_libraries(audio_test PRIVATE tvdata PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME audio_test COMMAND audio_test)
 
-foreach(target terrain_viewer flight_test gpu_scene_test cinematic_test fighter_test tank_test
+foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
                effects_test route_test notice_test audio_test)
     target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
 endforeach()
+endif()
