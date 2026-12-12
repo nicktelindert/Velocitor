@@ -9,10 +9,12 @@
 #
 #   assets/     -> bundled inside the AppImage
 #   version.txt -> bundled inside the AppImage
-#   TV/         -> user-provided game data, looked up in this order:
-#                  1. $VELOCITOR_TV_DIR (when set)
-#                  2. the directory the AppImage was started from
-#                  3. the directory that contains the AppImage
+#
+# The game data installs into the OS-shared data directory
+# (~/.local/share/Velocitor and its Windows/macOS equivalents) through
+# the in-game installation flow; a TV/ folder (from $VELOCITOR_TV_DIR, the
+# starting directory or next to the AppImage) is only a fallback for
+# existing installations.
 set -e
 
 APPDIR="$(dirname "$(readlink -f "$0")")"

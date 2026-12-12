@@ -298,9 +298,9 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.fullscreen);
     key(&f, SDLK_DOWN);
-    CHECK(f.render_mode == 2);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 0);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 4);
+    CHECK(f.texture_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 0);
     key(&f, SDLK_DOWN);
     CHECK(f.ui_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.ui_mode == 1);
@@ -310,10 +310,25 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 1);
     key(&f, SDLK_DOWN);
+    /* The filter levels: MSAA cycles 8 -> 1 -> 2 -> 4 -> 8, the anisotropic
+       filtering (opt-in, default 0) 0 -> 2 -> 4 -> 8 -> 16 -> 0. */
+    CHECK(f.filter_msaa == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 4);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 8);
+    key(&f, SDLK_DOWN);
+    CHECK(f.filter_anisotropy == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 4);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 16);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 0);
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 6);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 8);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);
@@ -540,6 +555,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
         f.screen = (TvFrontendScreen)i;
         f.test_campaign = i == TV_FRONT_LEVELS ? &campaign : NULL;
         f.time = 60;
+        if (i == TV_FRONT_CREDITS) f.scroll = 260; /* mid-scroll capture */
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
         CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
@@ -555,6 +571,11 @@ static int render_size(int width, int height, int vulkan, const char *output)
             char path[1024];
             CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output,
                            i == TV_FRONT_OPTIONS ? "options" : "quit") < (int)sizeof(path));
+            CHECK(SDL_SaveBMP(surface, path));
+        }
+        if (output && width == 1920 && i == TV_FRONT_CREDITS) {
+            char path[1024];
+            CHECK(snprintf(path, sizeof(path), "%s.credits.bmp", output) < (int)sizeof(path));
             CHECK(SDL_SaveBMP(surface, path));
         }
         if (output && width == 1920 && (i <= TV_FRONT_TITLE
@@ -632,6 +653,13 @@ static int render_size(int width, int height, int vulkan, const char *output)
 int main(int argc, char **argv)
 {
     int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan");
+    /* The pixel-exact artwork checks compare the original bitmaps; the AI
+       upscaler stays off here (its own probe covers the scaled path). */
+#ifdef _WIN32
+    _putenv("TV_AI_SCALE=0");
+#else
+    setenv("TV_AI_SCALE", "0", 1);
+#endif
     CHECK(!state_tests());
     CHECK(!level_selection_tests());
     if (argc > 1) {

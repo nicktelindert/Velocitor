@@ -1,4 +1,5 @@
 #include "tv_data.h"
+#include "text_resource.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -28,7 +29,7 @@ int tv_vox_read(const char *path, TvVox *vox)
     }
     memset(vox, 0, sizeof(*vox));
 
-    file = fopen(path, "rb");
+    file = tv_open_file(path, "rb");
     if (file == NULL) {
         return 0;
     }

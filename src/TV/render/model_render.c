@@ -393,30 +393,36 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     for (i = 0; i < scene->model_count; ++i) {
         TvModel *model = &scene->models[i];
         size_t used;
+        int key;
         for (used = 0; used < objects->object_count; ++used)
             if ((size_t)objects->objects[used].definition == i) break;
         if (used == objects->object_count) continue;
         if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
         scene->radii[i] = model_radius(model);
         model->object_logic = objects->definitions[i].logic;
-        for (j = 0; j < model->face_count; ++j) {
-            char resource[33];
-            int family, frame;
-            if (!model->faces[j].textured) continue;
-            if (!tv_resource_name(resource, "ART\\", model->faces[j].texture)) goto fail;
-            family = animation_family(resource);
-            if (family < 0) {
-                if (!get_texture(scene, path, &pod, renderer, terrain,
-                                 model->faces[j].texture, model->faces[j].masked))
-                    goto fail;
-                continue;
+        /* Every morph key draws with its own faces, so their textures load
+           along with the base model's (plain models have exactly one part). */
+        for (key = 0; key < (model->key_count ? model->key_count : 1); ++key) {
+            const TvModel *part = key ? &model->keys[key - 1] : model;
+            for (j = 0; j < part->face_count; ++j) {
+                char resource[33];
+                int family, frame;
+                if (!part->faces[j].textured) continue;
+                if (!tv_resource_name(resource, "ART\\", part->faces[j].texture)) goto fail;
+                family = animation_family(resource);
+                if (family < 0) {
+                    if (!get_texture(scene, path, &pod, renderer, terrain,
+                                     part->faces[j].texture, part->faces[j].masked))
+                        goto fail;
+                    continue;
+                }
+                /* Animated pickups need every frame preloaded for the draw-time
+                   lookup; each frame is cached and AI-upscaled on its own. */
+                for (frame = 0; frame < TV_ANIMATION_FRAMES; ++frame)
+                    if (!get_texture(scene, path, &pod, renderer, terrain,
+                                     model_animations[family].frames[frame], part->faces[j].masked))
+                        goto fail;
             }
-            /* Animated pickups need every frame preloaded for the draw-time
-               lookup; each frame is cached and AI-upscaled on its own. */
-            for (frame = 0; frame < TV_ANIMATION_FRAMES; ++frame)
-                if (!get_texture(scene, path, &pod, renderer, terrain,
-                                 model_animations[family].frames[frame], model->faces[j].masked))
-                    goto fail;
         }
         if (objects->definitions[i].logic == 9) {
             TvModel *wreck = &scene->wrecks[i];
@@ -551,6 +557,9 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
                              const TvFlightCamera *camera, double x, double h, double z,
                              double angle, double pitch, double roll)
 {
+    /* Morph animations show the key of the scene's animation clock; every
+       key keeps its own cached BSP geometry. */
+    model = tv_model_morph_key(model, scene->animation_time);
     ModelBsp *geometry = model_geometry(scene, model);
     ModelDraw draw = {.scene = scene, .model = model, .terrain = terrain, .camera = camera,
         .batch = {.renderer = renderer}, .x = x, .y = h, .z = z, .cy = cos(angle), .sy = sin(angle),
@@ -788,7 +797,8 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
     for (i = 0; i < count; ++i) {
         const TvObject *obj = &objects->objects[order[i].index];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        const TvModel *model = &scene->models[obj->definition];
+        const TvModel *model = tv_model_morph_key(&scene->models[obj->definition],
+                                                  scene->animation_time);
         double x = tv_world_offset_to_map(obj->x, def->offset_x);
         double z = tv_world_offset_to_map(obj->z, def->offset_z);
         double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))

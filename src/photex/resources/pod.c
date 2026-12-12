@@ -1,4 +1,5 @@
 #include "tv_data.h"
+#include "text_resource.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -24,7 +25,7 @@ int tv_pod_read(const char *path, TvPod *pod)
 
     if (path == NULL || pod == NULL) return 0;
     memset(pod, 0, sizeof(*pod));
-    file = fopen(path, "rb");
+    file = tv_open_file(path, "rb");
     if (file == NULL) return 0;
     if (fseek(file, 0, SEEK_END) != 0 || (file_size = ftell(file)) < POD_HEADER_SIZE
         || fseek(file, 0, SEEK_SET) != 0
@@ -82,7 +83,7 @@ int tv_pod_read_entry(const char *path, const TvPodEntry *entry,
 #if LONG_MAX < UINT32_MAX
     if (entry->offset > LONG_MAX) return 0;
 #endif
-    file = fopen(path, "rb");
+    file = tv_open_file(path, "rb");
     if (file == NULL) return 0;
     ok = fseek(file, (long)entry->offset, SEEK_SET) == 0
         && fread(buffer, 1, entry->size, file) == entry->size;

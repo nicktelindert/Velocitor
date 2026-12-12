@@ -1,6 +1,7 @@
 /* Frontend rendering: the original bitmap font system and every frontend
    screen (menus, cockpit text screens and notices). */
 #include "frontend_internal.h"
+#include "credits.h"
 #include "hud.h"
 #include "texture.h"
 
@@ -342,22 +343,28 @@ static int menu_rect(SDL_Renderer *r, float x, float y, float w, float h, SDL_Co
         && SDL_RenderFillRect(r, &rect);
 }
 
-static void option_lines(const TvFrontend *f, char option[6][96], const char *items[7])
+/* Eight settings lines plus CONTROLS: the options menu items. The lines
+   carry the settings of the sound, music, display, render mode, textures,
+   UI, HUD and the native-resolution filter levels (bug list 3). */
+static void option_lines(const TvFrontend *f, char option[10][96], const char *items[10])
 {
     snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
     snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
-    snprintf(option[3], 96, "RENDER: %s", f->render_mode == 0 ? "Off"
-        : f->render_mode == 4 ? "Performance" : "Quality");
+    snprintf(option[3], 96, "TEXTURES: %s", f->texture_mode ? "AI upscaling" : "Original");
     snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
     snprintf(option[5], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
+    snprintf(option[6], 96, "MSAA: %dx", f->filter_msaa);
+    snprintf(option[7], 96, "ANISOTROPY: %dx", f->filter_anisotropy);
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
     items[3] = option[3];
     items[4] = option[4];
     items[5] = option[5];
-    items[6] = "CONTROLS";
+    items[6] = option[6];
+    items[7] = option[7];
+    items[8] = "CONTROLS";
 }
 
 /* Reproduces the DOS front end: a title band, frame and centred 23px font
@@ -369,9 +376,10 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     const unsigned char *palette = f->movie_palette;
     SDL_Color mix = palette_color(palette, 8), band = palette_color(palette, 100);
     SDL_Color frame = palette_color(palette, 16), text = palette_color(palette, 7);
-    const float band_h = 32, line_gap = 23, box_y = 10, margin = 8;
-    SDL_Texture *heading, *lines[6] = {0};
-    int heading_width = 0, line_width[6] = {0};
+    const float band_h = 32, box_y = 10, margin = 8;
+    float line_gap, text_scale;
+    SDL_Texture *heading, *lines[10] = {0};
+    int heading_width = 0, line_width[10] = {0};
     /* The original presentation fills the centred 4:3 region exactly (the
        vertical scale 1.2x the horizontal one, like the DOS front end); the
        stretch presentation centres the 320x200 space on the window. Both
@@ -392,7 +400,9 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         x0 = (float)((width - region) / 2 / kx);
     }
     float space_w = (float)(width / kx);
-    if (count > 6) count = 6;
+    /* Menus with more items than the original 23px grid holds shrink their
+       lines to fit between the title band and the footer. */
+    tv_menu_line_geometry(count, &line_gap, &text_scale);
     heading = menu_line(f, r, title, 1, (SDL_Color){0, 0, 0, 0}, &heading_width);
     if (heading_width > max_width) max_width = (float)heading_width;
     for (i = 0; i < count; ++i) {
@@ -404,7 +414,7 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (box_w > 312) box_w = 312;
     box_x = x0 + (320 - box_w) / 2;
     line_y = box_y + band_h + 6;
-    box_h = line_y + (count - 1) * line_gap + FONT_HEIGHT + 2 + margin - box_y;
+    box_h = line_y + (count - 1) * line_gap + (FONT_HEIGHT + 2) * text_scale + margin - box_y;
     if (box_h < 140) box_h = 140;
     if (box_h > 188 - box_y) box_h = 188 - box_y;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
@@ -431,12 +441,13 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     for (i = 0; i < count; ++i) {
         float y = line_y + offset + i * line_gap;
         if (lines[i]) {
-            SDL_FRect dst = {box_x + (box_w - line_width[i]) / 2.0f,
-                y - 1, (float)line_width[i], FONT_HEIGHT + 2};
+            SDL_FRect dst = {box_x + (box_w - line_width[i] * text_scale) / 2.0f,
+                y - 1, (float)line_width[i] * text_scale, (FONT_HEIGHT + 2) * text_scale};
             if (!SDL_RenderTexture(r, lines[i], NULL, &dst)) goto done;
         } else {
-            float x = box_x + (box_w - strlen(items[i]) * 7 * 2) / 2.0f;
-            if (!label(r, x, y + 4, 2, items[i], i == f->selection ? orange : green)) goto done;
+            float x = box_x + (box_w - strlen(items[i]) * 7 * 2 * text_scale) / 2.0f;
+            if (!label(r, x, y + 4, 2 * text_scale, items[i],
+                       i == f->selection ? orange : green)) goto done;
         }
     }
     if (hint) {
@@ -584,16 +595,65 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     return ok;
 }
 
+/* One credits line centred in the 320x200 overlay space; a name^call-sign
+   pair renders in the two columns of the original beta tester list. */
+static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const char *text)
+{
+    const float scale = .4f;
+    char name[64];
+    const char *callsign = strchr(text, '^');
+    size_t length = callsign ? (size_t)(callsign - text) : strlen(text);
+    if (length >= sizeof(name)) length = sizeof(name) - 1;
+    memcpy(name, text, length);
+    name[length] = '\0';
+    if (callsign) {
+        /* The two columns of the original beta tester list: the names start
+           at x=20, the call signs at x=190; each column shrinks to fit. */
+        int name_width = 0, sign_width = 0;
+        SDL_Texture *left = menu_line(f, r, name, 0, white, &name_width);
+        SDL_Texture *right = menu_line(f, r, callsign + 1, 0, white, &sign_width);
+        if (left && right) {
+            float name_fit = fminf(scale, 160.f / name_width);
+            float sign_fit = fminf(scale, 110.f / sign_width);
+            return SDL_RenderTexture(r, left, NULL, &(SDL_FRect){
+                       x0 + 20, y, name_width * name_fit, (FONT_HEIGHT + 2) * name_fit})
+                && SDL_RenderTexture(r, right, NULL, &(SDL_FRect){
+                       x0 + 190, y, sign_width * sign_fit, (FONT_HEIGHT + 2) * sign_fit});
+        }
+        return label(r, x0 + 20, y, scale * 3, name, white)
+            && label(r, x0 + 190, y, scale * 3, callsign + 1, white);
+    }
+    {
+        int width = 0;
+        SDL_Texture *line = menu_line(f, r, name, 0, white, &width);
+        if (line) {
+            float fit = fminf(scale, 312.f / width);
+            return SDL_RenderTexture(r, line, NULL, &(SDL_FRect){
+                x0 + (320 - width * fit) / 2, y, width * fit, (FONT_HEIGHT + 2) * fit});
+        }
+        return label(r, x0 + (320 - strlen(name) * 7 * scale * 3) / 2, y, scale * 3, name, white);
+    }
+}
+
+/* The original credits: the GAME.EXE text scrolls over the CREDITS.RAW
+   artwork, like the 1995 front end. */
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    float scale, x0, y0;
-    int ok = overlay_begin(f, r, width, height, &scale, &x0, &y0)
-        && menu_rect(r, x0 + 30, y0 + 30, 260, 150, (SDL_Color){0, 0, 0, 170})
-        && font_body(f, r, "TERMINAL VELOCITY\nORIGINAL GAME: TERMINAL REALITY, INC.\n"
-                   "COPYRIGHT 1995 TERMINAL REALITY, INC.\n\n"
-                   "A MODERN PORT USING YOUR ORIGINAL GAME DATA.\n\n"
-                   "HIGH SCORES ARE NOT IMPLEMENTED YET.\n\nENTER OR ESC: BACK",
-                 x0 + 40, y0 + 40, 240, y0 + 170, .4f, white);
+    const float gap = TV_CREDITS_LINE_GAP;
+    float scale, x0, y0, scroll = (float)f->scroll;
+    size_t i;
+    int ok;
+    SDL_Rect clip;
+    if (!overlay_begin(f, r, width, height, &scale, &x0, &y0)) return 0;
+    clip.x = (int)x0; clip.y = (int)y0; clip.w = 320; clip.h = 200;
+    ok = SDL_SetRenderClipRect(r, &clip);
+    for (i = 0; ok && i < tv_credits_line_count; ++i) {
+        float y = y0 + 200 - scroll + i * gap;
+        if (y > y0 + 200) break;
+        if (y + (FONT_HEIGHT + 2) * .4f > y0)
+            ok = credits_line(f, r, x0, y, tv_credits_lines[i]);
+    }
+    if (!SDL_SetRenderClipRect(r, NULL)) ok = 0;
     return overlay_end(r, ok);
 }
 
@@ -743,7 +803,9 @@ static int intro_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 
 static int credits_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    if (!background(f, r, CREDITS, width, height, 0, 4.0 / 3)) return 0;
+    /* The original credits share the transmission screen's VEL2 artwork. */
+    const double aspect = f->ui_mode ? 16.0 / 9 : 4.0 / 3;
+    if (!background(f, r, STORY, width, height, 1, aspect)) return 0;
     return credits_overlay(f, r, width, height);
 }
 
@@ -801,7 +863,7 @@ static int cockpit_text(TvFrontend *f, SDL_Renderer *r, int width, int height,
 
 /* Fills title, items and optional hint for the current original_menu screen.
    Returns the item count, or 0 when the screen has no menu content. */
-static int menu_content(const TvFrontend *f, char option[6][96], const char *items[8],
+static int menu_content(const TvFrontend *f, char option[10][96], const char *items[10],
                         const char **title, const char **hint)
 {
     *hint = NULL;
@@ -816,7 +878,7 @@ static int menu_content(const TvFrontend *f, char option[6][96], const char *ite
     case TV_FRONT_OPTIONS:
         *title = "OPTIONS";
         option_lines(f, option, items);
-        return 7;
+        return 9;
     case TV_FRONT_PLAY: {
         int count = 0;
         *title = "PLAY GAME";
@@ -868,8 +930,8 @@ static int menu_content(const TvFrontend *f, char option[6][96], const char *ite
 
 static int menu_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    char option[6][96];
-    const char *items[8];
+    char option[10][96];
+    const char *items[10];
     const char *title, *hint;
     int count = menu_content(f, option, items, &title, &hint);
     if (!count) return 0;

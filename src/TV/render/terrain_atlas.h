@@ -1,0 +1,46 @@
+#ifndef TV_TERRAIN_ATLAS_H
+#define TV_TERRAIN_ATLAS_H
+
+#include <SDL3/SDL.h>
+#include "terrain.h"
+
+/* The terrain atlas and sky loader: the level textures assembled into one
+   GPU upload, with the optional AI 2x upscaling and the PNG cache, plus the
+   sky archive parser. Split from game.c per the bug list's clean-code pass:
+   building the atlas is one behaviour with its own state (the cell size). */
+
+/* Builds the level terrain atlas. `ai_textures` doubles the cells through the
+   level AI model (cached per level); the result samples nearest. */
+SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
+                              int fog_enabled, const char *level_name, int ai_textures);
+/* The atlas cell size in texels of the last build: the flight batch and the
+   GPU terrain upload share it. */
+float tv_terrain_atlas_cell(void);
+/* Loads the sky bitmap and palette from the level archive into `*sky` and
+   applies the sky palette to the terrain. */
+int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer,
+                TvTerrain *terrain, SDL_Texture **sky);
+
+/* --- The AI batch strip layout (bug list) -------------------------------
+   The AI texture mode upscales an atlas row's cells in batches: the
+   batch's source cells are assembled into one strip with clamp-to-edge
+   padding one source tile wide on each side of EVERY cell, so every cell
+   upscales exactly as it would alone while the model processes one large
+   input instead of many tiny ones. The geometry is shared between the
+   strip fill and the upscaled blits, and exposed here for the layout
+   regression test. */
+
+/* The clamp pad width around each cell, in source texels. */
+int tv_terrain_atlas_strip_pad(void);
+/* The per-cell stride of the strip: pad + tile + pad. */
+int tv_terrain_atlas_strip_stride(void);
+/* The source rectangle of cell `cell`'s own pixels inside the strip. */
+SDL_Rect tv_terrain_atlas_strip_interior(unsigned cell);
+/* The same rectangle in the 2x upscaled strip's coordinates. */
+SDL_Rect tv_terrain_atlas_strip_interior_upscaled(unsigned cell);
+/* Builds the strip for cells [first, first + cells): a fresh RGBA32
+   surface of cells * stride wide and stride high, or NULL. */
+SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
+                                     unsigned cells, int fog_enabled);
+
+#endif

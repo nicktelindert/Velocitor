@@ -2,6 +2,7 @@
    Rendering lives in frontend_draw.c, resource loading in frontend_assets.c. */
 #include "frontend.h"
 #include "frontend_internal.h"
+#include "credits.h"
 #include "flight.h"
 
 #include <ctype.h>
@@ -67,8 +68,8 @@ static void load_version(TvFrontend *f)
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
-        .sound_volume = 100, .music_volume = 100, .fullscreen = 1, .render_mode = 2,
-        .ui_mode = 0, .hud_mode = 1};
+        .sound_volume = 100, .music_volume = 100, .fullscreen = 1,
+        .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0};
     load_version(f);
 }
 
@@ -175,6 +176,11 @@ TvFrontendAction tv_frontend_step(TvFrontend *f, double dt)
         f->scroll += dt * 20;
         if (f->scroll >= briefing_height(f)) return advance(f);
     }
+    if (f->screen == TV_FRONT_CREDITS) {
+        /* The original credits scroll by and return to the main menu. */
+        f->scroll += dt * tv_credits_scroll_speed;
+        if (f->scroll >= tv_credits_scroll_end()) screen(f, TV_FRONT_MAIN);
+    }
     if (f->screen == TV_FRONT_TACTICAL) {
         const char *description = f->objects->definitions[
             f->objects->objects[f->report_object].definition].description;
@@ -212,24 +218,42 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
-    case TV_FRONT_OPTIONS: return 7;
+    /* The options grew by the two native-resolution filter lines (bug list
+       3): MSAA and anisotropic filtering. */
+    case TV_FRONT_OPTIONS: return 9;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
 }
 
-static SDL_FRect original_button(int width, int height, int index)
+/* The menu line geometry shared with the renderer: the original 23px grid
+   holds six lines between the title band and the footer; menus with more
+   items shrink their lines to fit. */
+void tv_menu_line_geometry(int count, float *gap, float *scale)
+{
+    const float line = FONT_HEIGHT + 2;
+    *scale = 1;
+    *gap = 23;
+    if (count > 6) {
+        *scale = 140.f / ((count - 1) * (line + 2) + line);
+        *gap = (line + 2) * *scale;
+    }
+}
+
+static SDL_FRect original_button(int width, int height, int index, int count)
 {
     /* Original menus: centered 23px lines inside the 320x200 art. */
     float scale = (float)fmin(width / 320.0, height / 200.0);
     float offset = (float)((height / scale - 200) / 2);
-    return (SDL_FRect){20 * scale, (offset + 48 + index * 23) * scale, 280 * scale, 25 * scale};
+    float gap, text_scale;
+    tv_menu_line_geometry(count, &gap, &text_scale);
+    return (SDL_FRect){20 * scale, (offset + 48 + index * gap) * scale,
+                        280 * scale, (FONT_HEIGHT + 2) * text_scale * scale};
 }
 
 SDL_FRect tv_frontend_button(int width, int height, int index, int count)
 {
-    (void)count;
-    return original_button(width, height, index);
+    return original_button(width, height, index, count);
 }
 
 static TvFrontendAction new_game(TvFrontend *f)
@@ -336,13 +360,18 @@ static TvFrontendAction choose(TvFrontend *f)
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
         else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
-        else if (f->selection == 3)  /* The render mode: off, performance, quality. */
-            f->render_mode = f->render_mode == 0 ? 4 : f->render_mode == 4 ? 2 : 0;
+        else if (f->selection == 3)  /* The textures: original or AI upscaling. */
+            f->texture_mode = !f->texture_mode;
         else if (f->selection == 4)  /* The front end: original 4:3 or stretched. */
             f->ui_mode = !f->ui_mode;
         else if (f->selection == 5)  /* The flight HUD: classic or wide. */
             f->hud_mode = !f->hud_mode;
-        else if (f->selection == 6) tv_frontend_controls(f);
+        else if (f->selection == 6)  /* The MSAA sample count: 1, 2, 4, 8. */
+            f->filter_msaa = f->filter_msaa >= 8 ? 1 : f->filter_msaa * 2;
+        else if (f->selection == 7)  /* The anisotropic filtering: 0, 2, 4, 8, 16. */
+            f->filter_anisotropy = f->filter_anisotropy >= 16 ? 0
+                : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2;
+        else if (f->selection == 8) tv_frontend_controls(f);
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:
         if (!f->selection) return TV_FRONT_EXIT;

@@ -1,4 +1,5 @@
 #include "movie.h"
+#include "text_resource.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -29,7 +30,7 @@ void tv_movie_free(TvMovie *movie)
 TvMovie *tv_movie_load(const char *path, const unsigned char palette[768])
 {
     TvMovie *movie = calloc(1, sizeof(*movie));
-    FILE *file = fopen(path, "rb");
+    FILE *file = tv_open_file(path, "rb");
     long size;
     if (!movie || !file || fseek(file, 0, SEEK_END)
         || (size = ftell(file)) < 8 || size > 256 * 1024 * 1024

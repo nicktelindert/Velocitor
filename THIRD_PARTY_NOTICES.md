@@ -22,6 +22,7 @@ to redistribute and must not be bundled either.
 | libpng | PNG Reference Library License | [libpng license](https://github.com/pnggroup/libpng/blob/libpng16/LICENSE) |
 | ncnn (vendored via FetchContent) | BSD-3-Clause | [ncnn license](https://github.com/Tencent/ncnn/blob/master/LICENSE) |
 | Real-ESRGAN animevideov3 x2 model | MIT | [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) |
+| Real-ESRGAN x4plus model | BSD-3-Clause | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
 
 These components retain their own licenses. Preserve the copyright notices,
 license texts, and other notices required by the exact versions distributed.
@@ -39,6 +40,13 @@ packaging binaries.
   from xinntao/Real-ESRGAN-ncnn-vulkan). It upscales the frontend artwork,
   the status bar and the notice banners 2x once at load time. Preserve the
   MIT copyright notice with any redistribution.
+- **Real-ESRGAN x4plus** (`assets/ai/realesrgan-x4plus.param/.bin`): the
+  BSD-3-Clause general-purpose model by Xintao Wang (xinntao/Real-ESRGAN,
+  ncnn conversion from the official realesrgan-ncnn-vulkan package). The
+  optional level-texture upscaling runs it at 4x and downsamples the result
+  to the 2x the texture pipeline uses. A user-supplied 2x model in
+  `assets/ai/level-x2.param/.bin` takes precedence. Preserve the BSD-3-Clause
+  copyright notice with any redistribution.
 
 ## External programs
 

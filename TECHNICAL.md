@@ -66,7 +66,7 @@ have no atmosphere and no deck. As a research alternative, `tools/scalefx_previe
 renders a texture four ways at 4x: nearest, bilinear, a ScaleFX-style
 edge-directed pass and the xBRZ reference. The per-texture xBRZ upscaler
 (GPL-3.0, Zenju, formerly vendored in `src/photex/render/xbrz/`) is fully
-retired: the FSR1 frame upscale replaced it, the textures stay original and
+retired: the AI 2x upscaler replaced it, the textures stay original and
 the level-load enhancement cost is gone. The options menu carries the render
 mode as "RENDER: OFF/PERFORMANCE/QUALITY" (persisted in `textures.cfg`
 inside the SDL preference directory; a legacy `textures-ai.cfg` or factor
@@ -226,37 +226,33 @@ The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
 registers them (the release workflow builds without them; a development
 build can keep them on).
 
-## FSR1 frame upscale (the default render path)
+## Native resolution rendering
 
-The GPU renderer upscales with frame-level FSR1 by default, in two presets:
-**Quality** renders the 3D view at half the output resolution with 8x MSAA
-and 16x anisotropic filtering; **Performance** renders at quarter
-resolution with 4x MSAA and 8x AF (both validated against the device, with
-fallbacks). The AMD FidelityFX-FSR1 reference passes (EASU upscale + RCAS
-sharpen, vendored under `assets/shaders/ffx/`, MIT) take the frame to the
-window size; the HUD composites on top at native resolution.
+The GPU renderer draws at the native window resolution: the frame-upscale
+experiment (AMD FidelityFX-FSR1 EASU+RCAS) is removed. Its quality preset
+rendered the 3D view at half the output resolution, so its reconstruction
+could never add detail beyond what the half-res sampling captured — the
+measured result matched the original look, and the presets only cost
+detail. The scene renders once at the window size and the HUD composites
+on top.
 
-The 3D geometry textures (the terrain atlas, the sky, the model and tunnel
-textures) upload with a full mip chain and sample through the surface
-sampler: bilinear filtering with mipmaps and anisotropy, which keeps the
-distant surfaces sharp and free of shimmer. The 2D layers (the frontend
-artwork, the HUD bar, the notices) keep nearest sampling without mipmaps,
-so the bitmap letters stay exact. The scene pass resolves its multisample
-colour, normal and depth targets into the 1x textures the postprocess
-passes sample; the depth also lands in an R32F colour target, since
-multisample textures cannot be sampled.
+MSAA stays: the scene renders into multisample colour, normal and depth
+targets that resolve into the 1x textures the postprocess passes sample;
+the depth also lands in an R32F colour target, since multisample textures
+cannot be sampled. The sample count (1/2/4/8) is a persisted option,
+validated against the device with fallbacks.
 
-The options menu carries the mode as "RENDER: OFF/PERFORMANCE/QUALITY"
-(persisted in `textures.cfg`, where the legacy factor values map onto it),
-F5 selects performance and F6 quality in-flight, and
-`TV_FSR1=performance|quality|off` overrides for the session.
+The texture sampling follows the persisted ANISOTROPY level: 0 (the
+default) keeps the pixel-exact nearest sampler of the original look, and
+2..16 selects the bilinear + anisotropic surface sampler, which softens
+the textures into smoother surfaces. The terrain atlas uploads
+base-level-only (no mip chain): a grid of independent tile cells would
+otherwise blend across its cell boundaries at distance. Single images
+(the cloud deck) upload with the full CPU Kaiser mip chain.
 
-The per-texture xBRZ enhancement is retired: the textures stay original,
-which removes the level-load enhancement cost entirely and keeps the
-bitmap letters untouched. The xBRZ library, the stored-source pair system
-and the factor machinery are fully removed from the codebase. The
-software renderer and the pixel-exact rendering checks stay on the native
-resolution path.
+The per-texture xBRZ enhancement and the frame upscale are both retired:
+the AI 2x level upscaler is the only scaling path. The software renderer
+and the pixel-exact rendering checks stay on the native resolution path.
 
 The 2D UI layers (the frontend artwork, the HUD bar, the notices) draw
 directly at window resolution through the renderer's own scaling, on top of

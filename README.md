@@ -67,16 +67,21 @@ If your shields run out, **Game Over** lets you retry the level.
 
 I added a wide screen HUD which is the default, the original HUD can be enabled in the option menu.
 
-## AI upscaling only used for UI elements
+## AI upscaling only used for UI elements, optional for textures
 
-We only upscale original artwork with some help of AI but keep the menu system 4/3.
-A stretch option is available. 
+We only upscale UI artwork with some help of AI but keep the menu system 4/3.
+A stretch option is available. You can however upscale it but i made it less front and center.
 
-## Performance and Quality based upscaling
+The **Options > Textures** switch (Original / AI upscaling) applies the optional
+AI upscale to the level textures as well.
 
-We added a FSR based upscaling combined met MSAA and Anisotropic filtering instead of AI upscaling.
-The results are less spectacular but this avoid AI hallucination and reduces system requirements as AI upscaling for everything is way too heavy.
-I use the original game data for everything except for explosions and some game effects.
+**Warning, the AI upscaling for textures is experimental, i am still working on improving it and experimenting which model works best** 
+
+## Added MSAA and Anisotropic texture filtering
+Instead of relying on upscaling i decided to add MSAA and Anisotropic texture filtering.
+
+## Easier install for linux
+If you run Velocitor the first time you can point it to a ISO or directory and it will configure velocitor automatically.
 
 ## Optimized rendering paths 
 
@@ -93,6 +98,8 @@ Returning to the menu lets you resume the current flight, but closing the game
 ends that session.
 **A complete playthrough is not yet tested!** 
 
+**I am still working on correctly implementing the original AI, although it should be mostly correct**
+
 
 ## License
 
@@ -101,6 +108,8 @@ Velocitor's own code, including the re-implementation of Photex, is available un
 of its respective rights holders and is not covered by this license.
 External software has its own terms; see
 [third-party licenses](THIRD_PARTY_NOTICES.md).
+
+I used MIT before but GPL-3.0 gives me the freedom to borrow otherwise restricted source code.
 
 For building, testing and optional component setup, see the short
 [technical notes](TECHNICAL.md).

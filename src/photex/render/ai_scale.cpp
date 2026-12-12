@@ -11,12 +11,22 @@
 
 #include <new>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AI_MODEL_PARAM "assets/ai/realesr-animevideov3-x2.param"
 #define AI_MODEL_BIN "assets/ai/realesr-animevideov3-x2.bin"
+/* The default level-texture model: the general-purpose Real-ESRGAN x4plus
+   (BSD-3-Clause, xinntao), run at 4x and box-downsampled to the 2x the
+   texture pipeline uses. A user-supplied 2x model in level-x2.* takes
+   precedence. */
+
+#define LEVEL_MODEL_PARAM "assets/ai/level-2x.param"
+#define LEVEL_MODEL_BIN "assets/ai/level-2x.bin"
 
 static ncnn::Net *net;
+static ncnn::Net *level_net;   /* the level-texture model, when present */
+static int level_net_failed;
 static int ready, failed;
 
 static int ai_init(void)
@@ -118,17 +128,37 @@ static unsigned char *scale_alpha_2x(const unsigned char *alpha, int width, int 
     return out;
 }
 
-SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
+static int level_init(void)
+{
+    if (level_net) return 1;
+    if (level_net_failed) return 0;
+    if (!ai_init()) return 0;
+    level_net = new (std::nothrow) ncnn::Net();
+    if (!level_net) { level_net_failed = 1; return 0; }
+    level_net->opt = net->opt;
+    if (level_net->load_param(LEVEL_MODEL_PARAM) || level_net->load_model(LEVEL_MODEL_BIN)) {
+        /* No level model shipped: the anime model handles everything. */
+        delete level_net;
+        level_net = NULL;
+        level_net_failed = 1;
+        return 0;
+    }
+    fprintf(stderr, "AI upscaler: level model " LEVEL_MODEL_PARAM "\n");
+    return 1;
+}
+
+/* The shared inference: one RGBA32 surface in, its 2x RGBA32 upscale out,
+   through `model`. */
+static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
 {
     ncnn::Mat in, out;
     SDL_Surface *result;
     unsigned char *alpha = NULL, *alpha2 = NULL;
     int width, height;
-    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
-    if (!ai_init()) return NULL;
     width = surface->w;
     height = surface->h;
-    if (width <= 0 || height <= 0 || width > 2048 || height > 2048) return NULL;
+    if (width <= 0 || height <= 0 || width > TV_AI_MAX_INPUT_SIDE
+        || height > TV_AI_MAX_INPUT_SIDE) return NULL;
     /* The alpha channel travels separately: the model sees RGB only, and
        the mask (the HUD dial interior, the notice transparency) scales with
        the Catmull-Rom kernel instead. */
@@ -146,9 +176,55 @@ SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
         in.substract_mean_normalize(mean, norm);
     }
     {
-        ncnn::Extractor extractor = net->create_extractor();
-        if (extractor.input("data", in)) goto fail;
-        if (extractor.extract("output", out)) goto fail;
+        ncnn::Extractor extractor = model->create_extractor();
+        if (extractor.input("data", in) != 0 && extractor.input("in0", in) != 0)
+            goto fail;
+        if (extractor.extract("output", out) != 0 && extractor.extract("out0", out) != 0)
+            goto fail;
+    }
+    /* The 2x models output directly; the 4x level model downsamples to the
+       2x the texture pipeline uses. A box average of 16 texels would blur
+       the model's detail back toward the original look, so the 2x texel
+       samples a Catmull-Rom bicubic over its 4x4 neighbourhood instead:
+       sharper, and it preserves what the model actually added. */
+    if (out.w == width * 4 && out.h == height * 4) {
+        static const float catmull[4] = {-1.0f / 16.0f, 9.0f / 16.0f,
+                                          9.0f / 16.0f, -1.0f / 16.0f};
+        ncnn::Mat half(width * 2, height * 2, 3);
+        for (int y = 0; y < height * 2; ++y) {
+            /* The source rows around the 2x texel centre: y*2 sits on a
+               4x texel boundary, so -1..+2 covers the bicubic taps. */
+            int sy[4];
+            for (int t = 0; t < 4; ++t) {
+                int row = y * 2 - 1 + t;
+                if (row < 0) row = 0;
+                if (row >= height * 4) row = height * 4 - 1;
+                sy[t] = row;
+            }
+            for (int x = 0; x < width * 2; ++x) {
+                int sx[4];
+                for (int t = 0; t < 4; ++t) {
+                    int column = x * 2 - 1 + t;
+                    if (column < 0) column = 0;
+                    if (column >= width * 4) column = width * 4 - 1;
+                    sx[t] = column;
+                }
+                for (int c = 0; c < 3; ++c) {
+                    float rows[4];
+                    for (int ry = 0; ry < 4; ++ry) {
+                        float value = 0;
+                        for (int rx = 0; rx < 4; ++rx)
+                            value += catmull[rx]
+                                * out.channel(c).row(sy[ry])[sx[rx]];
+                        rows[ry] = value;
+                    }
+                    float value = 0;
+                    for (int ry = 0; ry < 4; ++ry) value += catmull[ry] * rows[ry];
+                    half.channel(c).row(y)[x] = value;
+                }
+            }
+        }
+        out = half;
     }
     if (out.w != width * 2 || out.h != height * 2) {
         fprintf(stderr, "AI upscaler produced %dx%d, expected %dx%d\n",
@@ -176,8 +252,29 @@ fail:
     return NULL;
 }
 
+SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
+{
+    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
+    if (!ai_init()) return NULL;
+    return ai_run(surface, net);
+}
+
+SDL_Surface *tv_ai_scale_level_2x(SDL_Surface *surface)
+{
+    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
+    /* The level model when the user dropped one in, the anime model
+       otherwise. */
+    if (level_init()) return ai_run(surface, level_net);
+    return tv_ai_scale_2x(surface);
+}
+
 void tv_ai_shutdown(void)
 {
+    if (level_net) {
+        delete level_net;
+        level_net = NULL;
+    }
+    level_net_failed = 0;
     if (net) {
         delete net;
         net = NULL;

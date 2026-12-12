@@ -16,6 +16,8 @@ typedef struct {
     TvFighterState state;
     double fire_clock;
     double clearance;
+    /* The ground robots (logic 19) walk the surface instead of flying. */
+    int walker;
 } TvFighter;
 
 typedef struct {
@@ -29,12 +31,19 @@ typedef enum {
     TV_DIFFICULTY_NORMAL, TV_DIFFICULTY_EASY, TV_DIFFICULTY_HARD, TV_DIFFICULTY_TERMINAL
 } TvDifficulty;
 
+/* The original game jolts the view for this long after a hit (the hit
+   shake of bug list 2), in game seconds. */
+#define TV_PLAYER_HIT_SHAKE (0.5 * TV_GAME_SECOND)
+
 typedef struct {
     int32_t shields;
     double grace;
     int invulnerable;
     double invisibility_time, invincibility_time;
     TvDifficulty difficulty;
+    /* The hit shake (bug list 2): the original game jolts the view for a
+       beat after the ship takes damage. It counts down in game seconds. */
+    double shake_time;
 } TvPlayerHealth;
 
 void tv_fighter_init(TvFighter *fighter, const TvObject *object,

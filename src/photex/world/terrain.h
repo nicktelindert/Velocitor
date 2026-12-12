@@ -38,6 +38,7 @@ void tv_terrain_apply_sky_palette(TvTerrain *terrain, const unsigned char sky_pa
 void tv_terrain_skylight(TvTerrain *terrain, const unsigned char sky_pixels[4096],
                          const unsigned char sky_palette[768]);
 double tv_terrain_height(const TvTerrain *terrain, double x, double z);
+int tv_terrain_tile_natural(const TvTerrain *terrain, unsigned texture);
 void tv_terrain_gradient(const TvTerrain *terrain, double x, double z, double *dx, double *dz);
 int tv_terrain_smooth(TvTerrain *terrain);
 void tv_terrain_free(TvTerrain *terrain);

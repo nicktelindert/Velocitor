@@ -138,6 +138,8 @@ int tv_player_collision_damage(TvPlayerHealth *health, double impact_speed)
     if (!health->invulnerable && health->invincibility_time <= 0)
         health->shields = damage >= health->shields ? 0 : health->shields - damage;
     health->grace = 1;
+    /* The terrain or object contact jolts the view (bug list 2). */
+    health->shake_time = TV_PLAYER_HIT_SHAKE;
     return 1;
 }
 

@@ -55,9 +55,13 @@ typedef struct {
     TvFrontendScreen controls_parent;
     int selection, page, has_game, controls_selection;
     int sound_volume, music_volume, fullscreen;
-    /* The render mode: 0 = off (native resolution), 2 = quality (half
-       resolution render), 4 = performance (quarter). */
-    int render_mode;
+    /* The native-resolution filter levels (bug list 3): the MSAA sample
+       count (1/2/4/8) and the anisotropic filtering level (0..16) that the
+       GPU scene renders with while the frame upscale is off. */
+    int filter_msaa, filter_anisotropy;
+    /* The optional AI texture upscaling: 0 = the original game textures,
+       1 = the AI 2x level textures (applied at the next level load). */
+    int texture_mode;
     /* The front end presentation: 0 = original (the 4:3 letterbox),
        1 = stretch (the per-screen fill). */
     int ui_mode;
