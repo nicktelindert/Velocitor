@@ -107,7 +107,7 @@ if [ -n "${BREW_PREFIX:-}" ]; then BREW_LIB="${BREW_PREFIX}/lib"; fi
 say "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp "$BUILD/velocitor" "$APP/Contents/MacOS/velocitor-bin"
+cp "$BUILD/velocitor" "$APP/Contents/Resources/velocitor-bin"
 cp -R "$ROOT/assets" "$APP/Contents/Resources/assets"
 cp "$ROOT/src/version.txt" "$APP/Contents/Resources/version.txt"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -115,7 +115,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleExecutable</key><string>velocitor</string>
+  <key>CFBundleExecutable</key><string>Velocitor</string>
   <key>CFBundleIdentifier</key><string>nl.velocitor.terminalvelocity</string>
   <key>CFBundleName</key><string>Velocitor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -128,20 +128,20 @@ PLIST
 # The launcher runs the game with Resources as the working directory, so
 # the relative asset paths (assets/hud/wide-hud.png and friends) resolve
 # exactly like a build from source.
-cat > "$APP/Contents/MacOS/velocitor" <<'LAUNCHER'
+cat > "$APP/Contents/MacOS/Velocitor" <<'LAUNCHER'
 #!/bin/sh
 RESOURCES="$(cd "$(dirname "$0")/../Resources" && pwd)"
 cd "$RESOURCES" || exit 1
 exec "$(dirname "$0")/velocitor-bin" "$@"
 LAUNCHER
-chmod 755 "$APP/Contents/MacOS/velocitor"
+chmod 755 "$APP/Contents/MacOS/Velocitor"
 
 # --- Embed every non-system dynamic library: the load commands are
 #     rewritten to @executable_path/../Frameworks so the app runs without
 #     the Homebrew prefix. Fails loudly instead of shipping a bundle that
 #     cannot start. ---
 say "Embedding the dynamic libraries"
-BIN="$APP/Contents/MacOS/velocitor-bin"
+BIN="$APP/Contents/Resources/velocitor-bin"
 FRAMEWORKS="$APP/Contents/Frameworks"
 otool -L "$BIN" | grep -q libSDL3 \
     || die "the binary does not link SDL3; the build above went wrong"
@@ -221,7 +221,7 @@ done
 
 # --- Ad-hoc code-sign the bundle so it starts on this machine ---
 say "Ad-hoc code-signing $APP"
-test -f "$APP/Contents/Frameworks/libSDL3.dylib" \
+test -f "$APP/Contents/Frameworks/libSDL3.0.dylib" \
     || die "SDL3 was not embedded into the bundle"
 codesign --force --deep -s - "$APP"
 
