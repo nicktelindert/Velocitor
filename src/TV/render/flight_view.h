@@ -57,13 +57,15 @@ int32_t tv_cave_boss_id(const TvMission *mission, const TvRoute *route, TvWorldS
 int tv_flight_surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *capacity,
                                const TvFlightCamera *camera, double x, double z, double radius,
                                size_t index, int kind, int range);
-/* Uploads the terrain height/UV buffer of `terrain` into the GPU scene. */
-int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_Texture *textures);
+/* Uploads the terrain height/UV buffer of `terrain` into the GPU scene,
+   with the UVs mapped through the split atlas. */
+int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain,
+                          const TvTerrainAtlas *atlas);
 
 /* --- The frame ----------------------------------------------------------- */
 
 int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
-                        SDL_Texture *textures, SDL_Texture *sky,
+                        const TvTerrainAtlas *atlas, SDL_Texture *sky,
                         TvModelScene *models, const TvObjects *objects,
                         TvModelScene *pickup_models, const TvObjects *pickup_objects,
                         const TvPickups *pickups, const TvFlightCamera *player,
@@ -74,7 +76,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                         TvSurfaceTileOverlay overlay, void *overlay_context,
                         const TvPlayerWeapon *weapon, TvEffects *effects, int gpu_terrain);
 int tv_flight_draw(SDL_Renderer *renderer, const TvTerrain *terrain,
-                   SDL_Texture *textures, SDL_Texture *sky,
+                   const TvTerrainAtlas *atlas, SDL_Texture *sky,
                    TvModelScene *models, const TvObjects *objects,
                    TvModelScene *pickup_models, const TvObjects *pickup_objects,
                    const TvPickups *pickups, const TvFlightCamera *player,

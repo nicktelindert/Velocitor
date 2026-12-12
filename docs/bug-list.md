@@ -37,7 +37,7 @@ De flow staat in [`install.c`](../src/TV/install.c) en wordt door
 
 ### 2. Uitbreiding: AI-teksturen naar 256×256 per tegel (4×)
 
-**Status: uitbreiding — bewust nog niet gebouwd.**
+**Status: geïmplementeerd — de budget-gedreven split-atlas (hieronder).**
 
 In het verleden is 256×256 per tekstuur-tegel in de game geweest (AI 4× op de 64×64
 brontegels) en dat effect was **spectaculair qua scherpte**. Het is toen weggehaald om eerst te
@@ -49,14 +49,74 @@ Waarom het geen één-regelige wijziging is:
 1. **Atlas-layout**: de atlas is `TV_ATLAS_COLUMNS` (16) kolommen × `TV_FOG_LEVELS` (16) fog-rijen.
    Bij 256 per cel wordt de atlas 16 × 256 = 4096px breed (en idem hoog), boven de
    renderer-texture-limiet die [`terrain_atlas.c`](../src/TV/render/terrain_atlas.c) bewaakt.
-   Oplossing: de atlas splitsen (bijvoorbeeld per fog-rij of halve kolommen) — een echte
-   herstructurering met een nieuwe cache-layout.
+   Oplossing: de budget-gedreven split-planner hieronder — de renderer-limiet bepaalt dan
+   hoevéél splits er ontstaan, niet óf de atlas werkt.
 2. **Model**: het huidige level-model ([`level-2x.param`](../assets/ai/level-2x.param)) levert
    per inference 2×. 4× betekent twee passes (64→128→256) of een echt 4×-model; in
    [`ai_scale.cpp`](../src/photex/render/ai_scale.cpp) staat het 4×-pad al klaar (inclusief
    Catmull-Rom-downsample naar 2×) voor het geval er ooit een 4×-model geleverd wordt.
 3. **Input-cap**: `TV_AI_MAX_INPUT_SIDE` (2048) begrenst de inference-invoer; bij 4× strips
    moet de batch-grootte opnieuw tegen die cap gepland worden.
+
+**De afgesproken aanpak — splitsen op totale grootte (budget-gedreven):**
+
+De atlas wordt niet per vaste structuur gesplitst (per fog-rij of halve kolommen) maar op een
+*budget*: `splits = ceil(extent / budget)` over breedte en hoogte. Daarmee is elke
+invoer-grootte mogelijk — een 512-budget werkt gewoon (er ontstaan alleen méér splits), en
+idem 2048 of de renderer-limiet zelf. Waarom dit klopt:
+
+1. **Kwaliteit is split-onafhankelijk**: de clamp-pads rond elke strip-cel
+   ([`tv_terrain_atlas_strip`](../src/TV/render/terrain_atlas.c)) isoleren de cellen volledig,
+   dus de split-grootte heeft géén invloed op het upscaled resultaat — alleen op het aantal
+   inference-aanroepen en texture-binds. Het budget wordt dus zo groot als past; 512 is de
+   correctheids-vloer, niet het optimum.
+2. **Twee budgeten blijven gescheiden**: de AI-invoer-cap
+   ([`TV_AI_MAX_INPUT_SIDE`](../src/photex/render/ai_scale.h), 2048) begrenst de strip per
+   inference-aanroep (pass 1: stride 192 → 10 cellen per batch; pass 2 op 128px-cellen:
+   stride 384 → 5 cellen), en de renderer-limiet
+   (`SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER`) begrenst de extent van elke GPU-split. Dit
+   generaliseert de bestaande strip-batching, die al `cap / stride` cellen per batch plant.
+3. **Het plan is deterministisch per level** (`texture_count` + de budgeten), dus de PNG-cache
+   blijft werken, alleen per split gevonden en opgeslagen (`level-v3-<level>-<split>`). De
+   UV-afleiding van de flight-batch wordt split-aware —
+   `(texture_index, fog_level) → split-textuur + lokale oorsprong`
+   ([`flight.c`](../src/TV/gameplay/flight.c)) — en elke driehoek gebruikt precies één
+   textuur-index, dus elke polygoon valt in precies één split: een schone per-batch lookup.
+4. **De fallback blijft consistent**: de strip-builder wordt op celgrootte geparametriseerd
+   (in plaats van 64 aan te nemen) en de nearest-copy volgt de geplande celgrootte, zodat een
+   falende inference of een ontbrekend model de atlas intact houdt — idem fog-rij 1 t/m 15,
+   die ook nu al de nearest-copy krijgt.
+
+**Modelkeuze (afgesproken):** géén twee-pass-keten en géén `level-2x` meer — die flow is
+gehaald (het verschil met de originele teksturen was nauwelijks tot nihil). De atlas draait
+het échte `level-4x` model (`assets/ai/level-4x.*`) in één pass — de 4×-output blijft 4×
+([`tv_ai_scale_level_4x`](../src/photex/render/ai_scale.cpp)), nooit gedownsampled — en houdt
+zoniet de originele teksturen aan ([`tv_ai_scale_level_4x_available`](../src/photex/render/ai_scale.cpp)
+beantwoordt dat vóór het plannen). **De UI gebruikt ALTIJD het
+`realesr-animevideov3-x2` model** ([`tv_ai_scale_2x`](../src/photex/render/ai_scale.cpp)),
+ongeacht welke level-modellen meeliften.
+
+**Wat er nu staat:**
+
+- [`TvTerrainAtlas`](../src/TV/gameplay/flight.h) — het split-plan (splits-grid, cellen per
+  split, virtuele atlas-omvang, celgrootte); [`tv_flight_atlas_split`](../src/TV/gameplay/flight.c)
+  lost `(kolom, fog-rij) → split + lokale positie` op, [`tv_flight_atlas_uv`](../src/TV/gameplay/flight.c)
+  mapt de [0,1]-tegelcoördinaat met de half-texel inset.
+- [`tv_terrain_atlas`](../src/TV/render/terrain_atlas.c) — de planner: `splits = ceil(extent /
+  budget)` over breedte en hoogte tegen de renderer-limiet, per-split PNG-cache
+  (`level-v3-<level>-<split>`), en [`fill_ai_row`](../src/TV/render/terrain_atlas.c) die de
+  eerste fog-rij per batch in één pass door het beschikbare level-model haalt
+  (4× → [`strip_interior_4x`](../src/TV/render/terrain_atlas.c), 2× →
+  [`strip_interior_upscaled`](../src/TV/render/terrain_atlas.c)).
+- [`tv_upload_gpu_terrain`](../src/TV/render/flight_view.c) en het vlucht-batchpad
+  ([`fog_polygon`](../src/TV/gameplay/flight.c)) zijn split-aware: elke driehoek valt in
+  precies één split, de batch bindt per polygoon en flust bij wissel; de GPU-tile-ring lost
+  zijn split per tile op.
+- [flight_test.c](../tests/flight_test.c) wikkelt zijn handgemaakte atlases via
+  [`tv_flight_atlas_from_texture`](../src/TV/gameplay/flight.c);
+  [atlas_layout_test.c](../tests/atlas_layout_test.c) dekt de 2×- en 4×-interieur-math en de
+  batch-caps (`cap/stride` — één pass).
+- Suite groen: 27/27.
 
 **Randnotities bij de totstandkoming van deze lijst:**
 

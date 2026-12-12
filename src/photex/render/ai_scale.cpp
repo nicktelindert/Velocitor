@@ -1,7 +1,13 @@
 /* The load-time AI upscaler: ncnn runs the Real-ESRGAN animevideov3 x2
    model over the UI bitmaps once, on Vulkan when a device is available and
    on the CPU otherwise. The model files live in assets/ai/ next to the
-   executable; without them the caller keeps the original bitmaps. */
+   executable; without them the caller keeps the original bitmaps.
+
+   The terrain atlas runs the genuine level-texture 4x model (level-4x.*)
+   whenever it is present — ONE pass, 64 -> 256, the output kept as-is (never
+   a chain, never a downsample) — and otherwise keeps the original textures:
+   the level-2x flow is retired (it barely differed from the original). The
+   UI bitmaps ALWAYS use the animevideov3 x2 model. */
 #include "ai_scale.h"
 
 #include <net.h>
@@ -16,17 +22,15 @@
 
 #define AI_MODEL_PARAM "assets/ai/realesr-animevideov3-x2.param"
 #define AI_MODEL_BIN "assets/ai/realesr-animevideov3-x2.bin"
-/* The default level-texture model: the general-purpose Real-ESRGAN x4plus
-   (BSD-3-Clause, xinntao), run at 4x and box-downsampled to the 2x the
-   texture pipeline uses. A user-supplied 2x model in level-x2.* takes
-   precedence. */
+/* The genuine 4x level-texture model: ONE pass to 256 texels, run by the
+   terrain atlas whenever these files exist. */
 
-#define LEVEL_MODEL_PARAM "assets/ai/level-2x.param"
-#define LEVEL_MODEL_BIN "assets/ai/level-2x.bin"
+#define LEVEL4X_MODEL_PARAM "assets/ai/level-4x.param"
+#define LEVEL4X_MODEL_BIN "assets/ai/level-4x.bin"
 
 static ncnn::Net *net;
-static ncnn::Net *level_net;   /* the level-texture model, when present */
-static int level_net_failed;
+static ncnn::Net *level_net_4x;   /* the level-texture 4x model, when present */
+static int level_net_4x_failed;
 static int ready, failed;
 
 static int ai_init(void)
@@ -75,6 +79,28 @@ static int ai_init(void)
     return 1;
 }
 
+/* Loads the genuine level 4x model (one pass, the output kept at 4x). */
+static int level_4x_init(void)
+{
+    if (level_net_4x) return 1;
+    if (level_net_4x_failed) return 0;
+    if (!ai_init()) return 0;
+    level_net_4x = new (std::nothrow) ncnn::Net();
+    if (!level_net_4x) { level_net_4x_failed = 1; return 0; }
+    level_net_4x->opt = net->opt;
+    if (level_net_4x->load_param(LEVEL4X_MODEL_PARAM)
+        || level_net_4x->load_model(LEVEL4X_MODEL_BIN)) {
+        /* No 4x model shipped: the terrain atlas keeps the level 2x path
+           until one appears next to the executable. */
+        delete level_net_4x;
+        level_net_4x = NULL;
+        level_net_4x_failed = 1;
+        return 0;
+    }
+    fprintf(stderr, "AI upscaler: level 4x model " LEVEL4X_MODEL_PARAM "\n");
+    return 1;
+}
+
 /* Catmull-Rom kernel for the alpha mask: the model only sees RGB, so the
    alpha channel (the HUD dial mask, the notice transparency) scales
    separately with the same smoothing the UI bitmaps use. */
@@ -105,11 +131,13 @@ static unsigned char alpha_sample(const unsigned char *samples, int count, int s
     return (unsigned char)(value + 0.5);
 }
 
-static unsigned char *scale_alpha_2x(const unsigned char *alpha, int width, int height)
+/* The alpha mask at `scale` per side: a horizontal then a vertical Catmull-
+   Rom resample, generalised from the 2x original. */
+static unsigned char *scale_alpha(const unsigned char *alpha, int width, int height, int scale)
 {
-    int wide = width * 2;
+    int wide = width * scale;
     unsigned char *horizontal = (unsigned char *)malloc((size_t)wide * height);
-    unsigned char *out = (unsigned char *)malloc((size_t)wide * height * 2);
+    unsigned char *out = (unsigned char *)malloc((size_t)wide * height * scale);
     if (!horizontal || !out) {
         free(horizontal);
         free(out);
@@ -118,37 +146,19 @@ static unsigned char *scale_alpha_2x(const unsigned char *alpha, int width, int 
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < wide; ++x)
             horizontal[(size_t)y * wide + x] =
-                alpha_sample(alpha + (size_t)y * width, width, 1, (x + .5) / 2.0 - .5);
-    for (int y = 0; y < height * 2; ++y)
+                alpha_sample(alpha + (size_t)y * width, width, 1, (x + .5) / scale - .5);
+    for (int y = 0; y < height * scale; ++y)
         for (int x = 0; x < wide; ++x)
             out[(size_t)y * wide + x] =
-                alpha_sample(horizontal + x, height, wide, (y + .5) / 2.0 - .5);
+                alpha_sample(horizontal + x, height, wide, (y + .5) / scale - .5);
     free(horizontal);
     return out;
 }
 
-static int level_init(void)
-{
-    if (level_net) return 1;
-    if (level_net_failed) return 0;
-    if (!ai_init()) return 0;
-    level_net = new (std::nothrow) ncnn::Net();
-    if (!level_net) { level_net_failed = 1; return 0; }
-    level_net->opt = net->opt;
-    if (level_net->load_param(LEVEL_MODEL_PARAM) || level_net->load_model(LEVEL_MODEL_BIN)) {
-        /* No level model shipped: the anime model handles everything. */
-        delete level_net;
-        level_net = NULL;
-        level_net_failed = 1;
-        return 0;
-    }
-    fprintf(stderr, "AI upscaler: level model " LEVEL_MODEL_PARAM "\n");
-    return 1;
-}
-
-/* The shared inference: one RGBA32 surface in, its 2x RGBA32 upscale out,
-   through `model`. */
-static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
+/* The shared inference: one RGBA32 surface in, its `scale`x RGBA32 upscale
+   out, through `model`. The 4x API keeps the 4x output as-is — the
+   one-pass 64 -> 256 the terrain atlas wants, never a chain. */
+static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model, int scale)
 {
     ncnn::Mat in, out;
     SDL_Surface *result;
@@ -181,12 +191,12 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
         if (extractor.extract("output", out) != 0 && extractor.extract("out0", out) != 0)
             goto fail;
     }
-    /* The 2x models output directly; the 4x level model downsamples to the
-       2x the texture pipeline uses. A box average of 16 texels would blur
-       the model's detail back toward the original look, so the 2x texel
-       samples a Catmull-Rom bicubic over its 4x4 neighbourhood instead:
-       sharper, and it preserves what the model actually added. */
-    if (out.w == width * 4 && out.h == height * 4) {
+    /* A 4x model in the 2x slot: a box average of 16 texels would blur the
+       model's detail back toward the original look, so the 2x texel samples
+       a Catmull-Rom bicubic over its 4x4 neighbourhood instead: sharper,
+       and it preserves what the model actually added. The 4x API skips this
+       entirely — its output IS the 4x the atlas wants. */
+    if (scale == 2 && out.w == width * 4 && out.h == height * 4) {
         static const float catmull[4] = {-1.0f / 16.0f, 9.0f / 16.0f,
                                           9.0f / 16.0f, -1.0f / 16.0f};
         ncnn::Mat half(width * 2, height * 2, 3);
@@ -225,14 +235,14 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
         }
         out = half;
     }
-    if (out.w != width * 2 || out.h != height * 2) {
+    if (out.w != width * scale || out.h != height * scale) {
         fprintf(stderr, "AI upscaler produced %dx%d, expected %dx%d\n",
-                out.w, out.h, width * 2, height * 2);
+                out.w, out.h, width * scale, height * scale);
         goto fail;
     }
-    alpha2 = scale_alpha_2x(alpha, width, height);
+    alpha2 = scale_alpha(alpha, width, height, scale);
     if (!alpha2) goto fail;
-    result = SDL_CreateSurface(width * 2, height * 2, SDL_PIXELFORMAT_RGBA32);
+    result = SDL_CreateSurface(width * scale, height * scale, SDL_PIXELFORMAT_RGBA32);
     if (!result) goto fail;
     {
         const float mean[3] = {0.f, 0.f, 0.f}, norm[3] = {255.f, 255.f, 255.f};
@@ -240,7 +250,7 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model)
     }
     out.to_pixels((unsigned char *)result->pixels, ncnn::Mat::PIXEL_RGB2RGBA,
                   (size_t)result->pitch);
-    for (size_t i = 0; i < (size_t)width * 2 * height * 2; ++i)
+    for (size_t i = 0; i < (size_t)width * scale * height * scale; ++i)
         ((unsigned char *)result->pixels)[i * 4 + 3] = alpha2[i];
     free(alpha);
     free(alpha2);
@@ -255,25 +265,35 @@ SDL_Surface *tv_ai_scale_2x(SDL_Surface *surface)
 {
     if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
     if (!ai_init()) return NULL;
-    return ai_run(surface, net);
+    /* The UI bitmaps ALWAYS use the animevideov3 x2 model. */
+    return ai_run(surface, net, 2);
 }
 
-SDL_Surface *tv_ai_scale_level_2x(SDL_Surface *surface)
+int tv_ai_scale_level_4x_available(void)
+{
+    /* The terrain atlas plans its split layout around the cell size, so the
+       4x question is answered before any strip is built: a genuine level-4x
+       model means 256-texel cells, its absence means the 2x fallback. */
+    return level_4x_init();
+}
+
+SDL_Surface *tv_ai_scale_level_4x(SDL_Surface *surface)
 {
     if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels) return NULL;
-    /* The level model when the user dropped one in, the anime model
-       otherwise. */
-    if (level_init()) return ai_run(surface, level_net);
-    return tv_ai_scale_2x(surface);
+    /* ONE pass through the genuine 4x model, the output kept at 4x. No
+       fallback here: the atlas decides between this and the 2x path, and a
+       silent chain would hide a missing model. */
+    if (!level_4x_init()) return NULL;
+    return ai_run(surface, level_net_4x, 4);
 }
 
 void tv_ai_shutdown(void)
 {
-    if (level_net) {
-        delete level_net;
-        level_net = NULL;
+    if (level_net_4x) {
+        delete level_net_4x;
+        level_net_4x = NULL;
     }
-    level_net_failed = 0;
+    level_net_4x_failed = 0;
     if (net) {
         delete net;
         net = NULL;

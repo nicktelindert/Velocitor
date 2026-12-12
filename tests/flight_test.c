@@ -122,8 +122,13 @@ static int check_terrain_skylight(SDL_Renderer *renderer)
         CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
         if (mode == 0) CHECK(tv_flight_fog_polygon(renderer, levels, &eye, points));
         else {
+            /* The batch over a single-split atlas: the whole texture is one
+               cell, exactly what the hand-built 64x64 marker is. */
+            TvTerrainAtlas atlas;
             TvFlightBatch batch = {0};
-            CHECK(tv_flight_batch_init(&batch, renderer, texture));
+            tv_flight_atlas_from_texture(&atlas, texture, 1, 1, TV_TILE_SIZE);
+            CHECK(atlas.splits);
+            CHECK(tv_flight_batch_init_terrain(&batch, renderer, &atlas));
             CHECK(tv_flight_fog_atlas_polygon(&batch, 0, &eye, points) && tv_flight_batch_flush(&batch));
         }
         CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){512,384,1,1}, pixel, 4));
@@ -585,9 +590,17 @@ int main(void)
             }
             texture = SDL_CreateTextureFromSurface(renderer, atlas);
             CHECK(texture != NULL);
-            CHECK(tv_flight_batch_init(&batch, renderer, texture));
-            CHECK(tv_flight_fog_atlas_polygon(&batch, 17, &camera, triangle));
-            CHECK(tv_flight_batch_flush(&batch));
+            /* The 1024x2048 surface mirrors the real atlas: 16 columns of
+               64-texel cells, 16 fog rows per texture row. */
+            {
+                TvTerrainAtlas split_atlas;
+                tv_flight_atlas_from_texture(&split_atlas, texture, 16,
+                                             16 * TV_FOG_LEVELS, TV_TILE_SIZE);
+                CHECK(split_atlas.splits);
+                CHECK(tv_flight_batch_init_terrain(&batch, renderer, &split_atlas));
+                CHECK(tv_flight_fog_atlas_polygon(&batch, 17, &camera, triangle));
+                CHECK(tv_flight_batch_flush(&batch));
+            }
             CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){250, 500, 1, 1}, actual, 4));
             CHECK(memcmp(actual, near_pixel, 4) == 0);
             CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){700, 500, 1, 1}, actual, 4));

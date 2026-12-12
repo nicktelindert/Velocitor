@@ -98,7 +98,8 @@ add_library(photex_pickups src/photex/world/pickup.c)
 target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
-    src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c)
+    src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
+    src/TV/gameplay/flight.c src/TV/render/terrain_atlas.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
 target_link_libraries(tvgame PUBLIC photex_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
@@ -148,8 +149,8 @@ target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
-add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c src/TV/gameplay/flight.c)
-target_link_libraries(terrain_viewer PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c)
+target_link_libraries(terrain_viewer PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 target_include_directories(terrain_viewer PRIVATE ${TV_INCLUDE_DIRS})
 set(VELOCITOR_SOURCES
     src/main.c
@@ -161,7 +162,6 @@ set(VELOCITOR_SOURCES
     src/TV/gameplay/cave.c
     src/TV/gameplay/enemy_shots.c
     src/TV/gameplay/fighter.c
-    src/TV/gameplay/flight.c
     src/TV/gameplay/route.c
     src/TV/gameplay/tank.c
     src/TV/gameplay/transition.c
@@ -197,21 +197,21 @@ add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
 add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
-add_executable(flight_test tests/flight_test.c src/TV/gameplay/flight.c)
-target_link_libraries(flight_test PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+add_executable(flight_test tests/flight_test.c)
+target_link_libraries(flight_test PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME flight_test COMMAND flight_test)
 add_executable(cave_test tests/cave_test.c src/TV/gameplay/cave.c src/TV/gameplay/fighter.c)
 target_include_directories(cave_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(cave_test PRIVATE tvgame PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME cave_test COMMAND cave_test)
-add_executable(gpu_scene_test tests/gpu_scene_test.c src/TV/gameplay/flight.c)
-target_link_libraries(gpu_scene_test PRIVATE tvdata tvtexture)
+add_executable(gpu_scene_test tests/gpu_scene_test.c)
+target_link_libraries(gpu_scene_test PRIVATE tvdata tvgame tvtexture)
 if(TV_ENABLE_VULKAN_TESTS)
     add_test(NAME flight_gpu_depth COMMAND gpu_scene_test)
     set_tests_properties(flight_gpu_depth PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
 endif()
-add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
-target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/render/model_render.c)
+target_link_libraries(cinematic_test PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME cinematic_test COMMAND cinematic_test)
 add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/credits.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
 target_link_libraries(frontend_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
@@ -241,16 +241,16 @@ target_sources(game_combat_test PRIVATE src/TV/gameplay/enemy_shots.c src/TV/gam
     src/TV/gameplay/fighter.c src/TV/gameplay/cave.c)
 target_link_libraries(game_combat_test PRIVATE tvgame)
 add_test(NAME game_combat_test COMMAND game_combat_test)
-add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c src/TV/render/effects.c
+add_executable(effects_test tests/effects_test.c src/TV/render/effects.c
     src/TV/render/explosion_frames.c)
-target_link_libraries(effects_test PRIVATE tvdata tvtexture photex_particles PkgConfig::SDL3 ${TV_LIBM})
+target_link_libraries(effects_test PRIVATE tvdata tvgame tvtexture photex_particles PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME effects_test COMMAND effects_test)
 set_tests_properties(effects_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(route_test tests/route_test.c src/TV/gameplay/route.c)
 target_link_libraries(route_test PRIVATE tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME route_test COMMAND route_test)
-add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/transition.c src/TV/gameplay/cave.c src/TV/gameplay/flight.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
+add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/transition.c src/TV/gameplay/cave.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
 target_sources(tunnel_flight_test PRIVATE src/TV/gameplay/test_pilot.c)
 target_link_libraries(tunnel_flight_test PRIVATE tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME tunnel_flight_test COMMAND tunnel_flight_test)

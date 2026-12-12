@@ -1,9 +1,13 @@
 /* The terrain atlas and sky loader, split from game.c per the clean-code
-   pass: the level tile textures (with their fog rows) assemble into one GPU
-   upload, optionally through the AI 2x upscaler with a PNG cache, and the
-   sky archive provides the sky bitmap and palette. */
+   pass: the level tile textures (with their fog rows) assemble into the
+   split atlas — a virtual grid of texture cells chopped into GPU textures
+   sized to the renderer's limit (the bug list's texture extension: the 4x
+   AI cells exceed any single-texture budget at 16 columns, so the atlas
+   splits by total size instead of one fixed layout; a smaller limit only
+   produces more splits) — optionally through the AI upscaler with a
+   per-split PNG cache, and the sky archive provides the sky bitmap and
+   palette. */
 #include "terrain_atlas.h"
-#include "../gameplay/flight.h"
 #include "model_render.h"
 #include "texture.h"
 #include "ai_scale.h"
@@ -13,12 +17,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The terrain atlas: 16 columns of tile textures, each with its fog rows.
-   The optional AI texture mode doubles the cell: the first fog row of every
-   cell runs through the AI 2x upscaler (cached per level as a PNG) while
-   the other fog rows keep the original pixels at 2x, since the GPU path
-   only samples the first row. */
+/* The virtual atlas: 16 columns of tile textures, each with its 16 fog
+   rows. The AI texture mode quadruples the cell (64 -> 256 texels): the
+   first fog row of every cell runs through the AI upscaler (cached per
+   level as PNGs), the other fog rows keep a nearest copy, since the GPU
+   path only samples the first row. */
 enum { TV_ATLAS_COLUMNS = 16 };
+
+/* The split budget floor: a renderer limit below one quadrupled cell
+   would be useless, and this keeps the planner total even when the
+   driver reports nothing. */
+enum { TV_ATLAS_MIN_BUDGET = TV_TILE_SIZE * 4 };
+
 static float terrain_atlas_cell = TV_TILE_SIZE;
 
 float tv_terrain_atlas_cell(void)
@@ -26,19 +36,37 @@ float tv_terrain_atlas_cell(void)
     return terrain_atlas_cell;
 }
 
-/* Nearest-2x copy of one indexed tile cell into the doubled atlas. */
-static void blit_cell_2x(SDL_Surface *target, unsigned column, unsigned row, int level,
-                         const unsigned char *indices, const TvTerrain *terrain, int fog_enabled)
+void tv_terrain_atlas_free(TvTerrainAtlas *atlas)
 {
-    int side = (int)terrain_atlas_cell;
+    int i, count;
+    if (!atlas) return;
+    count = atlas->split_count_x * atlas->split_count_y;
+    if (atlas->splits) {
+        for (i = 0; i < count; ++i)
+            if (atlas->splits[i]) SDL_DestroyTexture(atlas->splits[i]);
+        free(atlas->splits);
+    }
+    free(atlas);
+}
+
+/* Nearest copy of one indexed tile cell into the atlas at `cell` texels
+   per side: the fallback when the model is unavailable, and the treatment
+   of every fog row but the first. The cell's fog variant `level` sits at
+   split-local row `local_row`, column `local_column`; the fog palette row
+   tints it when fog is on. */
+static void blit_cell(SDL_Surface *target, int local_column, int local_row,
+                      int level, const unsigned char *indices,
+                      const TvTerrain *terrain, int fog_enabled, int cell)
+{
     unsigned char *base = (unsigned char *)target->pixels
-        + ((size_t)row * TV_FOG_LEVELS + level) * side * target->pitch
-        + (size_t)column * side * 4;
-    for (int y = 0; y < side; ++y) {
+        + (size_t)local_row * cell * target->pitch
+        + (size_t)local_column * cell * 4;
+    for (int y = 0; y < cell; ++y) {
         unsigned char *pixels = base + (size_t)y * target->pitch;
-        const unsigned char *source = indices + (size_t)(y / 2) * TV_TILE_SIZE;
-        for (int x = 0; x < side; ++x) {
-            unsigned index = source[x / 2];
+        const unsigned char *source = indices
+            + (size_t)(y * TV_TILE_SIZE / cell) * TV_TILE_SIZE;
+        for (int x = 0; x < cell; ++x) {
+            unsigned index = source[x * TV_TILE_SIZE / cell];
             if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
             memcpy(pixels + 4 * x, terrain->palette + index * 3, 3);
             pixels[4 * x + 3] = 255;
@@ -78,6 +106,13 @@ SDL_Rect tv_terrain_atlas_strip_interior_upscaled(unsigned cell)
                       interior.w * 2, interior.h * 2};
 }
 
+SDL_Rect tv_terrain_atlas_strip_interior_4x(unsigned cell)
+{
+    SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
+    return (SDL_Rect){interior.x * 4, interior.y * 4,
+                      interior.w * 4, interior.h * 4};
+}
+
 SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
                                      unsigned cells, int fog_enabled)
 {
@@ -93,7 +128,7 @@ SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
        interior, or every cell would bleed one pad into its neighbour. */
     for (cell = 0; cell < cells; ++cell) {
         const unsigned char *indices = terrain->textures + first * tile * tile
-                                      + (size_t)cell * tile * tile;
+                                       + (size_t)cell * tile * tile;
         SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
         int window_x = interior.x - pad;
         for (int y = 0; y < strip_h; ++y) {
@@ -119,141 +154,234 @@ SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
     return strip;
 }
 
-SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
-                              int fog_enabled, const char *level_name, int ai_textures)
+/* --- The split plan -------------------------------------------------------
+   The virtual atlas (columns x fog_rows cells of `cell` texels) chops into
+   splits of at most `budget` texels per side: cells_per_split along each
+   axis, then ceil to the split counts. A smaller budget only produces more
+   splits — never a smaller atlas. */
+static void plan_splits(int columns, int fog_rows, int budget, int cell,
+                        int *cells_per_split_x, int *split_count_x,
+                        int *cells_per_split_y, int *split_count_y)
 {
-    SDL_Texture *original = NULL;
+    *cells_per_split_x = budget / cell;
+    if (*cells_per_split_x < 1) *cells_per_split_x = 1;
+    if (*cells_per_split_x > columns) *cells_per_split_x = columns;
+    *split_count_x = (columns + *cells_per_split_x - 1) / *cells_per_split_x;
+    *cells_per_split_y = budget / cell;
+    if (*cells_per_split_y < 1) *cells_per_split_y = 1;
+    if (*cells_per_split_y > fog_rows) *cells_per_split_y = fog_rows;
+    *split_count_y = (fog_rows + *cells_per_split_y - 1) / *cells_per_split_y;
+}
+
+/* Fills one AI (first fog) row of a split: the level 4x model's cells
+   upscale in batches of strip cells — ONE pass per batch, straight to
+   `cell` = 256 texels. The batch size keeps the strip inside the model's
+   input cap. Returns 0 only on a blit failure. */
+static int fill_ai_row(SDL_Surface *surface, const TvTerrain *terrain,
+                       int columns, int texture_count, int texture_row,
+                       int local_row, int split_columns, int first_column,
+                       int cell, int fog_enabled)
+{
+    const int stride = tv_terrain_atlas_strip_stride();
+    unsigned batch_cells = (unsigned)(TV_AI_MAX_INPUT_SIDE / (stride * 2));
+    if (batch_cells < 1) batch_cells = 1;
+    int offset = 0;
+    while (offset < split_columns) {
+        int in_batch = (int)batch_cells;
+        if (in_batch > split_columns - offset) in_batch = split_columns - offset;
+        /* The batch's source cells: existing textures only, or the strip
+           would read past the level's textures. */
+        size_t first_index = (size_t)texture_row * columns + (size_t)(first_column + offset);
+        if ((long long)first_index >= (long long)texture_count) break;
+        {
+            long long existing = (long long)texture_count - (long long)first_index;
+            if (existing < in_batch) in_batch = (int)existing;
+        }
+        SDL_Surface *strip = tv_terrain_atlas_strip(terrain, first_index,
+                                                    (unsigned)in_batch, fog_enabled);
+        SDL_Surface *upscaled = strip ? tv_ai_scale_level_4x(strip) : NULL;
+        for (int c = 0; c < in_batch; ++c) {
+            const unsigned char *indices = terrain->textures
+                + (first_index + (size_t)c) * TV_TILE_SIZE * TV_TILE_SIZE;
+            int local_column = offset + c;
+            if (upscaled) {
+                SDL_Rect src = tv_terrain_atlas_strip_interior_4x((unsigned)c);
+                SDL_Rect dst = {local_column * cell, local_row * cell, cell, cell};
+                if (!SDL_BlitSurface(upscaled, &src, surface, &dst)) {
+                    fprintf(stderr, "Cannot place the AI texture cell: %s\n",
+                            SDL_GetError());
+                    SDL_DestroySurface(upscaled);
+                    SDL_DestroySurface(strip);
+                    return 0;
+                }
+            } else {
+                /* The model is unavailable or the inference failed: the
+                   nearest copy at the planned cell size keeps the atlas
+                   consistent. */
+                blit_cell(surface, local_column, local_row, 0,
+                          indices, terrain, fog_enabled, cell);
+            }
+        }
+        SDL_DestroySurface(upscaled);
+        SDL_DestroySurface(strip);
+        offset += in_batch;
+    }
+    return 1;
+}
+
+TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                 int fog_enabled, const char *level_name, int ai_textures)
+{
     SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
-    int max_texture_size = (int)SDL_GetNumberProperty(properties, SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
-    int columns = TV_ATLAS_COLUMNS, side = TV_TILE_SIZE, width, height;
-    unsigned rows = (unsigned)(terrain->texture_count + columns - 1) / columns;
-    SDL_Surface *surface;
-    char cache_name[64];
+    int max_texture_size = (int)SDL_GetNumberProperty(properties,
+        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+    const int columns = TV_ATLAS_COLUMNS;
+    const int texture_rows = (terrain->texture_count + columns - 1) / columns;
+    const int fog_rows = texture_rows * TV_FOG_LEVELS;
+    int budget = max_texture_size > TV_ATLAS_MIN_BUDGET
+        ? max_texture_size : TV_ATLAS_MIN_BUDGET;
+    int cells_per_split_x, split_count_x, cells_per_split_y, split_count_y;
+    char cache_prefix[64];
+    TvTerrainAtlas *atlas;
+    int split_x, split_y;
     if (tv_gpu_scene_get(renderer)) fog_enabled = 0;
-    if (!properties) return NULL;
-    /* The AI atlas doubles the cells; levels whose doubled atlas would
-       exceed the renderer limit keep the original textures. */
-    if (ai_textures) {
-        /* The cache name carries the layout version: the strip batching
-           layout changed (one pad per cell, batched), so atlases cached by
-           the old layout regenerate instead of loading back stale. */
-        snprintf(cache_name, sizeof(cache_name), "level-v2-%s", level_name);
-        if ((int)(rows * TV_FOG_LEVELS * TV_TILE_SIZE * 2) > max_texture_size && max_texture_size) {
-            fprintf(stderr, "AI texture atlas for %s exceeds the renderer limit; "
-                            "keeping the original textures\n", level_name);
-            ai_textures = 0;
-        }
-    } else cache_name[0] = 0;
-    if (ai_textures) {
-        SDL_Surface *cached = tv_texture_cache_load(cache_name);
-        if (cached && cached->w == columns * TV_TILE_SIZE * 2
-            && cached->h == (int)(rows * TV_FOG_LEVELS * TV_TILE_SIZE * 2)) {
-            original = tv_gpu_texture_from_surface_flat(renderer, cached);
-            SDL_DestroySurface(cached);
-            if (original) {
-                terrain_atlas_cell = TV_TILE_SIZE * 2;
-                goto done;
-            }
-            fprintf(stderr, "Cannot use the cached AI texture atlas: %s\n", SDL_GetError());
-        } else SDL_DestroySurface(cached);
-    }
-    side = ai_textures ? TV_TILE_SIZE * 2 : TV_TILE_SIZE;
-    /* The cell size must be current before any cell is blitted. */
-    terrain_atlas_cell = (float)side;
-    width = columns * side;
-    height = (int)(rows * TV_FOG_LEVELS) * side;
-    surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) { fprintf(stderr, "Cannot allocate terrain atlas: %s\n", SDL_GetError()); return NULL; }
-    for (unsigned row = 0; row < rows; ++row) {
-        unsigned cells = terrain->texture_count - row * columns;
-        if (cells > (unsigned)columns) cells = columns;
-        if (ai_textures) {
-            /* The row's cells upscale in batches through the level model:
-               each batch assembles into a strip whose cells sit one clamp
-               pad apart (pad + tile + pad per cell, so the padded neighbours
-               never bleed into the interiors), the model runs once per
-               batch, and the 2x upscaled interiors blit into the atlas.
-               The batch size keeps the strip inside the model's input
-               limit; the pad also caps it so no cell can ever see a
-               neighbour's pixels. */
-            const int stride = tv_terrain_atlas_strip_stride();
-            unsigned first = 0;
-            while (first < cells) {
-                /* How many cells fit: the model input cap over the padded
-                   stride, and never more than the row has left. */
-                unsigned batch = (unsigned)(TV_AI_MAX_INPUT_SIDE / stride);
-                if (batch < 1) batch = 1;
-                if (batch > cells - first) batch = cells - first;
-                SDL_Surface *strip = tv_terrain_atlas_strip(terrain,
-                    (size_t)row * columns + first, batch, fog_enabled);
-                SDL_Surface *upscaled = NULL;
-                if (strip) upscaled = tv_ai_scale_level_2x(strip);
-                for (unsigned c = 0; c < batch; ++c) {
-                    unsigned cell = first + c;
-                    size_t i = (size_t)row * columns + cell;
-                    const unsigned char *indices = terrain->textures
-                        + i * TV_TILE_SIZE * TV_TILE_SIZE;
-                    if (upscaled) {
-                        SDL_Rect src = tv_terrain_atlas_strip_interior_upscaled(c);
-                        SDL_Rect dst = {(int)(cell * side),
-                                        (int)(row * TV_FOG_LEVELS) * side,
-                                        side, side};
-                        if (!SDL_BlitSurface(upscaled, &src, surface, &dst)) {
-                            fprintf(stderr, "Cannot place the AI texture cell: %s\n",
-                                    SDL_GetError());
-                            SDL_DestroySurface(upscaled);
-                            SDL_DestroySurface(strip);
-                            SDL_DestroySurface(surface);
-                            return NULL;
-                        }
-                    } else {
-                        /* The model is unavailable or the inference failed: the
-                           nearest 2x copy keeps the atlas consistent. */
-                        blit_cell_2x(surface, cell, row, 0, indices, terrain, fog_enabled);
-                    }
-                    for (int level = 1; level < TV_FOG_LEVELS; ++level)
-                        blit_cell_2x(surface, cell, row, level, indices, terrain, fog_enabled);
-                }
-                SDL_DestroySurface(upscaled);
-                SDL_DestroySurface(strip);
-                first += batch;
-            }
-        } else {
-            for (unsigned c = 0; c < cells; ++c) {
-                size_t i = row * columns + c;
-                const unsigned char *indices = terrain->textures + i * side * side;
-                for (int level = 0; level < TV_FOG_LEVELS; ++level) {
-                    for (int y = 0; y < side; ++y) {
-                        unsigned char *out = (unsigned char *)surface->pixels
-                            + ((row * TV_FOG_LEVELS + level) * side + y) * surface->pitch
-                            + (size_t)c * side * 4;
-                        for (int x = 0; x < side; ++x) {
-                            unsigned index = indices[y * side + x];
-                            if (fog_enabled) index = terrain->fog[level * TV_PALETTE_SIZE + index];
-                            memcpy(out + 4 * x, terrain->palette + index * 3, 3);
-                            out[4 * x + 3] = 255;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (ai_textures && !tv_texture_cache_store(cache_name, surface))
-        fprintf(stderr, "The AI texture atlas of %s will regenerate next time\n", level_name);
-    original = tv_gpu_texture_from_surface_flat(renderer, surface);
-    SDL_DestroySurface(surface);
-    if (!original || !SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
-        fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
-        SDL_DestroyTexture(original);
+    if (!properties || terrain->texture_count <= 0) {
+        fprintf(stderr, "No level textures for the terrain atlas\n");
         return NULL;
     }
-done:
-    if (!SDL_SetTextureScaleMode(original, SDL_SCALEMODE_NEAREST)) {
-        fprintf(stderr, "Cannot create terrain atlas: %s\n", SDL_GetError());
-        SDL_DestroyTexture(original);
-        original = NULL;
+    /* The AI mode needs the genuine level-4x model: without it the atlas
+       keeps the original textures (the level-2x flow is retired). The UI
+       models are unaffected. */
+    if (ai_textures && !tv_ai_scale_level_4x_available()) {
+        fprintf(stderr, "AI upscaler: no level 4x model "
+                        "(assets/ai/level-4x.*); keeping the original textures\n");
+        ai_textures = 0;
     }
-    return original;
+    const int ai_cell = ai_textures ? TV_TILE_SIZE * 4 : TV_TILE_SIZE;
+    if (ai_textures && budget < ai_cell) {
+        fprintf(stderr, "AI texture atlas for %s exceeds the renderer limit; "
+                        "keeping the original textures\n", level_name);
+        ai_textures = 0;
+    }
+    /* The cache name carries the layout version: the v3 layout splits the
+       atlas per the model's cell size, so v2 atlases regenerate. */
+    if (ai_textures) snprintf(cache_prefix, sizeof(cache_prefix), "level-v3-%s", level_name);
+    else cache_prefix[0] = 0;
+    /* The plan derives everything from the budget and the model's cell. */
+    plan_splits(columns, fog_rows, budget, ai_textures ? ai_cell : TV_TILE_SIZE,
+                &cells_per_split_x, &split_count_x, &cells_per_split_y, &split_count_y);
+    atlas = (TvTerrainAtlas *)calloc(1, sizeof(*atlas));
+    if (!atlas) { fprintf(stderr, "Cannot allocate the terrain atlas\n"); return NULL; }
+    atlas->splits = (SDL_Texture **)calloc((size_t)split_count_x * split_count_y,
+                                            sizeof(*atlas->splits));
+    if (!atlas->splits) {
+        fprintf(stderr, "Cannot allocate the atlas split list\n");
+        free(atlas);
+        return NULL;
+    }
+    atlas->split_count_x = split_count_x;
+    atlas->split_count_y = split_count_y;
+    atlas->cells_per_split_x = cells_per_split_x;
+    atlas->cells_per_split_y = cells_per_split_y;
+    atlas->columns = columns;
+    atlas->fog_rows = fog_rows;
+    atlas->cell = (float)(ai_textures ? ai_cell : TV_TILE_SIZE);
+    terrain_atlas_cell = atlas->cell;
+    for (split_y = 0; split_y < split_count_y; ++split_y) {
+        for (split_x = 0; split_x < split_count_x; ++split_x) {
+            int split_columns = columns - split_x * cells_per_split_x;
+            int split_rows = fog_rows - split_y * cells_per_split_y;
+            const int cell = (int)atlas->cell;
+            const int width = split_columns * cell, height = split_rows * cell;
+            const int split = split_y * split_count_x + split_x;
+            const int first_column = split_x * cells_per_split_x;
+            SDL_Surface *surface;
+            SDL_Texture *texture = NULL;
+            int loaded = 0;
+            if (split_columns > cells_per_split_x) split_columns = cells_per_split_x;
+            if (split_rows > cells_per_split_y) split_rows = cells_per_split_y;
+            surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+            if (!surface) {
+                fprintf(stderr, "Cannot allocate terrain atlas split: %s\n", SDL_GetError());
+                tv_terrain_atlas_free(atlas);
+                return NULL;
+            }
+            /* The fresh surface is not zeroed: the virtual cells past the
+               level's last texture stay transparent black, so the cache and
+               the GPU never carry noise. */
+            memset(surface->pixels, 0, (size_t)height * surface->pitch);
+            if (ai_textures) {
+                /* The per-split cache: every split is its own PNG, loaded by
+                   exact size so a stale or partial cache never mixes in. */
+                char cache_name[96];
+                SDL_Surface *cached;
+                snprintf(cache_name, sizeof(cache_name), "%s-%d-%d",
+                         cache_prefix, split_x, split_y);
+                cached = tv_texture_cache_load(cache_name);
+                if (cached && cached->w == width && cached->h == height) {
+                    texture = tv_gpu_texture_from_surface_flat(renderer, cached);
+                    if (texture) loaded = 1;
+                    else fprintf(stderr, "Cannot use the cached AI atlas split: %s\n",
+                                 SDL_GetError());
+                }
+                if (cached) SDL_DestroySurface(cached);
+                if (!loaded) {
+                    int ok = 1, local_row, local_column;
+                    for (local_row = 0; local_row < split_rows && ok; ++local_row) {
+                        const int fog_row = split_y * cells_per_split_y + local_row;
+                        const int texture_row = fog_row / TV_FOG_LEVELS;
+                        const int level = fog_row % TV_FOG_LEVELS;
+                        if (ai_textures && level == 0) {
+                            /* The AI row: the level model's batched one-pass
+                               upscale fills this whole split row. */
+                            ok = fill_ai_row(surface, terrain, columns,
+                                             terrain->texture_count, texture_row,
+                                             local_row, split_columns, first_column,
+                                             cell, fog_enabled);
+                        } else for (local_column = 0; local_column < split_columns; ++local_column) {
+                            const size_t i = (size_t)texture_row * columns
+                                             + (size_t)(first_column + local_column);
+                            if (i >= (size_t)terrain->texture_count) continue;
+                            blit_cell(surface, local_column, local_row, level,
+                                      terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE,
+                                      terrain, fog_enabled, cell);
+                        }
+                    }
+                    if (ok && !tv_texture_cache_store(cache_name, surface))
+                        fprintf(stderr, "The AI atlas split of %s will regenerate next time\n",
+                                level_name);
+                    if (ok) texture = tv_gpu_texture_from_surface_flat(renderer, surface);
+                }
+            } else {
+                /* The original atlas: every fog row is a plain nearest copy
+                   straight into the split. */
+                int ok = 1, local_row, local_column;
+                for (local_row = 0; local_row < split_rows && ok; ++local_row) {
+                    const int fog_row = split_y * cells_per_split_y + local_row;
+                    const int texture_row = fog_row / TV_FOG_LEVELS;
+                    const int level = fog_row % TV_FOG_LEVELS;
+                    for (local_column = 0; local_column < split_columns; ++local_column) {
+                        const size_t i = (size_t)texture_row * columns
+                                         + (size_t)(first_column + local_column);
+                        if (i >= (size_t)terrain->texture_count) continue;
+                        blit_cell(surface, local_column, local_row, level,
+                                  terrain->textures + i * TV_TILE_SIZE * TV_TILE_SIZE,
+                                  terrain, fog_enabled, cell);
+                    }
+                }
+                if (ok) texture = tv_gpu_texture_from_surface_flat(renderer, surface);
+            }
+            SDL_DestroySurface(surface);
+            if (!texture || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)) {
+                fprintf(stderr, "Cannot create terrain atlas split: %s\n", SDL_GetError());
+                if (texture) SDL_DestroyTexture(texture);
+                tv_terrain_atlas_free(atlas);
+                return NULL;
+            }
+            atlas->splits[split] = texture;
+        }
+    }
+    return atlas;
 }
 
 int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture **sky)
