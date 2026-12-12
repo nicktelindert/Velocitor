@@ -86,19 +86,16 @@ cmake --build "$BUILD" --parallel 2
 
 # --- Verify the Metal shaders: CMakeLists.txt only cross-compiles the GLSL
 #     through glslang + spirv-cross when spirv-cross was found (TV_MSL_SHADERS),
-#     and gpu_scene.c then compiles with TV_ENABLE_MSL_SHADERS. A bundle
-#     without them cannot render on Metal, so fail loudly instead. ---
-if [ -f "$BUILD/CMakeCache.txt" ] && grep -q "TV_ENABLE_MSL_SHADERS:BOOL=ON" "$BUILD/CMakeCache.txt"; then
-    say "Metal shaders: TV_ENABLE_MSL_SHADERS is set"
-else
-    say "CMakeCache:"
-    grep -i "msl\|spirv" "$BUILD/CMakeCache.txt" || true
-    die "the build did not enable the Metal (MSL) shaders: is spirv-cross on PATH?"
-fi
+#     and gpu_scene.c then compiles with TV_ENABLE_MSL_SHADERS. That flag is
+#     a target_compile_definitions, NOT a cache variable, so the proof is in
+#     the generated artifacts: every MSL header that tvgpu includes must exist
+#     in the build tree. A bundle without them cannot render on Metal, so
+#     fail loudly instead of shipping it. ---
 for header in flight_vertex flight_fragment terrain_vert terrain_frag cloud_vert cloud_frag \
               ao_vert ao_frag ao_composite_frag fog_frag particle_frag; do
     [ -f "$BUILD/${header}_msl.h" ] \
-        || die "the generated Metal shader header ${header}_msl.h is missing"
+        || die "the generated Metal shader header ${header}_msl.h is missing: \
+is spirv-cross on PATH for CMake's find_program?"
 done
 say "Metal shader headers verified"
 
