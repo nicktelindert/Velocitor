@@ -105,9 +105,8 @@ ongeacht welke level-modellen meeliften.
 - [`tv_terrain_atlas`](../src/TV/render/terrain_atlas.c) — de planner: `splits = ceil(extent /
   budget)` over breedte en hoogte tegen de renderer-limiet, per-split PNG-cache
   (`level-v3-<level>-<split>`), en [`fill_ai_row`](../src/TV/render/terrain_atlas.c) die de
-  eerste fog-rij per batch in één pass door het beschikbare level-model haalt
-  (4× → [`strip_interior_4x`](../src/TV/render/terrain_atlas.c), 2× →
-  [`strip_interior_upscaled`](../src/TV/render/terrain_atlas.c)).
+  eerste fog-rij per batch in één pass door het level-4x-model haalt
+  ([`strip_interior_4x`](../src/TV/render/terrain_atlas.c)).
 - [`tv_upload_gpu_terrain`](../src/TV/render/flight_view.c) en het vlucht-batchpad
   ([`fog_polygon`](../src/TV/gameplay/flight.c)) zijn split-aware: elke driehoek valt in
   precies één split, de batch bindt per polygoon en flust bij wissel; de GPU-tile-ring lost
@@ -117,6 +116,12 @@ ongeacht welke level-modellen meeliften.
   [atlas_layout_test.c](../tests/atlas_layout_test.c) dekt de 2×- en 4×-interieur-math en de
   batch-caps (`cap/stride` — één pass).
 - Suite groen: 27/27.
+
+**Bekend probleem (nog open):** het bughunt-level van episode 3 crasht met een segmentation
+fault zodra AI-textures aan staan; de normale flow (andere levels / zonder AI-textures)
+draait goed. Het 4×-pad van de split-atlas is dus nog niet overal crashvrij — vermoedelijk
+loopt één vulling of lookup buiten de lakens op dat specifieke level. Repro: episode 3
+bughunt + AI-textures aan.
 
 **Randnotities bij de totstandkoming van deze lijst:**
 
