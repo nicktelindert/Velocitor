@@ -75,6 +75,14 @@ A stretch option is available. You can however upscale it but i made it less fro
 The **Options > Textures** switch (Original / AI upscaling) applies the optional
 AI upscale to the level textures as well.
 
+**Warning, the AI upscaling for textures is experimental, i am still working on improving it and experimenting which model works best** 
+
+## Added MSAA and Anisotropic texture filtering
+Instead of relying on upscaling i decided to add MSAA and Anisotropic texture filtering.
+
+## Easier install for linux
+If you run Velocitor the first time you can point it to a ISO or directory and it will configure velocitor automatically.
+
 ## Optimized rendering paths 
 
 Way higher FPS 
@@ -90,6 +98,8 @@ Returning to the menu lets you resume the current flight, but closing the game
 ends that session.
 **A complete playthrough is not yet tested!** 
 
+**I am still working on correctly implementing the original AI, although it should be mostly correct**
+
 
 ## License
 
@@ -98,6 +108,8 @@ Velocitor's own code, including the re-implementation of Photex, is available un
 of its respective rights holders and is not covered by this license.
 External software has its own terms; see
 [third-party licenses](THIRD_PARTY_NOTICES.md).
+
+I used MIT before but GPL-3.0 gives me the freedom to borrow otherwise restricted source code.
 
 For building, testing and optional component setup, see the short
 [technical notes](TECHNICAL.md).
