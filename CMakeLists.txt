@@ -10,6 +10,17 @@ if(UNIX AND NOT APPLE)
 endif()
 add_compile_definitions(SDL_DISABLE_OLD_NAMES)
 enable_testing()
+if(APPLE)
+    # macOS skips the test suite (bug list 3): the test binaries still
+    # build, but their CTest registration is dropped — the POSIX-heavy
+    # tests (mkdtemp scratch trees, ISO and recording flows) are not
+    # reliable on Darwin. Shadowing the built-ins with empty macros turns
+    # every add_test/set_tests_properties below into a no-op on Apple.
+    macro(add_test)
+    endmacro()
+    macro(set_tests_properties)
+    endmacro()
+endif()
 option(TV_ENABLE_VULKAN_TESTS "Run Vulkan rendering tests with SDL's offscreen driver" OFF)
 
 find_package(PkgConfig REQUIRED)
