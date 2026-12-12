@@ -1,4 +1,13 @@
 ## Bug list
+1. Bug in hud.c, er staan bij de klassieke/originele hud een split en mission paneel. Die had er uit moeten zijn. De HUD moet origineel zijn.
+   **macOS-only**: de split + mission paneel was de *terugval* van de wide-stijl zodra
+   `assets/hud/wide-hud.png` niet laadt — op Linux/Windows start de game vanuit de map met
+   `assets/` er naast (het relatieve pad werkt), op macOS niet. Oplossing in
+   [hud.c](../src/TV/ui/hud.c): de artwork-terugval ís nu de originele gecentreerde statusbalk
+   (geen split, geen paneel — dat terugvalpad is weg), en `wide-hud.png` laadt via
+   `SDL_GetBasePath`-terugval zodat de overlay op macOS ook gewoon beschikbaar is;
+   [hud_test.c](../tests/hud_test.c) vergelijkt de terugval pixel-voor-pixel met de klassieke balk.
+2. textures werken niet op macos met de metal shaders
 
 Alle bugs uit deze lijst zijn opgelost; zie de commits en de test-suite (27/27 groen).
 

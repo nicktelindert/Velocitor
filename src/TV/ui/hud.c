@@ -22,15 +22,12 @@ struct TvHud {
        bar in place. */
     unsigned char bar_pixels[HUD_WIDTH * HUD_HEIGHT];
     int bar_width, bar_height;
-    /* The clean radar ring from the HUD atlas; NULL falls back to the
-       status bar's own radar section. */
-    SDL_Texture *ring;
-    /* The widescreen HUD artwork (the full-frame overlay); NULL falls back
-       to the split status bar. */
+    /* The widescreen HUD artwork (the full-frame overlay); without it the
+       HUD stays the original centred status bar. */
     SDL_Texture *wide_hud;
-    /* The flight HUD style: 0 = classic (the whole status bar centred in
-       the 4:3 region), 1 = wide (the gauges at the left edge, the radar at
-       the right edge, the objective panel between them). */
+    /* The flight HUD style: 0 = classic, 1 = wide (the full-frame overlay
+       above); both draw the original centred status bar without the
+       artwork (bug list 1: no split, no objective panel). */
     int wide;
 };
 
@@ -55,6 +52,25 @@ static int read_resource(const char *path, const TvPod *pod, const char *name,
         return 0;
     }
     return 1;
+}
+
+/* Loads one of the game's PNG assets: relative to the working directory
+   first (the development layout) and then relative to the program itself
+   (SDL_GetBasePath — the installed layout, and on macOS the bundle's
+   resource folder). */
+static SDL_Surface *load_png_asset(const char *relative)
+{
+    SDL_Surface *surface = tv_surface_from_png(relative);
+    if (!surface) {
+        const char *base = SDL_GetBasePath();
+        if (base && *base) {
+            char path[1024];
+            if (SDL_snprintf(path, sizeof(path), "%s%s", base, relative) < (int)sizeof(path))
+                surface = tv_surface_from_png(path);
+        }
+        SDL_free((void *)base);
+    }
+    return surface;
 }
 
 /* Build the status-bar texture from the raw indices, AI-upscaled 2x at
@@ -145,26 +161,16 @@ TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer)
     hud->bar = bar_texture(hud, renderer, &hud->bar_width, &hud->bar_height);
     if (!hud->bar) goto fail;
     {
-        SDL_Surface *atlas = tv_surface_from_png("assets/hud/atlas.png");
-        if (atlas) {
-            hud->ring = SDL_CreateTextureFromSurface(renderer, atlas);
-            SDL_DestroySurface(atlas);
-            if (hud->ring && !SDL_SetTextureScaleMode(hud->ring, SDL_SCALEMODE_LINEAR)) {
-                fprintf(stderr, "Cannot prepare HUD atlas: %s\n", SDL_GetError());
-                goto fail;
-            }
-        } else
-            fprintf(stderr, "HUD atlas unavailable; the wide style uses the status bar's radar\n");
-        atlas = tv_surface_from_png("assets/hud/wide-hud.png");
-        if (atlas) {
-            hud->wide_hud = SDL_CreateTextureFromSurface(renderer, atlas);
-            SDL_DestroySurface(atlas);
+        SDL_Surface *art = load_png_asset("assets/hud/wide-hud.png");
+        if (art) {
+            hud->wide_hud = SDL_CreateTextureFromSurface(renderer, art);
+            SDL_DestroySurface(art);
             if (hud->wide_hud && !SDL_SetTextureScaleMode(hud->wide_hud, SDL_SCALEMODE_LINEAR)) {
                 fprintf(stderr, "Cannot prepare wide HUD: %s\n", SDL_GetError());
                 goto fail;
             }
         } else
-            fprintf(stderr, "Wide HUD artwork unavailable; the wide style uses the split status bar\n");
+            fprintf(stderr, "Wide HUD artwork unavailable; the HUD stays the original status bar\n");
     }
     surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
     if (!surface) {
@@ -540,18 +546,17 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     if (hud->wide && hud->wide_hud)
         return wide_draw(hud, renderer, state, width, height);
     {
-        /* Both styles keep the 4:3 proportions (the vertical scale 1.2x the
-           horizontal one, so the radar dial is a circle): classic centres
-           the whole status bar in the 4:3 region, wide splits it — the
-           gauges hug the left edge, the radar hugs the right edge, and the
-           widescreen space between them carries the objective panel. */
+        /* The original presentation: the whole status bar centred in the
+           4:3 region, the vertical scale 1.2x the horizontal one so the
+           radar dial is a circle. The wide style is the full-frame overlay
+           of wide_draw; without its artwork the HUD stays exactly this
+           original centred bar (bug list 1: no split, no objective panel). */
         float ui_width = (float)fmin(width, height * 4.0 / 3.0);
         view.kx = ui_width / HUD_WIDTH;
         view.ky = ui_width * 0.75f / 200.0f;
         view.y = 0;
-        view.x = hud->wide ? 0 : (width - ui_width) / 2;
+        view.x = (width - ui_width) / 2;
         radar = view;
-        radar.x = hud->wide ? width - ui_width : view.x;
     }
     has_target = state->waypoint < state->mission->waypoint_count
                   && tv_route_target_position(&state->mission->waypoints[state->waypoint],
@@ -565,27 +570,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     /* The radar content is drawn first: the status bar goes over it, so only
        the dial interior shows through the transparent hole in the bitmap. */
     HUD_STEP(1);
-    if (hud->wide && hud->ring) {
-        /* The radar's backdrop: a disc inscribed in the atlas ring, so the
-           fill stays inside the ring at the 4:3 proportions. */
-        SDL_Vertex disc[33];
-        int indices[96], i;
-        SDL_Color fill = {hud->palette[44 * 3], hud->palette[44 * 3 + 1],
-                          hud->palette[44 * 3 + 2], 255};
-        float cx = radar.x + 282.5f * radar.kx, cy = radar.y + 30.5f * radar.ky;
-        float radius = 25.9f * radar.kx;
-        disc[0] = (SDL_Vertex){{cx, cy},
-            {fill.r / 255.0f, fill.g / 255.0f, fill.b / 255.0f, 1}, {0, 0}};
-        for (i = 0; i < 32; ++i) {
-            double a = i * 3.141592653589793 * 2 / 32;
-            disc[i + 1] = (SDL_Vertex){{cx + radius * cos(a), cy + radius * sin(a)},
-                {fill.r / 255.0f, fill.g / 255.0f, fill.b / 255.0f, 1}, {0, 0}};
-            indices[i * 3] = 0;
-            indices[i * 3 + 1] = 1 + i;
-            indices[i * 3 + 2] = 1 + (i + 1) % 32;
-        }
-        if (!SDL_RenderGeometry(renderer, NULL, disc, 33, indices, 96)) goto error;
-    } else {
+    {
         SDL_FRect dial = {bar_x(&radar, 254), bar_y(&radar, 7), 57 * radar.kx, 47 * radar.ky};
         if (!color(hud, renderer, 44) || !SDL_RenderFillRect(renderer, &dial)) goto error;
     }
@@ -632,83 +617,13 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         if (above)
             for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx, by + j)) goto error;
     }
-    /* The status bar over the radar content: the gauge part hugs the left
-       edge and the radar part hugs the right edge; in the stretch
-       presentation the two parts tile back into the full bar. */
+    /* The whole original status bar goes over the radar content: the dial
+       interior is transparent, so the radar shows through it alone. */
     {
-        float factor = hud->bar_width / (float)HUD_WIDTH;
-        SDL_FRect src = {0, 0, HUD_SPLIT * factor, (float)hud->bar_height};
-        SDL_FRect dst = {view.x, 0, HUD_SPLIT * view.kx, HUD_HEIGHT * view.ky};
+        SDL_FRect src = {0, 0, (float)hud->bar_width, (float)hud->bar_height};
+        SDL_FRect dst = {view.x, 0, HUD_WIDTH * view.kx, HUD_HEIGHT * view.ky};
         HUD_STEP(4);
         if (!SDL_RenderTexture(renderer, hud->bar, &src, &dst)) goto error;
-        if (hud->wide && hud->ring) {
-            /* The clean atlas ring: purely the ring with the radar. */
-            SDL_FRect ring_dst = {bar_x(&radar, 250), bar_y(&radar, 3),
-                                  65 * radar.kx, 55 * radar.ky};
-            if (!SDL_RenderTexture(renderer, hud->ring, NULL, &ring_dst)) goto error;
-        } else {
-            src.x = HUD_SPLIT * factor;
-            src.w = hud->bar_width - src.x;
-            dst = (SDL_FRect){bar_x(&radar, HUD_SPLIT), 0,
-                              (HUD_WIDTH - HUD_SPLIT) * radar.kx, HUD_HEIGHT * radar.ky};
-            if (!SDL_RenderTexture(renderer, hud->bar, &src, &dst)) goto error;
-        }
-    }
-    /* The wide presentation's objective panel: a plate in the status bar's
-       style centred between the gauges and the radar, with the weapon and
-       the objective readouts. */
-    if (hud->wide) {
-        static const char *const guns[] = {"PAC", "ION", "RTL", "MAM", "SAD", "SWT", "DAM"};
-        static const char *const objectives[] = {
-            "DESTROY TARGET", "ENTER TUNNEL", "REACH CHECKPOINT", "REACH DESTINATION",
-            "EXIT TUNNEL", "DESTROY BOSS", "START"};
-        float left_end = view.x + HUD_SPLIT * view.kx;
-        float right_start = bar_x(&radar, HUD_SPLIT);
-        float panel_x = left_end + 10 * view.kx;
-        float panel_w = right_start - panel_x - 10 * view.kx;
-        float panel_h = 30 * view.ky;
-        float panel_y = (HUD_HEIGHT * view.ky - panel_h) / 2;
-        float text_scale = (panel_w / view.kx - 8) / (26 * 6.0f);
-        char line[48];
-        HUD_STEP(4);
-        if (text_scale > 1) text_scale = 1;
-        if (text_scale > 0) {
-            SDL_FRect border = {panel_x, panel_y, panel_w, panel_h};
-            SDL_FRect inner = {panel_x + view.kx, panel_y + view.ky,
-                               panel_w - 2 * view.kx, panel_h - 2 * view.ky};
-            const char *weapon = state->weapon
-                && state->weapon->selected >= 0
-                && (size_t)state->weapon->selected < sizeof(guns) / sizeof(*guns)
-                ? guns[state->weapon->selected] : "NONE";
-            const char *objective = "NONE", *next = "NONE";
-            if (state->waypoint < state->mission->waypoint_count) {
-                const TvWaypoint *waypoint = &state->mission->waypoints[state->waypoint];
-                if (waypoint->type >= 0 && waypoint->type <= 6)
-                    objective = objectives[waypoint->type];
-                if (state->waypoint + 1 < state->mission->waypoint_count) {
-                    const TvWaypoint *next_waypoint =
-                        &state->mission->waypoints[state->waypoint + 1];
-                    if (next_waypoint->type >= 0 && next_waypoint->type <= 6)
-                        next = objectives[next_waypoint->type];
-                }
-            }
-            if (!color(hud, renderer, 8) || !SDL_RenderFillRect(renderer, &border)
-                || !color(hud, renderer, 0) || !SDL_RenderFillRect(renderer, &inner)
-                || !color(hud, renderer, 63)) goto error;
-            {
-                float text_kx = text_scale * view.kx, text_ky = text_scale * view.ky;
-                float center = panel_w / text_kx / 2;
-                snprintf(line, sizeof(line), "WEAPON : %s", weapon);
-                if (!bar_text_at(renderer, panel_x, panel_y + 4 * view.ky,
-                                 text_kx, text_ky, center, 0, line)) goto error;
-                snprintf(line, sizeof(line), "OBJECTIVE : %s", objective);
-                if (!bar_text_at(renderer, panel_x, panel_y + 13 * view.ky,
-                                 text_kx, text_ky, center, 0, line)) goto error;
-                snprintf(line, sizeof(line), "NEXT : %s", next);
-                if (!bar_text_at(renderer, panel_x, panel_y + 22 * view.ky,
-                                 text_kx, text_ky, center, 0, line)) goto error;
-            }
-        }
     }
     length = state->health->shields * (HUD_SPLIT - 175) / 65536;
     for (x = 0; x < length;) {
@@ -860,7 +775,7 @@ void tv_hud_free(TvHud *hud)
 {
     if (!hud) return;
     if (hud->bar) SDL_DestroyTexture(hud->bar);
-    if (hud->ring) SDL_DestroyTexture(hud->ring);
+    if (hud->wide_hud) SDL_DestroyTexture(hud->wide_hud);
     if (hud->nav_texture) SDL_DestroyTexture(hud->nav_texture);
     tv_model_free(&hud->nav_model);
     free(hud);

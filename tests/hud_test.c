@@ -39,6 +39,7 @@ int main(int argc, char **argv)
     }
     /* A 4:3 target: the HUD's 4:3 region fills it exactly, so the layout
        math maps 1:1 onto the pixel checks below. */
+    unsigned char classic[320 * 240 * 4];
     surface = SDL_CreateSurface(320, 240, SDL_PIXELFORMAT_RGBA32);
     CHECK(surface != NULL);
     renderer = SDL_CreateSoftwareRenderer(surface);
@@ -60,9 +61,21 @@ int main(int argc, char **argv)
                               .faces = &face, .face_count = 1};
     hud.bar_width = 320;
     hud.bar_height = 64;
-    /* The wide style keeps the 320x64 layout the pixel checks below expect
-       on this 4:3 target: the split parts tile back into the full bar. */
+    /* The wide style without the overlay artwork (the macOS case, where the
+       relative asset path fails) must stay the original centred status bar:
+       no split, no objective panel (bug list 1). */
+    hud.wide = 0;
+    CHECK(tv_hud_draw(&hud, renderer, &state));
+    CHECK(tv_render_read_rgba(renderer, NULL, classic, 320 * 4));
     hud.wide = 1;
+    CHECK(tv_hud_draw(&hud, renderer, &state));
+    CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
+    for (i = 0; i < 320 * 240; ++i)
+        if (memcmp(a + 4 * i, classic + 4 * i, 4)) {
+            fprintf(stderr, "FAIL %s:%d: the wide HUD without artwork is not the original bar\n",
+                    __FILE__, __LINE__);
+            return 1;
+        }
     for (i = 0; i < 256; ++i) {
         hud.palette[3 * i] = (unsigned char)i;
         hud.palette[3 * i + 1] = (unsigned char)i;
