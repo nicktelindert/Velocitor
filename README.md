@@ -11,10 +11,14 @@ underground tunnels, with improvements for modern hardware.
 
 ## Screenshots
 
-| Arctic | Alien | Lava | Bughunt | The final Boss
+| Arctic | Alien | Lava | 
+| --- | ---  | -- |
 | [![Flight over Arctic hills](docs/screenshots/arctic.png)](docs/screenshots/arctic.png) | [![Flight across the Alien landscape](docs/screenshots/alien.png)](docs/screenshots/alien.png) | [![Flight over a lava landscape](docs/screenshots/lava.png)](docs/screenshots/lava.png) |
-| [![Fighting a Boss](docs/screenshots/bughhunt.png)](docs/screenshots/bughunt.png) | [![One Boss to go!](docs/screenshots/boss.png)](docs/screenshots/boss.png) |
 
+
+| Bughunt | The final Boss |
+| --- | --- |
+| [![Fighting a Boss](docs/screenshots/bughunt.png)](docs/screenshots/bughunt.png) | [![One Boss to go!](docs/screenshots/boss.png)](docs/screenshots/boss.png) |
 ## Before you play
 
 You need your own legally obtained copy of **Terminal Velocity**.
