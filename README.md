@@ -5,18 +5,15 @@ Fly over alien worlds, fight enemy aircraft, destroy mission targets and explore
 underground tunnels, with improvements for modern hardware.
 
 
-## Gameplay(old release)
+## Gameplay
 
-[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=ljVVhmUBPt8&list=PLdHwmn0dPJMU).
+[Watch gameplay footage on YouTube](https://youtu.be/q3lbJCBM94k).
 
 ## Screenshots
 
-*Old builds, will add new screenshots soon
-
-| Arctic | Alien | Lava |
-| --- | --- | --- |
-| [![Flight over Arctic hills](docs/screenshots/arctic.webp)](docs/screenshots/arctic.webp) | [![Flight across the Alien landscape](docs/screenshots/alien.webp)](docs/screenshots/alien.webp) | [![Flight over a lava landscape](docs/screenshots/lava.webp)](docs/screenshots/lava.webp) |
-| [![Cockpit view over Arctic hills](docs/screenshots/arctic-cockpit.webp)](docs/screenshots/arctic-cockpit.webp) | [![Cockpit view across the Alien landscape](docs/screenshots/alien-cockpit.webp)](docs/screenshots/alien-cockpit.webp) | [![Cockpit view over a lava landscape](docs/screenshots/lava-cockpit.webp)](docs/screenshots/lava-cockpit.webp) |
+| Arctic | Alien | Lava | Bughunt | The final Boss
+| [![Flight over Arctic hills](docs/screenshots/arctic.png)](docs/screenshots/arctic.png) | [![Flight across the Alien landscape](docs/screenshots/alien.png)](docs/screenshots/alien.png) | [![Flight over a lava landscape](docs/screenshots/lava.png)](docs/screenshots/lava.png) |
+| [![Fighting a Boss](docs/screenshots/bughhunt.png)](docs/screenshots/bughunt.png) | [![One Boss to go!](docs/screenshots/boss.png)](docs/screenshots/boss.png) |
 
 ## Before you play
 
