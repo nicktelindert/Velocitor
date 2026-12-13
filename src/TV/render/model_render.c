@@ -306,6 +306,15 @@ const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index)
     return &scene->models[index];
 }
 
+const TvModel *tv_model_scene_current(const TvModelScene *scene, size_t index)
+{
+    if (index >= scene->model_count) {
+        fprintf(stderr, "Invalid model index %zu\n", index);
+        return NULL;
+    }
+    return tv_model_morph_key(&scene->models[index], scene->animation_time);
+}
+
 const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index)
 {
     if (index >= scene->model_count || !scene->wrecks[index].vertex_count) {

@@ -209,6 +209,71 @@ int tv_weapon_fire(TvPlayerWeapon *weapon, const TvFlightCamera *player,
     return 1;
 }
 
+static void to_target_local(const TvWeaponTarget *target, int surface,
+                            double x, double y, double z,
+                            double dx, double dy, double dz,
+                            double local_start[3], double local_move[3])
+{
+    double rx = x - target->x, ry = y - target->y, rz = z - target->z;
+    double cy = cos(target->yaw), sy = sin(target->yaw);
+    double cp = cos(target->pitch), sp = sin(target->pitch);
+    if (surface) { rx = delta(rx); rz = delta(rz); }
+    double forward = rx * sy + rz * cy;
+    double movement = dx * sy + dz * cy;
+    local_start[0] = rx * cy - rz * sy;
+    local_start[1] = ry * cp - forward * sp;
+    local_start[2] = ry * sp + forward * cp;
+    local_move[0] = dx * cy - dz * sy;
+    local_move[1] = dy * cp - movement * sp;
+    local_move[2] = dy * sp + movement * cp;
+}
+
+static int segment_sphere_hit(const double start[3], const double move[3],
+                              const double center[3], double radius, double *fraction)
+{
+    double rx = start[0] - center[0], ry = start[1] - center[1], rz = start[2] - center[2];
+    double c = rx * rx + ry * ry + rz * rz - radius * radius;
+    if (c <= 0) {
+        *fraction = 0;
+        return 1;
+    }
+    double a = move[0] * move[0] + move[1] * move[1] + move[2] * move[2];
+    if (a < 1e-20) return 0;
+    double b = rx * move[0] + ry * move[1] + rz * move[2];
+    double disc = b * b - a * c;
+    if (disc < 0) return 0;
+    double t = (-b - sqrt(disc)) / a;
+    if (t < 0 || t > 1) return 0;
+    *fraction = t;
+    return 1;
+}
+
+static int segment_obb_hit(const double local_start[3], const double local_move[3],
+                           const TvWeaponTarget *target, double *fraction)
+{
+    double start[3] = {
+        local_start[0] - target->center_x,
+        local_start[1] - target->center_y,
+        local_start[2] - target->center_z
+    };
+    double half[3] = {target->body_half_x, target->body_half_y, target->body_half_z};
+    double lo = 0, hi = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (fabs(local_move[axis]) < 1e-12) {
+            if (fabs(start[axis]) > half[axis]) return 0;
+            continue;
+        }
+        double a = (-half[axis] - start[axis]) / local_move[axis];
+        double b = (half[axis] - start[axis]) / local_move[axis];
+        if (a > b) { double t = a; a = b; b = t; }
+        lo = fmax(lo, a);
+        hi = fmin(hi, b);
+        if (lo > hi) return 0;
+    }
+    *fraction = lo;
+    return 1;
+}
+
 static int segment_box(double x, double y, double z, double dx, double dy, double dz,
                        const TvWeaponTarget *target, int surface, double *fraction)
 {
@@ -232,6 +297,102 @@ static int segment_box(double x, double y, double z, double dx, double dy, doubl
     }
     *fraction = lo;
     return 1;
+}
+
+/* Weapon segment hit test matching original .DEF data:
+   1) If the object defines ;NewHit vertex-attached spheres, test those spheres
+      in the object's rotated local frame.
+   2) Otherwise, if model bounds are present, test the centered, rotated OBB
+      instead of an uncentered max-radius cube.
+   3) Fall back to axis-aligned half_x/y/z for synthetic test targets. */
+static int segment_target_hit(double x, double y, double z, double dx, double dy, double dz,
+                              const TvWeaponTarget *target, const TvObjectDefinition *def,
+                              int surface, double *fraction)
+{
+    if (def && def->hit_parameters[0] > 0 && target->body_model && target->body_model->scale > 0) {
+        const TvModel *model = target->body_model;
+        int count = def->hit_parameters[0];
+        double local_start[3], local_move[3];
+        double best = 2.0;
+        int valid_spheres = 0;
+        if (count > 8) count = 8;
+        to_target_local(target, surface, x, y, z, dx, dy, dz, local_start, local_move);
+        for (int k = 0; k < count; ++k) {
+            int32_t vi = def->hit_parameters[1 + k * 2];
+            double radius = def->hit_parameters[2 + k * 2] / 1048576.0;
+            double t;
+            if (vi < 0 || (size_t)vi >= model->vertex_count || radius <= 0) continue;
+            valid_spheres = 1;
+            const TvModelVertex *v = &model->vertices[vi];
+            double center[3] = {
+                (double)v->x / model->scale / 16.0,
+                (double)v->y / model->scale / 16.0,
+                (double)v->z / model->scale / 16.0
+            };
+            if (segment_sphere_hit(local_start, local_move, center, radius, &t) && t < best)
+                best = t;
+        }
+        if (valid_spheres) {
+            if (best > 1.0) return 0;
+            *fraction = best;
+            return 1;
+        }
+    }
+    if (target->body_half_x > 0 || target->body_half_y > 0 || target->body_half_z > 0) {
+        double local_start[3], local_move[3];
+        to_target_local(target, surface, x, y, z, dx, dy, dz, local_start, local_move);
+        return segment_obb_hit(local_start, local_move, target, fraction);
+    }
+    return segment_box(x, y, z, dx, dy, dz, target, surface, fraction);
+}
+
+static void target_local_to_world(const TvWeaponTarget *target, double lx, double ly, double lz,
+                                  double *wx, double *wy, double *wz)
+{
+    double cy = cos(target->yaw), sy = sin(target->yaw);
+    double cp = cos(target->pitch), sp = sin(target->pitch);
+    double forward = lz * cp - ly * sp;
+    *wx = target->x + lx * cy + forward * sy;
+    *wy = target->y + ly * cp + lz * sp;
+    *wz = target->z - lx * sy + forward * cy;
+}
+
+/* World-space aim point for homing missiles: nearest valid ;NewHit sphere
+   center to the missile when present (so symmetric rings/tentacles are never
+   missed by aiming at their empty centroid), otherwise the rotated model
+   bounding-box center. */
+static void target_aim_point(const TvWeaponTarget *target, const TvObjectDefinition *def,
+                             double from_x, double from_y, double from_z, int surface,
+                             double *ax, double *ay, double *az)
+{
+    if (def && def->hit_parameters[0] > 0 && target->body_model && target->body_model->scale > 0) {
+        const TvModel *model = target->body_model;
+        int count = def->hit_parameters[0], found = 0;
+        double best_dist2 = 0;
+        if (count > 8) count = 8;
+        for (int k = 0; k < count; ++k) {
+            int32_t vi = def->hit_parameters[1 + k * 2];
+            int32_t r = def->hit_parameters[2 + k * 2];
+            double wx, wy, wz, dx, dy, dz, dist2;
+            if (vi < 0 || (size_t)vi >= model->vertex_count || r <= 0) continue;
+            const TvModelVertex *v = &model->vertices[vi];
+            target_local_to_world(target,
+                                  (double)v->x / model->scale / 16.0,
+                                  (double)v->y / model->scale / 16.0,
+                                  (double)v->z / model->scale / 16.0,
+                                  &wx, &wy, &wz);
+            dx = wx - from_x; dy = wy - from_y; dz = wz - from_z;
+            if (surface) { dx = delta(dx); dz = delta(dz); }
+            dist2 = dx * dx + dy * dy + dz * dz;
+            if (!found || dist2 < best_dist2) {
+                found = 1;
+                best_dist2 = dist2;
+                *ax = wx; *ay = wy; *az = wz;
+            }
+        }
+        if (found) return;
+    }
+    target_local_to_world(target, target->center_x, target->center_y, target->center_z, ax, ay, az);
 }
 
 static int shot_damage(const TvPlayerShot *shot)
@@ -262,6 +423,8 @@ static void damage_target(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter 
             int32_t initial = obj->initial_strength > 0 ? obj->initial_strength : 4096;
             obj->destroyed = 1;
             obj->strength = initial > INT32_MAX / 2 ? INT32_MAX : initial * 2;
+        } else {
+            obj->destroyed = 1;
         }
         if (fighters) fighters[index].enabled = 0;
         if (tanks) tanks[index].pose.enabled = 0;
@@ -330,9 +493,16 @@ int tv_weapon_step_collide(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter
             }
             if (shot->target >= 0 && (size_t)shot->target < objects->object_count
                 && objects->objects[shot->target].strength > 0) {
-                double tx = targets[shot->target].x - shot->x;
-                double ty = targets[shot->target].y - shot->y;
-                double tz = targets[shot->target].z - shot->z;
+                const TvObject *tobj = &objects->objects[shot->target];
+                const TvObjectDefinition *tdef = objects->definitions
+                    ? &objects->definitions[tobj->definition] : NULL;
+                double aim_x, aim_y, aim_z;
+                target_aim_point(&targets[shot->target], tdef,
+                                 shot->x, shot->y, shot->z, terrain != NULL,
+                                 &aim_x, &aim_y, &aim_z);
+                double tx = aim_x - shot->x;
+                double ty = aim_y - shot->y;
+                double tz = aim_z - shot->z;
                 double length, speed = hypot(hypot(shot->vx, shot->vy), shot->vz);
                 if (terrain) { tx = delta(tx); tz = delta(tz); }
                 length = hypot(hypot(tx, ty), tz);
@@ -355,10 +525,12 @@ int tv_weapon_step_collide(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter
         dx = shot->vx * step; dy = shot->vy * step; dz = shot->vz * step;
         for (j = 0; j < objects->object_count; ++j) {
             TvObject *obj = &objects->objects[j];
+            const TvObjectDefinition *def = objects->definitions
+                ? &objects->definitions[obj->definition] : NULL;
             double fraction;
             if (obj->strength <= 0
-                || !segment_box(shot->x, shot->y, shot->z, dx, dy, dz, &targets[j],
-                                terrain != NULL, &fraction)
+                || !segment_target_hit(shot->x, shot->y, shot->z, dx, dy, dz, &targets[j], def,
+                                       terrain != NULL, &fraction)
                 || fraction >= closest)
                 continue;
             closest = fraction;

@@ -223,6 +223,76 @@ int main(void)
               && fabs(weapon.impacts[0].y - 5.2) < 1e-10
               && fabs(weapon.impacts[0].z - 1.9) < 1e-10);
     }
+    /* Regression: centered & rotated OBB hit detection for asymmetric models
+       (e.g. hanging bosses) without ;NewHit spheres. */
+    {
+        TvModelVertex hanging_verts[] = {{-16, -32, -2}, {16, 0, 2}};
+        TvModel hanging = {.scale = 1, .vertices = hanging_verts, .vertex_count = 2};
+        TvObject boss = {.strength = 8192, .initial_strength = 8192};
+        TvObjectDefinition boss_def = {.logic = 22};
+        TvObjects group = {.definitions = &boss_def, .definition_count = 1,
+                           .objects = &boss, .object_count = 1};
+        TvWeaponTarget tgt = {.x = 0, .y = 5, .z = 2};
+        tv_weapon_target_bounds(&tgt, &hanging, boss_def.logic);
+        weapon = (TvPlayerWeapon){0};
+        /* Shot above hanging model (y = 5.5) misses even though old uncentered
+           half_y = 2.0 would have hit. */
+        weapon.shots[0] = (TvPlayerShot){.x = 0, .y = 5.5, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.0) == 0);
+        /* Shot outside thin Z thickness (z = 2.5) misses even though old cube
+           radius was 2.0. */
+        weapon.shots[0] = (TvPlayerShot){.x = -2, .y = 4.0, .z = 2.5, .vx = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.0) == 0);
+        /* Shot through actual centered body hits. */
+        weapon.shots[0] = (TvPlayerShot){.x = 0, .y = 4.0, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.0) == 1);
+        CHECK(boss.strength == 4096);
+        /* Rotate yaw by 90 deg so the thin axis is now X: shot at x = 0.5 misses,
+           shot at x = 0 hits and marks destroyed. */
+        tgt.yaw = 1.5707963267948966;
+        weapon.shots[0] = (TvPlayerShot){.x = 0.5, .y = 4.0, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.0) == 0);
+        weapon.shots[0] = (TvPlayerShot){.x = 0, .y = 4.0, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.0) == 1);
+        CHECK(boss.strength == 0 && boss.destroyed == 1);
+    }
+    /* Regression: ;NewHit vertex-attached spheres and homing missile targeting
+       toward the nearest valid weak-point sphere. */
+    {
+        TvModelVertex sphere_verts[] = {{-16, -16, 0}, {16, -16, 0}, {0, 0, 0}};
+        TvModel boss_model = {.scale = 1, .vertices = sphere_verts, .vertex_count = 3};
+        TvObject boss = {.strength = 65536, .initial_strength = 65536};
+        TvObjectDefinition boss_def = {.logic = 31,
+            .hit_parameters = {2, 0, 262144, 1, 262144}};
+        TvObjects group = {.definitions = &boss_def, .definition_count = 1,
+                           .objects = &boss, .object_count = 1};
+        TvWeaponTarget tgt = {.x = 0, .y = 5, .z = 3};
+        tv_weapon_target_bounds(&tgt, &boss_model, boss_def.logic);
+        weapon = (TvPlayerWeapon){0};
+        /* Shot through empty center between the two spheres misses. */
+        weapon.shots[0] = (TvPlayerShot){.x = 0, .y = 4.0, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.5) == 0);
+        /* Shot through right weak-point sphere (x = 1, y = 4, z = 3) hits. */
+        weapon.shots[0] = (TvPlayerShot){.x = 1.0, .y = 4.0, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.5) == 1);
+        CHECK(boss.strength == 65536 - 4096);
+        /* Rotating yaw by 90 deg moves vertex 1 from (+1,-1,0) to (0,-1,-1). */
+        tgt.yaw = 1.5707963267948966;
+        weapon.shots[0] = (TvPlayerShot){.x = 1.0, .y = 4.0, .z = 0, .vz = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.5) == 0);
+        weapon.shots[0] = (TvPlayerShot){.x = -2.0, .y = 4.0, .z = 2.0, .vx = 4, .active = 1};
+        CHECK(tv_weapon_step(&weapon, &group, NULL, NULL, &tgt, terrain, 1.5) == 1);
+        CHECK(boss.strength == 65536 - 8192);
+        /* Homing SAD missile aims at nearest ;NewHit sphere rather than the empty
+           centroid between symmetric spheres. */
+        tgt.yaw = 0;
+        TvPlayerWeapon homing = {.sad_ammo = 1, .selected = TV_GUN_SAD};
+        TvFlightCamera shooter = {.x = 0.4, .y = 5.0, .z = 0};
+        CHECK(tv_weapon_fire(&homing, &shooter, 0, 1, 1, 1.0 / 60));
+        for (int j = 0; j < 240 && homing.shots[0].active; ++j)
+            tv_weapon_step(&homing, &group, NULL, NULL, &tgt, terrain, 1.0 / 60);
+        CHECK(!homing.shots[0].active && boss.strength == 65536 - 8192 - 0x8000);
+    }
     free(terrain);
     return 0;
 }

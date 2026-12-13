@@ -19,6 +19,7 @@ void tv_model_scene_free(TvModelScene *scene);
 /* Advances the pickup billboard animation clock (texture frame cycling). */
 void tv_model_scene_set_time(TvModelScene *scene, double time);
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
+const TvModel *tv_model_scene_current(const TvModelScene *scene, size_t index);
 const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
 double tv_model_scene_object_radius(const TvModelScene *scene, const TvObject *object);
 double tv_model_scene_player_radius(const TvModelScene *scene);
