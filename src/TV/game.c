@@ -1926,7 +1926,7 @@ run_loop:
                 continue;
             }
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN
-                && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_Q))) running = 0;
+                && (event.key.key == SDLK_ESCAPE))) running = 0;
             if (cinema.phase != TV_CINEMATIC_FLIGHT) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_C) {
                 if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
