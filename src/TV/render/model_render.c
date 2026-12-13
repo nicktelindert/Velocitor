@@ -425,10 +425,11 @@ static SDL_GPUTexture *load_or_gen_model_pbr(SDL_Renderer *renderer, const char 
     return gpu;
 }
 
-static SDL_Texture *build_model_texture_gpu(SDL_Renderer *renderer, const char *resource,
-                                            const unsigned char *pixels, int side,
-                                            const unsigned char palette[768], int masked)
+SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *resource,
+                                        const unsigned char *pixels, int side,
+                                        const unsigned char palette[768], int masked)
 {
+    if (!tv_gpu_scene_get(renderer) || !tv_gpu_supports_bc7(renderer)) return NULL;
     int ai_mode = model_cache_ai && side == 64 && tv_ai_scale_level_4x_available();
     int cell = ai_mode ? 256 : side;
     int mips = tv_bc7_mip_count(cell, cell);
@@ -549,9 +550,7 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
         return NULL;
     }
     side = entry->size == 4096 ? 64 : 256;
-    texture = (tv_gpu_scene_get(renderer) && tv_gpu_supports_bc7(renderer))
-        ? build_model_texture_gpu(renderer, resource, pixels, side, terrain->palette, masked)
-        : NULL;
+    texture = tv_model_build_pbr_texture(renderer, resource, pixels, side, terrain->palette, masked);
     if (!texture)
         texture = tv_texture_indexed(renderer, pixels, side, side, terrain->palette, masked, 1);
     free(pixels);

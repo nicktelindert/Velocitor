@@ -288,7 +288,8 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                         const TvPlayerWeapon *weapon, TvEffects *effects, int gpu_terrain)
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
-    view.light = space == TV_SPACE_CAVE ? NULL : &terrain->light;
+    TvOutdoorLight cave_light = {0};
+    view.light = space == TV_SPACE_CAVE ? &cave_light : &terrain->light;
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
@@ -446,14 +447,14 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                 PUSH_WORLD_LIGHT(s->x, s->y, s->z, 3.2f, 1.0f, 0.30f, 0.15f, 1.1f);
             }
         }
-        if (player && ship_visible) {
+        if (player) {
             double cy = cos(player->yaw), sy = sin(player->yaw);
             double cp = cos(player->pitch), sp = sin(player->pitch);
             if (space == TV_SPACE_CAVE) {
-                /* Forward warm ship searchlight in caves/tunnels. */
+                /* Forward warm ship searchlight in caves (both 1st and 3rd person). */
                 PUSH_WORLD_LIGHT(player->x + sy * cp * 1.1, player->y + sp * 1.1,
                                  player->z + cy * cp * 1.1, 12.0f, 1.0f, 0.94f, 0.84f, 1.65f);
-            } else {
+            } else if (ship_visible) {
                 /* Subtle cool-blue engine glow just behind the ship when skimming terrain. */
                 PUSH_WORLD_LIGHT(player->x - sy * cp * 0.45, player->y - sp * 0.45 - 0.1,
                                  player->z - cy * cp * 0.45, 2.8f, 0.35f, 0.65f, 1.0f, 0.75f);
