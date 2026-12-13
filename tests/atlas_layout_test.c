@@ -45,10 +45,15 @@ int main(void)
     for (unsigned cell = 0; cell < CELLS; ++cell) {
         SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
         SDL_Rect upscaled = tv_terrain_atlas_strip_interior_upscaled(cell);
+        SDL_Rect four = tv_terrain_atlas_strip_interior_4x(cell);
         CHECK(interior.x == (int)cell * stride + pad && interior.y == pad);
         CHECK(interior.w == TV_TILE_SIZE && interior.h == TV_TILE_SIZE);
         CHECK(upscaled.x == interior.x * 2 && upscaled.y == interior.y * 2);
         CHECK(upscaled.w == interior.w * 2 && upscaled.h == interior.h * 2);
+        /* The 4x path: two 2x passes, so the interior quadruples instead of
+           doubling. */
+        CHECK(four.x == interior.x * 4 && four.y == interior.y * 4);
+        CHECK(four.w == interior.w * 4 && four.h == interior.h * 4);
     }
 
     /* The strip: cells * stride wide, stride high, and every cell surrounded
@@ -111,14 +116,20 @@ int main(void)
     }
 
     /* The batch count fits the model input cap: the atlas splits the row
-       into strips of at most cap/stride cells. */
+        into strips of at most cap/stride cells. The 4x path runs two 2x
+        passes per strip, so its batch plan halves again — the second pass
+        sees the first pass's output. */
     {
         int batch = TV_AI_MAX_INPUT_SIDE / stride;
+        int batch_4x = TV_AI_MAX_INPUT_SIDE / (stride * 2);
         if (batch < 1) batch = 1;
-        CHECK(batch >= 1);
+        if (batch_4x < 1) batch_4x = 1;
+        CHECK(batch >= 1 && batch_4x >= 1);
         CHECK((size_t)batch * (size_t)stride <= (size_t)TV_AI_MAX_INPUT_SIDE);
-        printf("Strip layout: pad %d, stride %d, %d cells per batch of <= %d px\n",
-               pad, stride, batch, TV_AI_MAX_INPUT_SIDE);
+        CHECK((size_t)batch_4x * (size_t)stride * 2 <= (size_t)TV_AI_MAX_INPUT_SIDE);
+        printf("Strip layout: pad %d, stride %d, 2x batches of %d cells, "
+               "4x batches of %d cells, cap %d\n",
+               pad, stride, batch, batch_4x, TV_AI_MAX_INPUT_SIDE);
     }
 
     free(textures);

@@ -17,12 +17,11 @@ static const char *const tv_data_markers[TV_DATA_MARKERS] = {"CDROM.POD", "START
 char *tv_install_data_path(void)
 {
     /* The test suite redirects the data root with TV_DATA_OVERRIDE; the
-       player's own data lives in the flat OS-shared data root
-       (bug list feature 2): ~/.local/share/Velocitor on Linux
-       (XDG_DATA_HOME), %AppData%\\Velocitor on Windows and
-       ~/Library/Application Support/Velocitor on macOS. SDL_GetPrefPath
-       nests an org/app pair, so the flat directory is derived from the
-       same environment roots. */
+        player's own data lives in the flat OS-shared data root
+        (bug list feature 2): ~/.local/share/Velocitor on Linux
+        (XDG_DATA_HOME) and %AppData%\\Velocitor on Windows.
+        SDL_GetPrefPath nests an org/app pair, so the flat directory is
+        derived from the same environment roots. */
     const char *override = SDL_getenv("TV_DATA_OVERRIDE");
     char *path = NULL;
     if (override) return SDL_strdup(override);
@@ -34,15 +33,6 @@ char *tv_install_data_path(void)
         size = SDL_strlen(root) + sizeof("\\Velocitor");
         path = SDL_malloc(size);
         if (path) SDL_snprintf(path, size, "%s\\Velocitor", root);
-    }
-#elif defined(__APPLE__)
-    {
-        const char *home = SDL_getenv("HOME");
-        size_t size;
-        if (!home) { fprintf(stderr, "Cannot locate the game data directory\n"); return NULL; }
-        size = SDL_strlen(home) + sizeof("/Library/Application Support/Velocitor");
-        path = SDL_malloc(size);
-        if (path) SDL_snprintf(path, size, "%s/Library/Application Support/Velocitor", home);
     }
 #else
     {

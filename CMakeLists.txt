@@ -3,9 +3,9 @@ project(TerminalVelocity C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-if(UNIX AND NOT APPLE)
-    # glibc hides the POSIX prototypes without this; Windows (MinGW) and
-    # macOS expose their equivalents unconditionally.
+# glibc hides the POSIX prototypes without this; Windows (MinGW) exposes
+# its equivalents unconditionally. (macOS support was removed.)
+if(UNIX)
     add_compile_definitions(_POSIX_C_SOURCE=200809L)
 endif()
 add_compile_definitions(SDL_DISABLE_OLD_NAMES)
@@ -16,6 +16,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3>=3.4.0)
 pkg_check_modules(OPENMPT REQUIRED IMPORTED_TARGET libopenmpt)
 find_package(PNG REQUIRED)
+find_package(Threads REQUIRED)
 # The AI UI upscaler: ncnn (BSD-3-Clause, Tencent) runs the Real-ESRGAN
 # animevideov3 x2 model once at load time, on Vulkan when available and on
 # the CPU otherwise. Built statically so the release archives stay
@@ -25,20 +26,36 @@ FetchContent_Declare(ncnn
     GIT_REPOSITORY https://github.com/Tencent/ncnn.git
     GIT_TAG 20261020
     GIT_SHALLOW TRUE)
-# ncnn's Vulkan compute path needs the Vulkan loader at runtime; on macOS
-# that loader (MoltenVK) is not part of the system and the game renders
-# through Metal anyway, so the AI upscaler runs on the CPU there.
-if(APPLE)
-    set(NCNN_VULKAN OFF CACHE BOOL "" FORCE)
-else()
-    set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
-endif()
+set(NCNN_VULKAN ON CACHE BOOL "" FORCE)
 set(NCNN_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(NCNN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(NCNN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(NCNN_BENCHMARK OFF CACHE BOOL "" FORCE)
 set(NCNN_SHARED OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(ncnn)
+# Runtime BC7 texture compressor/decompressor (MIT / Public Domain, Richard
+# Geldreich, Jr.): encodes level terrain tiles directly from RGBA32 surfaces
+# in memory into cached single-tile .dds files on first level load.
+if(NOT EXISTS "${CMAKE_BINARY_DIR}/_deps/bc7enc-src/bc7enc.c")
+    FetchContent_Populate(bc7enc
+        QUIET
+        GIT_REPOSITORY https://github.com/richgel999/bc7enc.git
+        GIT_TAG f66c2e489b07138f2673a2fb3d27c1aa1d565c48
+        GIT_SHALLOW TRUE
+        SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/bc7enc-src"
+        BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/bc7enc-build")
+endif()
+set(BC7ENC_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/bc7enc-src")
+add_library(bc7enc STATIC
+    "${BC7ENC_SOURCE_DIR}/bc7enc.c"
+    "${BC7ENC_SOURCE_DIR}/bc7decomp.cpp")
+target_include_directories(bc7enc PUBLIC "${BC7ENC_SOURCE_DIR}")
+if(NOT MSVC)
+    target_compile_options(bc7enc PRIVATE -fno-strict-aliasing)
+endif()
+if(NOT WIN32)
+    target_link_libraries(bc7enc PUBLIC m)
+endif()
 find_program(GLSLANG_VALIDATOR glslangValidator)
 if(NOT GLSLANG_VALIDATOR)
     message(FATAL_ERROR "glslangValidator is required to build the Vulkan 3D shaders")
@@ -52,31 +69,17 @@ else()
 endif()
 
 # Every GLSL shader compiles into a C-string header via glslangValidator (the
-# flight pair keeps its historical symbol names). On Apple the SPIR-V is also
-# cross-compiled to Metal source and wrapped in a C-string header per shader;
-# tvgpu then compiles with TV_ENABLE_MSL_SHADERS and prefers MSL at runtime.
-set(TV_SHADERS flight.vert flight.frag ao.vert ao.frag ao_composite.frag fog.frag
-    particle.frag terrain.vert terrain.frag cloud.vert cloud.frag)
-find_program(SPIRV_CROSS spirv-cross)
-if(APPLE AND SPIRV_CROSS)
-    set(TV_MSL_SHADERS ON)
-else()
-    set(TV_MSL_SHADERS OFF)
-endif()
+# flight pair keeps its historical symbol names).
+set(TV_SHADERS flight.vert flight.frag flight_array.frag ao.vert ao.frag ao_composite.frag fog.frag
+    particle.frag terrain.vert terrain.frag terrain_array.frag cloud.vert cloud.frag)
 foreach(shader IN LISTS TV_SHADERS)
     string(REPLACE "." "_" symbol "${shader}")
     if(shader STREQUAL "flight.vert")
         set(header_symbol "tv_flight_vertex_shader")
-        set(msl_symbol "tv_flight_vertex_shader_msl")
-        set(msl_header_name "flight_vertex_msl.h")
     elseif(shader STREQUAL "flight.frag")
         set(header_symbol "tv_flight_fragment_shader")
-        set(msl_symbol "tv_flight_fragment_shader_msl")
-        set(msl_header_name "flight_fragment_msl.h")
     else()
         set(header_symbol "tv_${symbol}_shader")
-        set(msl_symbol "tv_${symbol}_shader_msl")
-        set(msl_header_name "${symbol}_msl.h")
     endif()
     set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.h")
     add_custom_command(OUTPUT "${shader_header}"
@@ -84,19 +87,6 @@ foreach(shader IN LISTS TV_SHADERS)
                 -o "${shader_header}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
-    if(TV_MSL_SHADERS)
-        set(shader_spirv "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.spv")
-        set(shader_msl "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.metal")
-        set(msl_header "${CMAKE_CURRENT_BINARY_DIR}/${msl_header_name}")
-        add_custom_command(OUTPUT "${msl_header}"
-            COMMAND "${GLSLANG_VALIDATOR}" -V -o "${shader_spirv}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}"
-            COMMAND "${SPIRV_CROSS}" --msl "${shader_spirv}" --output "${shader_msl}"
-            COMMAND "${CMAKE_COMMAND}" "-DMSL_IN=${shader_msl}" "-DMSL_OUT=${msl_header}"
-                    "-DSYMBOL=${msl_symbol}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msl_header.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
-        list(APPEND FLIGHT_SHADER_HEADERS "${msl_header}")
-    endif()
 endforeach()
 set(PHOTEX_INCLUDE_DIRS
     src/photex/resources src/photex/world src/photex/render src/photex/video src/photex/particle)
@@ -105,16 +95,12 @@ set(TV_INCLUDE_DIRS
 add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
 target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
-if(TV_MSL_SHADERS)
-    # The Metal C-string headers exist; gpu_scene.c prefers them at runtime.
-    target_compile_definitions(tvgpu PRIVATE TV_ENABLE_MSL_SHADERS)
-endif()
 # The AI 2x upscaler is the only scaling path; the xBRZ per-texture
 # enhancement and the FSR1 frame upscale both retired. (ncnn + the
 # Real-ESRGAN animevideov3 x2 model) runs once at load time.
-add_library(tvtexture src/photex/render/texture.c src/photex/render/ai_scale.cpp)
+add_library(tvtexture src/photex/render/texture.c src/photex/render/ai_scale.cpp src/photex/render/bc7_cache.cpp)
 target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
-target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn)
+target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn bc7enc Threads::Threads)
 add_library(photex_particles src/photex/particle/particle.c)
 target_include_directories(photex_particles PUBLIC src/photex/particle)
 
@@ -136,7 +122,8 @@ add_library(photex_pickups src/photex/world/pickup.c)
 target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
-    src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c)
+    src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
+    src/TV/gameplay/flight.c src/TV/render/terrain_atlas.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
 target_link_libraries(tvgame PUBLIC photex_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
@@ -186,8 +173,9 @@ target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
-add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c src/TV/gameplay/flight.c)
-target_link_libraries(terrain_viewer PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c)
+target_link_libraries(terrain_viewer PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
+target_include_directories(terrain_viewer PRIVATE ${TV_INCLUDE_DIRS})
 set(VELOCITOR_SOURCES
     src/main.c
     src/app/app.c
@@ -198,7 +186,6 @@ set(VELOCITOR_SOURCES
     src/TV/gameplay/cave.c
     src/TV/gameplay/enemy_shots.c
     src/TV/gameplay/fighter.c
-    src/TV/gameplay/flight.c
     src/TV/gameplay/route.c
     src/TV/gameplay/tank.c
     src/TV/gameplay/transition.c
@@ -230,24 +217,25 @@ target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor_check>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/recording_cli.cmake")
+
 add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
-add_executable(flight_test tests/flight_test.c src/TV/gameplay/flight.c)
-target_link_libraries(flight_test PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+add_executable(flight_test tests/flight_test.c)
+target_link_libraries(flight_test PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME flight_test COMMAND flight_test)
 add_executable(cave_test tests/cave_test.c src/TV/gameplay/cave.c src/TV/gameplay/fighter.c)
 target_include_directories(cave_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(cave_test PRIVATE tvgame PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME cave_test COMMAND cave_test)
-add_executable(gpu_scene_test tests/gpu_scene_test.c src/TV/gameplay/flight.c)
-target_link_libraries(gpu_scene_test PRIVATE tvdata tvtexture)
+add_executable(gpu_scene_test tests/gpu_scene_test.c)
+target_link_libraries(gpu_scene_test PRIVATE tvdata tvgame tvtexture)
 if(TV_ENABLE_VULKAN_TESTS)
     add_test(NAME flight_gpu_depth COMMAND gpu_scene_test)
     set_tests_properties(flight_gpu_depth PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
 endif()
-add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/gameplay/flight.c src/TV/render/model_render.c)
-target_link_libraries(cinematic_test PRIVATE tvdata tvtexture PkgConfig::SDL3 ${TV_LIBM})
+add_executable(cinematic_test tests/cinematic_test.c src/TV/render/cinematic.c src/TV/render/model_render.c)
+target_link_libraries(cinematic_test PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME cinematic_test COMMAND cinematic_test)
 add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/credits.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
 target_link_libraries(frontend_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
@@ -263,7 +251,7 @@ add_test(NAME fighter_test COMMAND fighter_test)
 add_executable(tank_test tests/tank_test.c src/TV/gameplay/tank.c src/TV/gameplay/fighter.c src/TV/gameplay/cave.c)
 target_link_libraries(tank_test PRIVATE tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME tank_test COMMAND tank_test)
-add_executable(weapon_test tests/weapon_test.c)
+add_executable(weapon_test tests/weapon_test.c src/TV/gameplay/cave.c)
 target_link_libraries(weapon_test PRIVATE tvgame PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME weapon_test COMMAND weapon_test)
 add_executable(pickup_test tests/pickup_test.c)
@@ -277,16 +265,16 @@ target_sources(game_combat_test PRIVATE src/TV/gameplay/enemy_shots.c src/TV/gam
     src/TV/gameplay/fighter.c src/TV/gameplay/cave.c)
 target_link_libraries(game_combat_test PRIVATE tvgame)
 add_test(NAME game_combat_test COMMAND game_combat_test)
-add_executable(effects_test tests/effects_test.c src/TV/gameplay/flight.c src/TV/render/effects.c
+add_executable(effects_test tests/effects_test.c src/TV/render/effects.c
     src/TV/render/explosion_frames.c)
-target_link_libraries(effects_test PRIVATE tvdata tvtexture photex_particles PkgConfig::SDL3 ${TV_LIBM})
+target_link_libraries(effects_test PRIVATE tvdata tvgame tvtexture photex_particles PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME effects_test COMMAND effects_test)
 set_tests_properties(effects_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 add_executable(route_test tests/route_test.c src/TV/gameplay/route.c)
 target_link_libraries(route_test PRIVATE tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME route_test COMMAND route_test)
-add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/transition.c src/TV/gameplay/cave.c src/TV/gameplay/flight.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
+add_executable(tunnel_flight_test tests/tunnel_flight_test.c src/TV/gameplay/tunnel_flight.c src/TV/gameplay/transition.c src/TV/gameplay/cave.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/render/model_render.c)
 target_sources(tunnel_flight_test PRIVATE src/TV/gameplay/test_pilot.c)
 target_link_libraries(tunnel_flight_test PRIVATE tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME tunnel_flight_test COMMAND tunnel_flight_test)
@@ -305,7 +293,7 @@ add_executable(audio_test tests/audio_test.c)
 target_link_libraries(audio_test PRIVATE tvdata PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME audio_test COMMAND audio_test)
 
-foreach(target terrain_viewer flight_test gpu_scene_test cinematic_test fighter_test tank_test
+foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
                effects_test route_test notice_test audio_test)
     target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
 endforeach()

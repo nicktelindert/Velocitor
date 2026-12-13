@@ -56,12 +56,14 @@ Your aircraft moves forward automatically.
 | F5 / F6 | Step the texture scaling down / up (1x, 2x, 4x, 6x) |
 | F7 | Switch rounded / original terrain |
 | Esc | Open the return-to-menu confirmation |
-| Q | Quit immediately during flight |
 
 You can also find the controls under **Instructions** or **Options > Controls**.
 Follow the highlighted navigation marker and mission messages to find your
 objectives. Keep an eye on shields, ammunition and afterburner fuel.
 If your shields run out, **Game Over** lets you retry the level.
+
+## Enemy AI is feature complete
+Fixed all enemy ai and animations and everything should work as expected.
 
 ##  Wide screen HUD
 
@@ -75,7 +77,13 @@ A stretch option is available. You can however upscale it but i made it less fro
 The **Options > Textures** switch (Original / AI upscaling) applies the optional
 AI upscale to the level textures as well.
 
-**Warning, the AI upscaling for textures is experimental, i am still working on improving it and experimenting which model works best** 
+AI upscaling should work correctly out of the box now
+
+## Rewritten rendering system
+
+The rendering system is rewritten to support higher quality textures.
+I also added a modern lighting system and shadowing system which looks great on the original textures as on the upscaled ones.
+We now have reflections and real terrain roughness, the DOS game was originally not made for this so some parts might not look perfect.
 
 ## Added MSAA and Anisotropic texture filtering
 Instead of relying on upscaling i decided to add MSAA and Anisotropic texture filtering.
@@ -89,7 +97,9 @@ Way higher FPS
 
 ## Multiplatform
 
-Linux and Windows are support. macOS can be build manually. ***Github actions is too unreliable for macOS building**
+Linux and Windows are supported. **macOS support was removed**: the Metal/MSL shader path,
+the local app-bundle script and the CI attempts cost too much for what it delivered.
+The renderer is Vulkan (SPIR-V) only.
 
 ## Work in progress
 

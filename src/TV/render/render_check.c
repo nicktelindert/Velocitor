@@ -75,7 +75,7 @@ int tv_tunnel_scene_load(TvTunnelScene *scene, const char *path, const char *lev
         if (!model || model->scale <= 0) {
             fprintf(stderr, "Missing tunnel object model %zu in %s\n", n, name); goto fail;
         }
-        tv_fighter_init_tunnel(&scene->fighters[n], obj, def);
+        tv_fighter_init_tunnel(&scene->fighters[n], obj, def, &scene->flight.tunnel);
         if (!tv_tank_init(&scene->tanks[n], obj, def, NULL, model)) goto fail;
         tv_weapon_target_bounds(&scene->targets[n], model, def->logic);
     }
@@ -121,6 +121,11 @@ int tv_update_weapon_targets(TvWeaponTarget *targets, const TvObjects *objects,
             const TvModel *wreck = tv_model_scene_wreck(models, obj->definition);
             if (!wreck) return 0;
             tv_weapon_target_bounds(&targets[i], wreck, def->logic);
+        } else if (models && obj->strength > 0) {
+            const TvModel *base = tv_model_scene_model(models, obj->definition);
+            const TvModel *current = tv_model_scene_current(models, obj->definition);
+            if (current && (current != targets[i].body_model || current != base))
+                tv_weapon_target_bounds(&targets[i], current, def->logic);
         }
         targets[i].x = pose ? pose->x : tv_world_offset_to_map(obj->x, def->offset_x);
         targets[i].z = pose ? pose->z : tv_world_offset_to_map(obj->z, def->offset_z);
@@ -164,7 +169,7 @@ static int terrain_near_plane_grazed(const TvTerrain *terrain, const TvFlightCam
 }
 
 int tv_check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
-                         SDL_Texture *textures, SDL_Texture *sky,
+                         const TvTerrainAtlas *atlas, SDL_Texture *sky,
                          const TvFlightCamera *spawn, const char *output)
 {
     TvObjects objects = {0};
@@ -198,7 +203,7 @@ int tv_check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
         int grazed = terrain_near_plane_grazed(terrain, &camera, tv_flight_projection(&camera));
         for (int cached_mode = 0; cached_mode < 2; ++cached_mode) {
             if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
-                || !tv_flight_draw_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL,
+                || !tv_flight_draw_view(renderer, terrain, atlas, sky, NULL, &objects, NULL, NULL,
                     &pickups, &camera, NULL, NULL, &shots, 0, &camera, NULL, 0,
                     TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, cached_mode)
                 || !tv_render_read_rgba(renderer, NULL, cached_mode ? cached : reference, camera.width * 4))
@@ -247,7 +252,7 @@ static int refresh_check_terrain(TvTerrain *terrain, int smooth)
     return tv_terrain_smooth(terrain);
 }
 
-int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture *textures,
+int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, const TvTerrainAtlas *atlas,
                             SDL_Texture *sky, TvTunnelFlight *tunnel, int gpu_terrain)
 {
     TvObjects objects = {0};
@@ -287,8 +292,8 @@ int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Text
         memset(terrain->heights, 0, sizeof(terrain->heights));
         if (test == 1 || test == 2) memset(terrain->heights + (test == 1 ? 2 : 5) * 256, 128, 256);
         if (!refresh_check_terrain(terrain, saved_smooth_enabled)) goto done;
-        if (gpu_terrain && !tv_upload_gpu_terrain(tv_gpu_scene_get(renderer), terrain, textures)) goto done;
-        if (!tv_flight_draw_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
+        if (gpu_terrain && !tv_upload_gpu_terrain(tv_gpu_scene_get(renderer), terrain, atlas)) goto done;
+        if (!tv_flight_draw_view(renderer, terrain, atlas, sky, NULL, &objects, NULL, NULL, &pickups,
                                &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1,
                                tv_draw_surface_tunnel_mouths, &mouths, NULL, NULL, gpu_terrain)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
@@ -307,7 +312,7 @@ int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Text
         size_t colored = 0;
         memset(terrain->heights, test == 2 ? 255 : 240, sizeof(terrain->heights));
         if (!refresh_check_terrain(terrain, saved_smooth_enabled)) goto done;
-        if (!tv_flight_draw_view(renderer, terrain, textures, sky, NULL, &objects, NULL, NULL, &pickups,
+        if (!tv_flight_draw_view(renderer, terrain, atlas, sky, NULL, &objects, NULL, NULL, &pickups,
                                &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_CAVE, -1,
                                NULL, NULL, NULL, NULL, 0)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;
@@ -336,6 +341,12 @@ int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Text
             || !tv_update_weapon_targets(&target, &boss, NULL, NULL, terrain, NULL, -1)
             || fabs(target.y - tv_terrain_height(terrain, 0, 0)) > 1e-9) {
             fprintf(stderr, "Cave boss render and target heights disagree\n"); goto done;
+        }
+        def.logic = 34;
+        pose = tv_world_object_pose(terrain, &boss, NULL, NULL, 0, 0, &scratch);
+        if (!pose || fabs(pose->y - tv_cave_ceiling(terrain, 0, 0)) > 1e-9
+            || fabs(pose->pitch + 3.141592653589793) > 1e-9) {
+            fprintf(stderr, "Cave logic 34 ceiling hitzone orientation mismatch\n"); goto done;
         }
     }
     if (gpu_terrain && !cached_checks) {
@@ -368,6 +379,8 @@ int tv_check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
     TvTerrain *terrain = malloc(sizeof(*terrain));
     SDL_Surface *surface = NULL;
     SDL_Texture *background = NULL;
+    TvTerrainAtlas atlas;
+    memset(&atlas, 0, sizeof(atlas));
     unsigned char *reference = NULL, *pixels = NULL, *background_pixels = NULL;
     size_t bytes, definition = 0;
     double largest = 0;
@@ -409,6 +422,11 @@ int tv_check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         goto done;
     background = tv_gpu_texture_from_surface(renderer, surface);
     if (!background) goto done;
+    /* The background as a single-split atlas: one marker texture of one
+       column x one fog row of plain 64-texel cells, exactly what the view
+       and the GPU upload expect of an atlas. */
+    tv_flight_atlas_from_texture(&atlas, background, 1, 1, TV_TILE_SIZE);
+    if (!atlas.splits) goto done;
     bytes = (size_t)width * height * 4;
     reference = malloc(bytes); pixels = malloc(bytes); background_pixels = malloc(bytes);
     if (!reference || !pixels || !background_pixels) {
@@ -440,7 +458,7 @@ int tv_check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
         }
         if (!refresh_check_terrain(terrain, source->smooth_enabled)) goto done;
         if (gpu_terrain && (test == 0 || test >= 16)
-            && !tv_upload_gpu_terrain(tv_gpu_scene_get(renderer), terrain, background)) goto done;
+            && !tv_upload_gpu_terrain(tv_gpu_scene_get(renderer), terrain, &atlas)) goto done;
         pose = (TvFighter){.enabled = 1, .x = ship.x, .y = ship.y, .z = ship.z,
                            .yaw = ship.yaw};
         if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) goto done;
@@ -449,10 +467,10 @@ int tv_check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,
                 goto done;
         } else if (!tv_model_scene_draw_player(models, renderer, terrain, &ship, &eye)) goto done;
         if (!tv_render_read_rgba(renderer, NULL, reference, width * 4)
-            || !tv_flight_draw_view(renderer, terrain, background, background, models, &empty,
+            || !tv_flight_draw_view(renderer, terrain, &atlas, background, models, &empty,
                 NULL, NULL, &pickups, &ship, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, gpu_terrain)
             || !tv_render_read_rgba(renderer, NULL, background_pixels, width * 4)
-            || !tv_flight_draw_view(renderer, terrain, background, background, models, kind ? &single : &empty,
+            || !tv_flight_draw_view(renderer, terrain, &atlas, background, models, kind ? &single : &empty,
                 NULL, NULL, &pickups, &ship, kind ? &pose : NULL, NULL, &shots, 0, &eye,
                 NULL, !kind, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, gpu_terrain)
             || !tv_render_read_rgba(renderer, NULL, pixels, width * 4)) goto done;

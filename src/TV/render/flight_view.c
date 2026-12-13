@@ -20,12 +20,7 @@ static int ambient_occlusion = 1;
    (0 = off). The filtering softens the textures and is opt-in: the default
    keeps the pixel-exact original look. */
 static int filter_msaa, filter_anisotropy;
-/* F8 turns the slope UV correction on or off. It is separate from the
-   terrain smoothing (F7) and from the GPU terrain buffer (F9). */
-static int terrain_uv_correction = 1;
 
-void tv_flight_view_toggle_uv_correction(void) { terrain_uv_correction = !terrain_uv_correction; }
-int tv_flight_view_uv_correction(void) { return terrain_uv_correction; }
 void tv_flight_view_set_ambient_occlusion(int enable) { ambient_occlusion = enable; }
 void tv_flight_view_set_filter(int msaa_samples, int anisotropy)
 {
@@ -55,11 +50,16 @@ const TvFighter *tv_world_object_pose(const TvTerrain *terrain, const TvObjects 
     const TvObjectDefinition *def = &objects->definitions[obj->definition];
     if (fighters && fighters[index].enabled) return &fighters[index];
     if (tanks && tanks[index].pose.enabled) return &tanks[index].pose;
-    if (index == (size_t)cave_boss && def->logic == 0x1f) {
+    if ((index == (size_t)cave_boss && def->logic == 0x1f)
+        || (cave_boss >= 0 && def->logic == 34)) {
         double x = tv_world_to_map(obj->x), z = tv_world_to_map(obj->z);
+        /* GAME.EXE 0x289f5 (logic 34, MCORE ceiling hitzones): hang upside down
+           from the cave ceiling (pitch = -0x8000 = -pi) so the [0, +0.143] mesh
+           protrudes downward into the room instead of sitting inside solid rock. */
         *scratch = (TvFighter){.enabled = 1, .x = tv_world_offset_to_map(obj->x, def->offset_x),
             .y = tv_cave_ceiling(terrain, x, z), .z = tv_world_offset_to_map(obj->z, def->offset_z),
-            .yaw = obj->yaw * (6.283185307179586 / 65536.0)};
+            .yaw = obj->yaw * (6.283185307179586 / 65536.0),
+            .pitch = def->logic == 34 ? -3.141592653589793 : 0.0};
         return scratch;
     }
     return NULL;
@@ -106,88 +106,181 @@ int tv_flight_surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *
 
 enum { TERRAIN_GPU_VERTICES_PER_TILE = TV_TERRAIN_SUBDIVISIONS * TV_TERRAIN_SUBDIVISIONS * 6 };
 
-/* Slope-corrected tile coordinate for one axis: a surface gradient g
-   stretches the rendered geometry by sqrt(1 + g*g) per map unit, so the
-   tile coordinate scales by the same factor about the cell centre to keep
-   the texel density constant, clamped to the tile. Flat ground keeps the
-   original mapping, while steep walls compress the texture instead of
-   stretching it. The stretch saturates at SLOPE_UV_STRETCH_MAX so the
-   clamped edge bands stay a minority of the tile on the steepest cliffs. */
-#define SLOPE_UV_STRETCH_MAX 2.0f
-
-static float slope_tile_coordinate(float t, double gradient, int natural)
+static float sample_height_grid(const float *grid, unsigned size, float fx, float fz)
 {
-    float stretch, scaled;
-    /* The correction only applies to natural ground: constructed tiles
-       such as walls keep their original texture mapping. */
-    if (!terrain_uv_correction || !natural) return t;
-    stretch = sqrtf(1.0f + (float)gradient * (float)gradient);
-    if (stretch > SLOPE_UV_STRETCH_MAX) stretch = SLOPE_UV_STRETCH_MAX;
-    scaled = 0.5f + (t - 0.5f) * stretch;
-    return scaled < 0 ? 0 : scaled > 1 ? 1 : scaled;
+    float wx = fx - floorf(fx / (float)size) * (float)size;
+    float wz = fz - floorf(fz / (float)size) * (float)size;
+    unsigned x0 = (unsigned)wx % size;
+    unsigned z0 = (unsigned)wz % size;
+    unsigned x1 = (x0 + 1u) % size;
+    unsigned z1 = (z0 + 1u) % size;
+    float tx = wx - floorf(wx);
+    float tz = wz - floorf(wz);
+    float h00 = grid[(size_t)z0 * size + x0];
+    float h10 = grid[(size_t)z0 * size + x1];
+    float h01 = grid[(size_t)z1 * size + x0];
+    float h11 = grid[(size_t)z1 * size + x1];
+    float hx0 = h00 + (h10 - h00) * tx;
+    float hx1 = h01 + (h11 - h01) * tx;
+    return hx0 + (hx1 - hx0) * tz;
 }
 
-int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, SDL_Texture *textures)
+/* Precomputes soft mountain sun visibility [0..1] across the periodic terrain
+   heightfield along the outdoor sun direction (-0.48, 0.80, 0.36). */
+static float *build_terrain_shadow_grid(const float *hgrid, unsigned size, unsigned sh_size)
+{
+    float *shadow = malloc((size_t)sh_size * sh_size * sizeof(*shadow));
+    if (!shadow) return NULL;
+    const float ux = -0.80f;
+    const float uz = 0.60f;
+    const float rise = 0.80f / 0.60f;
+    const float grid_per_tile = (float)TV_TERRAIN_SUBDIVISIONS;
+    const float scale = (float)size / (float)sh_size;
+    for (unsigned sz = 0; sz < sh_size; ++sz) {
+        const float gz = (float)sz * scale;
+        for (unsigned sx = 0; sx < sh_size; ++sx) {
+            const float gx = (float)sx * scale;
+            const float base_h = sample_height_grid(hgrid, size, gx, gz);
+            float vis = 1.0f;
+            for (int step = 1; step <= 28; ++step) {
+                const float dist = (float)step * 0.30f;
+                const float ray_h = base_h + rise * dist;
+                if (ray_h > 8.2f) break;
+                const float sample_h = sample_height_grid(hgrid, size,
+                    gx + ux * dist * grid_per_tile,
+                    gz + uz * dist * grid_per_tile);
+                const float occl = sample_h - ray_h;
+                if (occl > 0.0f) {
+                    const float softness = 0.16f + dist * 0.07f;
+                    const float v = 1.0f - occl / softness;
+                    if (v <= 0.0f) { vis = 0.0f; break; }
+                    if (v < vis) vis = v;
+                }
+            }
+            shadow[(size_t)sz * sh_size + sx] = vis;
+        }
+    }
+    return shadow;
+}
+
+int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvTerrainAtlas *atlas)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
+    const unsigned sh_size = size / 2;
     const size_t count = (size_t)TV_MAP_SIZE * TV_MAP_SIZE * TERRAIN_GPU_VERTICES_PER_TILE;
     TvGpuTerrainVertex *vertices = malloc(count * sizeof(*vertices));
+    float *temp_heights = NULL;
+    const float *hgrid = NULL;
+    float *shadow_grid = NULL;
     size_t index = 0;
-    float width, height;
     int ok = 0;
     if (!vertices) { fprintf(stderr, "Cannot allocate terrain vertex buffer\n"); return 0; }
-    if (!terrain->smooth_heights || !SDL_GetTextureSize(textures, &width, &height) || width < TV_TILE_SIZE) {
-        fprintf(stderr, "Cannot prepare GPU terrain: %s\n", SDL_GetError()); goto done;
+    if (!terrain->smooth_heights || !atlas
+        || (!atlas->array_texture && !atlas->splits) || atlas->cell < TV_TILE_SIZE) {
+        fprintf(stderr, "Cannot prepare GPU terrain: no terrain atlas\n"); goto done;
     }
-    unsigned columns = (unsigned)width / (unsigned)tv_terrain_atlas_cell();
+    if (terrain->smooth_enabled) {
+        hgrid = terrain->smooth_heights;
+    } else {
+        temp_heights = malloc((size_t)size * size * sizeof(*temp_heights));
+        if (temp_heights) {
+            for (unsigned gz = 0; gz < size; ++gz)
+                for (unsigned gx = 0; gx < size; ++gx)
+                    temp_heights[(size_t)gz * size + gx] =
+                        (float)tv_terrain_height(terrain, gx / (double)TV_TERRAIN_SUBDIVISIONS,
+                                                 gz / (double)TV_TERRAIN_SUBDIVISIONS);
+            hgrid = temp_heights;
+        } else {
+            hgrid = terrain->smooth_heights;
+        }
+    }
+    shadow_grid = build_terrain_shadow_grid(hgrid, size, sh_size);
+    const int use_array = atlas->array_texture != NULL;
+    const int columns = atlas->columns;
+    const int fog_levels = atlas->fog_levels > 0 ? atlas->fog_levels : TV_FOG_LEVELS;
+    const float cell = atlas->cell;
+    const float half_sub = 0.5f * (float)TV_TERRAIN_SUBDIVISIONS;
     for (unsigned z = 0; z < TV_MAP_SIZE; ++z) for (unsigned x = 0; x < TV_MAP_SIZE; ++x) {
         TvFlightVertex grid[TV_TERRAIN_SUBDIVISIONS + 1][TV_TERRAIN_SUBDIVISIONS + 1];
-        unsigned tex = terrain->tiles[z * TV_MAP_SIZE + x];
-        int natural = tv_terrain_tile_natural(terrain, tex);
+        float norm_shadow[TV_TERRAIN_SUBDIVISIONS + 1][TV_TERRAIN_SUBDIVISIONS + 1][4];
+        const unsigned tex = terrain->tiles[z * TV_MAP_SIZE + x];
+        int local_column = 0, local_row = 0;
+        float split_width = 0, split_height = 0;
+        if (use_array) {
+            if (tex >= (unsigned)atlas->array_layers) {
+                fprintf(stderr, "Cannot prepare GPU terrain: tile texture %u outside the 2D array\n", tex);
+                goto done;
+            }
+        } else {
+            const int tex_column = (int)(tex % (unsigned)columns);
+            const int tex_fog_row = (int)(tex / (unsigned)columns) * fog_levels;
+            /* The tile's own split: every vertex of this tile maps inside it,
+               so the local cell position is resolved once per tile. */
+            if (!tv_flight_atlas_split(atlas, tex_column, tex_fog_row,
+                                        &local_column, &local_row,
+                                        &split_width, &split_height)) {
+                fprintf(stderr, "Cannot prepare GPU terrain: tile texture %u outside the atlas\n", tex);
+                goto done;
+            }
+        }
         for (unsigned j = 0; j <= TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k <= TV_TERRAIN_SUBDIVISIONS; ++k) {
                 unsigned gx = (x * TV_TERRAIN_SUBDIVISIONS + k) % size;
                 unsigned gz = (z * TV_TERRAIN_SUBDIVISIONS + j) % size;
                 float u = j / (float)TV_TERRAIN_SUBDIVISIONS, v = k / (float)TV_TERRAIN_SUBDIVISIONS;
-                double dx, dz;
-                /* The u axis follows world z and the v axis world x; each
-                   stretches with the height gradient along its own axis. */
-                tv_terrain_gradient(terrain, x + v, z + u, &dx, &dz);
-                /* With the terrain smoothing off (F7) the buffer follows the
-                   original surface instead of the smoothed heights. */
-                float ground = terrain->smooth_enabled ? terrain->smooth_heights[(size_t)gz * size + gx]
-                    : (float)tv_terrain_height(terrain, x + v, z + u);
+                float ground = hgrid[(size_t)gz * size + gx];
+                unsigned gxL = (gx + size - 1u) % size, gxR = (gx + 1u) % size;
+                unsigned gzD = (gz + size - 1u) % size, gzU = (gz + 1u) % size;
+                float dhdx = (hgrid[(size_t)gz * size + gxR] - hgrid[(size_t)gz * size + gxL]) * half_sub;
+                float dhdz = (hgrid[(size_t)gzU * size + gx] - hgrid[(size_t)gzD * size + gx]) * half_sub;
+                float nx = -dhdx, ny = 1.0f, nz = -dhdz;
+                float inv_len = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
+                float vis = shadow_grid
+                    ? sample_height_grid(shadow_grid, sh_size, gx * 0.5f, gz * 0.5f)
+                    : 1.0f;
                 grid[j][k] = (TvFlightVertex){x + v, ground, z + u,
-                    tv_flight_atlas_u(slope_tile_coordinate(u, dz, natural), tex, columns,
-                                      tv_terrain_atlas_cell(), width),
-                    tv_flight_atlas_v(slope_tile_coordinate(v, dx, natural), tex, 0, columns,
-                                      tv_terrain_atlas_cell(), height)};
+                    use_array ? u : tv_flight_atlas_uv(u, (float)local_column * cell, cell, split_width),
+                    use_array ? v : tv_flight_atlas_uv(v, (float)local_row * cell, cell, split_height)};
+                norm_shadow[j][k][0] = nx * inv_len;
+                norm_shadow[j][k][1] = ny * inv_len;
+                norm_shadow[j][k][2] = nz * inv_len;
+                norm_shadow[j][k][3] = vis;
             }
         for (unsigned j = 0; j < TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k < TV_TERRAIN_SUBDIVISIONS; ++k) {
-                TvFlightVertex triangles[2][3] = {
-                    {grid[j][k], grid[j][k + 1], grid[j + 1][k]},
-                    {grid[j][k + 1], grid[j + 1][k + 1], grid[j + 1][k]}
-                };
+                static const unsigned tri_j[2][3] = {{0, 0, 1}, {0, 1, 1}};
+                static const unsigned tri_k[2][3] = {{0, 1, 0}, {1, 1, 0}};
                 for (unsigned t = 0; t < 2; ++t) {
-                    TvFlightVertex normal[3] = {triangles[t][0], triangles[t][2], triangles[t][1]};
+                    TvFlightVertex tri[3] = {
+                        grid[j + tri_j[t][0]][k + tri_k[t][0]],
+                        grid[j + tri_j[t][1]][k + tri_k[t][1]],
+                        grid[j + tri_j[t][2]][k + tri_k[t][2]]
+                    };
+                    TvFlightVertex normal[3] = {tri[0], tri[2], tri[1]};
                     SDL_Color color = tv_flight_light_color(&terrain->light, normal, (SDL_Color){255, 255, 255, 255}, 0);
                     for (unsigned v = 0; v < 3; ++v) {
-                        const TvFlightVertex *p = &triangles[t][v];
-                        vertices[index++] = (TvGpuTerrainVertex){{p->x, p->y, p->z}, {p->u, p->v},
-                                                                 {color.r, color.g, color.b, color.a}};
+                        const unsigned vj = j + tri_j[t][v], vk = k + tri_k[t][v];
+                        const TvFlightVertex *p = &grid[vj][vk];
+                        const float *ns = norm_shadow[vj][vk];
+                        vertices[index++] = (TvGpuTerrainVertex){
+                            {p->x, p->y, p->z}, {p->u, p->v, use_array ? (float)tex : 0.f},
+                            {color.r, color.g, color.b, color.a},
+                            {ns[0], ns[1], ns[2], ns[3]}
+                        };
                     }
                 }
             }
     }
     ok = tv_gpu_scene_terrain_upload(scene, vertices, count);
 done:
+    free(shadow_grid);
+    free(temp_heights);
     free(vertices);
     return ok;
 }
 
 int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
-                        SDL_Texture *textures, SDL_Texture *sky,
+                        const TvTerrainAtlas *atlas, SDL_Texture *sky,
                         TvModelScene *models, const TvObjects *objects,
                         TvModelScene *pickup_models, const TvObjects *pickup_objects,
                         const TvPickups *pickups, const TvFlightCamera *player,
@@ -199,7 +292,8 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                         const TvPlayerWeapon *weapon, TvEffects *effects, int gpu_terrain)
 {
     TvFlightCamera view = eye ? *eye : third_person ? tv_flight_chase_camera(player) : *player;
-    view.light = space == TV_SPACE_CAVE ? NULL : &terrain->light;
+    TvOutdoorLight cave_light = {0};
+    view.light = space == TV_SPACE_CAVE ? &cave_light : &terrain->light;
     const TvFlightCamera *camera = &view;
     TvFlightDrawItem *items = NULL;
     TvFlightBatch batch;
@@ -244,8 +338,138 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvGpuFog fog = tv_flight_atmosphere(&view, terrain);
         if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
     }
-    if (!tv_flight_batch_init(&batch, renderer, textures)) return 0;
-    batch.texture_cell = tv_terrain_atlas_cell();
+    if (view.gpu) {
+        TvGpuFog basis = tv_flight_atmosphere(&view, terrain);
+        const float *r = basis.right_height;
+        const float *u = basis.up_falloff;
+        const float *f = basis.forward_haze;
+        /* Fixed world-space unit sun vector matching tv_flight_light_color. */
+        const float sx_w = -0.48f, sy_w = 0.80f, sz_w = 0.36f;
+        const int outdoor = space != TV_SPACE_CAVE && terrain->light.enabled;
+        const char *flip_env = getenv("TV_PBR_NORMAL_FLIP_Y");
+        const float normal_y_sign = (flip_env && !strcmp(flip_env, "1")) ? -1.0f : 1.0f;
+        TvGpuPbrMaps maps = {
+            atlas ? atlas->normal_array : NULL,
+            atlas ? atlas->roughness_array : NULL,
+            atlas ? atlas->height_array : NULL
+        };
+        TvGpuPbrLight pbr_light = {
+            .sun_view = {
+                sx_w * r[0] + sy_w * r[1] + sz_w * r[2],
+                sx_w * u[0] + sy_w * u[1] + sz_w * u[2],
+                sx_w * f[0] + sy_w * f[1] + sz_w * f[2],
+                outdoor ? (float)terrain->light.sunlight : 0.0f
+            },
+            .up_view = {r[1], u[1], f[1], outdoor ? 1.0f : 0.0f},
+            .sky_color = {
+                (float)terrain->light.sky[0],
+                (float)terrain->light.sky[1],
+                (float)terrain->light.sky[2],
+                normal_y_sign
+            },
+            .ground_color = {
+                (float)terrain->light.ground[0],
+                (float)terrain->light.ground[1],
+                (float)terrain->light.ground[2],
+                0.0f
+            }
+        };
+        if (!tv_gpu_scene_pbr(view.gpu, &maps, &pbr_light)) return 0;
+    }
+    if (view.gpu) {
+        /* Collect the most visually impactful dynamic point lights (explosions,
+           player/enemy projectiles, and ship thruster/headlamp) in view space. */
+        TvGpuFog basis = tv_flight_atmosphere(&view, terrain);
+        const float *r = basis.right_height;
+        const float *u = basis.up_falloff;
+        const float *f = basis.forward_haze;
+        TvGpuPointLight picked[TV_GPU_MAX_LIGHTS];
+        float scores[TV_GPU_MAX_LIGHTS];
+        size_t picked_count = 0;
+
+        #define PUSH_WORLD_LIGHT(wx, wy, wz, rad, lr, lg, lb, li) do { \
+            if ((li) > 0.02f && (rad) > 0.1f) { \
+                double _dx = (wx) - camera->x; \
+                double _dy = (wy) - camera->y; \
+                double _dz = (wz) - camera->z; \
+                if (space != TV_SPACE_CAVE) { \
+                    _dx -= floor((_dx + 128.0) / 256.0) * 256.0; \
+                    _dz -= floor((_dz + 128.0) / 256.0) * 256.0; \
+                } \
+                float _vx = (float)(_dx * r[0] + _dy * r[1] + _dz * r[2]); \
+                float _vy = (float)(_dx * u[0] + _dy * u[1] + _dz * u[2]); \
+                float _vz = (float)(_dx * f[0] + _dy * f[1] + _dz * f[2]); \
+                float _d2 = _vx * _vx + _vy * _vy + _vz * _vz; \
+                float _maxd = (rad) + 28.0f; \
+                if (_vz > -(rad) && _d2 < _maxd * _maxd) { \
+                    float _sc = (li) / (0.25f + _d2 / ((rad) * (rad))); \
+                    TvGpuPointLight _pl = {{_vx, _vy, _vz, (rad)}, {(lr), (lg), (lb), (li)}}; \
+                    if (picked_count < TV_GPU_MAX_LIGHTS) { \
+                        picked[picked_count] = _pl; \
+                        scores[picked_count] = _sc; \
+                        ++picked_count; \
+                    } else { \
+                        size_t _worst = 0; \
+                        for (size_t _k = 1; _k < TV_GPU_MAX_LIGHTS; ++_k) \
+                            if (scores[_k] < scores[_worst]) _worst = _k; \
+                        if (_sc > scores[_worst]) { \
+                            picked[_worst] = _pl; \
+                            scores[_worst] = _sc; \
+                        } \
+                    } \
+                } \
+            } \
+        } while (0)
+
+        if (effects) {
+            TvEffectLight elights[16];
+            size_t ecount = tv_effects_collect_lights(effects, elights, 16);
+            for (size_t ei = 0; ei < ecount; ++ei)
+                PUSH_WORLD_LIGHT(elights[ei].x, elights[ei].y, elights[ei].z,
+                                 elights[ei].radius, elights[ei].r, elights[ei].g,
+                                 elights[ei].b, elights[ei].intensity);
+        }
+        if (weapon) {
+            for (size_t wi = 0; wi < TV_PLAYER_SHOT_LIMIT; ++wi) {
+                const TvPlayerShot *s = &weapon->shots[wi];
+                if (!s->active) continue;
+                float lr = 0.28f, lg = 0.80f, lb = 1.0f, rad = 3.2f, li = 1.15f;
+                if (s->gun == TV_GUN_ION || s->ion) {
+                    lr = 0.48f; lg = 0.52f; lb = 1.0f; rad = 3.8f; li = 1.45f;
+                } else if (s->gun == TV_GUN_SWT || s->gun == TV_GUN_DAM) {
+                    lr = 1.0f; lg = 0.88f; lb = 0.55f; rad = 5.5f; li = 2.0f;
+                } else if (s->gun != TV_GUN_PAC) {
+                    lr = 1.0f; lg = 0.58f; lb = 0.18f; rad = 3.8f; li = 1.35f;
+                }
+                PUSH_WORLD_LIGHT(s->x, s->y, s->z, rad, lr, lg, lb, li);
+            }
+        }
+        if (shots && shots->shots) {
+            for (size_t si = 0; si < shots->count; ++si) {
+                const TvFighterShot *s = &shots->shots[si];
+                if (!s->active) continue;
+                PUSH_WORLD_LIGHT(s->x, s->y, s->z, 3.2f, 1.0f, 0.30f, 0.15f, 1.1f);
+            }
+        }
+        if (player) {
+            double cy = cos(player->yaw), sy = sin(player->yaw);
+            double cp = cos(player->pitch), sp = sin(player->pitch);
+            if (space == TV_SPACE_CAVE) {
+                /* Forward warm ship searchlight in caves (both 1st and 3rd person). */
+                PUSH_WORLD_LIGHT(player->x + sy * cp * 1.1, player->y + sp * 1.1,
+                                 player->z + cy * cp * 1.1, 12.0f, 1.0f, 0.94f, 0.84f, 1.65f);
+            } else if (ship_visible) {
+                /* Subtle cool-blue engine glow just behind the ship when skimming terrain. */
+                PUSH_WORLD_LIGHT(player->x - sy * cp * 0.45, player->y - sp * 0.45 - 0.1,
+                                 player->z - cy * cp * 0.45, 2.8f, 0.35f, 0.65f, 1.0f, 0.75f);
+            }
+        }
+        #undef PUSH_WORLD_LIGHT
+
+        if (picked_count > 0 && !tv_gpu_scene_lights(view.gpu, picked, picked_count)) return 0;
+    }
+    if (!tv_flight_batch_init_terrain(&batch, renderer, atlas)) return 0;
+    batch.texture_cell = atlas ? atlas->cell : 0;
     if (space == TV_SPACE_CAVE) {
         if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) return 0;
     } else if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
@@ -275,10 +499,26 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     tx = (unsigned)(cx + dx) & 255;
                     tz = (unsigned)(cz + dz) & 255;
                     if (tv_flight_sphere_visible(camera, cx + dx + .5, middle, cz + dz + .5,
-                                                 hypot(middle, sqrt(.5)))
-                        && !tv_gpu_scene_terrain_tile(view.gpu, tv_texture_resolve(textures),
-                                                       tz * TV_MAP_SIZE + tx,
-                                                       TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                                                  hypot(middle, sqrt(.5)))) {
+                        if (atlas->array_texture) {
+                            if (!tv_gpu_scene_terrain_tile_array(view.gpu, atlas->array_texture,
+                                                                 tz * TV_MAP_SIZE + tx,
+                                                                 TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                        } else {
+                            /* The tile's texture resolves to its split before the
+                               bind: one texture index, one split per tile. */
+                            const unsigned tex = terrain->tiles[tz * TV_MAP_SIZE + tx];
+                            const int fog_levels = atlas->fog_levels > 0 ? atlas->fog_levels : TV_FOG_LEVELS;
+                            SDL_Texture *split = tv_flight_atlas_split(atlas,
+                                (int)(tex % (unsigned)atlas->columns),
+                                (int)((tex / (unsigned)atlas->columns) * (unsigned)fog_levels),
+                                NULL, NULL, NULL, NULL);
+                            if (!split) { fprintf(stderr, "Cannot bind the GPU terrain split\n"); goto done; }
+                            if (!tv_gpu_scene_terrain_tile(view.gpu, split,
+                                                           tz * TV_MAP_SIZE + tx,
+                                                           TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                        }
+                    }
                 }
     }
     for (z = (int)floor(camera->z) - range; z <= (int)floor(camera->z) + range; ++z) {
@@ -410,17 +650,14 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         unsigned tex = terrain->tiles[tz * 256 + tx];
-        int natural_tile = tv_terrain_tile_natural(terrain, tex);
         if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
             if (terrain->smooth_enabled) {
                 enum { N = TV_TERRAIN_SUBDIVISIONS };
                 TvFlightVertex grid[N + 1][N + 1];
                 for (int j = 0; j <= N; ++j) for (int k = 0; k <= N; ++k) {
-                    double x = x0 + k / (double)N, z = z0 + j / (double)N, dx, dz;
-                    tv_terrain_gradient(terrain, x, z, &dx, &dz);
+                    double x = x0 + k / (double)N, z = z0 + j / (double)N;
                     grid[j][k] = (TvFlightVertex){x, tv_terrain_height(terrain, x, z), z,
-                                                   slope_tile_coordinate(j / (float)N, dz, natural_tile),
-                                                   slope_tile_coordinate(k / (float)N, dx, natural_tile)};
+                                                  j / (float)N, k / (float)N};
                 }
                 for (int j = 0; j < N; ++j) for (int k = 0; k < N; ++k) {
                     TvFlightVertex p = grid[j][k], q = grid[j][k + 1];
@@ -487,14 +724,14 @@ done:
 }
 
 int tv_flight_draw(SDL_Renderer *renderer, const TvTerrain *terrain,
-                   SDL_Texture *textures, SDL_Texture *sky,
+                   const TvTerrainAtlas *atlas, SDL_Texture *sky,
                    TvModelScene *models, const TvObjects *objects,
                    TvModelScene *pickup_models, const TvObjects *pickup_objects,
                    const TvPickups *pickups, const TvFlightCamera *player,
                    const TvFighter *fighters, const TvTank *tanks,
                    const TvEnemyShots *shots, int third_person)
 {
-    return tv_flight_draw_view(renderer, terrain, textures, sky, models, objects, pickup_models,
+    return tv_flight_draw_view(renderer, terrain, atlas, sky, models, objects, pickup_models,
         pickup_objects, pickups, player, fighters, tanks, shots, third_person, NULL, NULL, third_person == 1,
         TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, tv_gpu_scene_has_terrain(tv_gpu_scene_get(renderer)));
 }

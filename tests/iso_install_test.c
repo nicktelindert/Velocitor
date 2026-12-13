@@ -1,6 +1,7 @@
 /* The ISO9660 reader and the install flow (bug list feature 2): a tiny
    image is built at runtime, its TVINST tree is listed and extracted, and
    the folder source copies into a scratch data root. */
+#define _POSIX_C_SOURCE 200809L
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "../../src/TV/install.h"

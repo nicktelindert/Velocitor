@@ -63,10 +63,10 @@ int tv_update_weapon_targets(TvWeaponTarget *targets, const TvObjects *objects,
 /* --check-terrain-buffer: the cached GPU terrain buffer against the sliced
    CPU path over 21 views, with a near-plane graze exemption. */
 int tv_check_gpu_terrain(SDL_Renderer *renderer, const TvTerrain *terrain,
-                         SDL_Texture *textures, SDL_Texture *sky,
+                         const TvTerrainAtlas *atlas, SDL_Texture *sky,
                          const TvFlightCamera *spawn, const char *output);
 /* --check-portals: the tunnel mouth occlusion by foreground terrain. */
-int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture *textures,
+int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, const TvTerrainAtlas *atlas,
                             SDL_Texture *sky, TvTunnelFlight *tunnel, int gpu_terrain);
 /* --check-models: the surface model occlusion by terrain tile boundaries. */
 int tv_check_surface_models(SDL_Renderer *renderer, const TvTerrain *source,

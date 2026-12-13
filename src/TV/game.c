@@ -129,6 +129,26 @@ typedef struct {
     int third_person;
 } TunnelDrawContext;
 
+static const TvFighter *tunnel_object_pose(const TvObjects *objects, const TvFighter *fighters,
+                                           const TvTank *tanks, size_t index, TvFighter *scratch)
+{
+    const TvObject *obj = &objects->objects[index];
+    const TvObjectDefinition *def = &objects->definitions[obj->definition];
+    if (obj->strength <= 0) return NULL;
+    if (tanks && tanks[index].pose.enabled) return &tanks[index].pose;
+    if (fighters && fighters[index].enabled) return &fighters[index];
+    if (def->logic == 16 || def->logic == 7) return NULL;
+    *scratch = (TvFighter){
+        .enabled = 1,
+        .x = (obj->x + (double)def->offset_x) / 1048576.0,
+        .y = (obj->y + (double)def->offset_y) / 1048576.0,
+        .z = (obj->z + (double)def->offset_z) / 1048576.0,
+        .yaw = obj->yaw * (6.28318530717958647692 / 65536.0),
+        .pitch = -obj->pitch * (6.28318530717958647692 / 65536.0)
+    };
+    return scratch;
+}
+
 static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvFlightCamera *slice)
 {
     const TunnelDrawContext *scene = context;
@@ -142,8 +162,9 @@ static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvF
                 scene->pickup_objects, (size_t)p->type, slice, &pose)) return 0;
     }
     for (n = 0; n < scene->enemies->object_count; ++n) {
-        const TvFighter *pose = scene->tanks[n].pose.enabled ? &scene->tanks[n].pose : &scene->fighters[n];
-        if (pose->enabled && fabs(pose->z - scene->player->z) < 5
+        TvFighter scratch;
+        const TvFighter *pose = tunnel_object_pose(scene->enemies, scene->fighters, scene->tanks, n, &scratch);
+        if (pose && fabs(pose->z - scene->player->z) < 5
             && !tv_model_scene_draw_flight_object(scene->enemy_models, renderer, scene->terrain,
                 scene->enemies, n, slice, pose)) return 0;
     }
@@ -161,7 +182,8 @@ static int tunnel_shot_collision(void *context, const TvFlightCamera *previous,
 
 typedef struct {
     const TvTerrain *terrain;
-    SDL_Texture *textures, *sky;
+    const TvTerrainAtlas *atlas;
+    SDL_Texture *sky;
     TvModelScene *models;
     const TvObjects *objects;
 } FrontendPreview;
@@ -195,7 +217,7 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
               + def->offset_y / 1048576.0 + radius;
         eye.yaw = yaw;
         eye.pitch = -atan(.5);
-        ok = tv_flight_draw_view(renderer, p->terrain, p->textures, p->sky, p->models, p->objects,
+        ok = tv_flight_draw_view(renderer, p->terrain, p->atlas, p->sky, p->models, p->objects,
             NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, 0);
     } else {
         uint32_t seed = 0x564f5801u;
@@ -368,7 +390,8 @@ int tv_game_run(int argc, char **argv)
     TvGpuScene *gpu_scene = NULL;
     int software_check = 0;
     const char *texture_cache = NULL;
-    SDL_Texture *textures = NULL, *sky = NULL;
+    TvTerrainAtlas *atlas = NULL;
+    SDL_Texture *sky = NULL;
     TvModelScene *models = NULL;
     TvModelScene *tunnel_models = NULL;
     TvModelScene *pickup_models = NULL;
@@ -405,7 +428,7 @@ int tv_game_run(int argc, char **argv)
     int sight_enabled = 1;
     double sight_time = 0;
     TvHudState hud_state = {.health = &health, .afterburner = &afterburner, .player = &camera, .mission = &mission,
-                            .objects = &objects, .weapon = &weapon};
+                            .objects = &objects, .pickups = &surface_pickups, .weapon = &weapon};
     size_t check_fighter = SIZE_MAX;
     size_t check_tank = SIZE_MAX;
     size_t check_bunker = SIZE_MAX;
@@ -758,17 +781,12 @@ load_level:
         }
         SDL_GPUDevice *device = software_check ? NULL : SDL_GetGPURendererDevice(renderer);
         const char *driver = device ? SDL_GetGPUDeviceDriver(device) : NULL;
-        /* Vulkan everywhere; macOS only exposes the Metal GPU backend. */
-        int gpu_driver = driver && (!strcmp(driver, "vulkan")
-#ifdef __APPLE__
-            || !strcmp(driver, "metal")
-#endif
-        );
+        /* Vulkan everywhere (the macOS Metal backend was removed). */
+        int gpu_driver = driver && !strcmp(driver, "vulkan");
         if (!software_check && (strcmp(name, "gpu") != 0 || !gpu_driver)) {
             fprintf(stderr, "GPU renderer unavailable (selected %s)\n", name); goto done;
         }
-        printf("Renderer: %s (%s)\n", name, software_check ? "software"
-            : driver && !strcmp(driver, "metal") ? "Metal" : "Vulkan");
+        printf("Renderer: %s (%s)\n", name, software_check ? "software" : "Vulkan");
         if (!software_check && !gpu_scene) {
             /* The scene preset follows the render mode: the quality preset
                carries 8x MSAA and 16x anisotropic filtering, the performance
@@ -802,6 +820,7 @@ load_level:
         pickup_objects[i].definition = i;
         pickup_objects[i].strength = 1;
     }
+    tv_model_scene_set_cache_context(level_name, front.texture_mode);
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;
     PROFILE_STEP("level: pickup models loaded");
@@ -819,8 +838,13 @@ load_level:
                 fprintf(stderr, "Pickup model has no bounding radius\n"); goto done;
             }
         }
-        for (n = 0; n < surface_pickups.count; ++n)
-            surface_pickups.items[n].radius = pickup_radii[surface_pickups.items[n].type];
+        for (n = 0; n < surface_pickups.count; ++n) {
+            TvPickup *p = &surface_pickups.items[n];
+            p->radius = pickup_radii[p->type];
+            /* Match GAME.EXE (0x3fc46): non-tunnel .PUP pickups sit 2*radius
+               above the terrain so level-editor floor coords don't bury them. */
+            p->y = tv_terrain_height(terrain, p->x, p->z) + 2.0 * p->radius;
+        }
     }
     {
         TvTunnelScene initial = {0};
@@ -847,10 +871,10 @@ load_level:
     effects = tv_effects_load(startup_path, path, renderer, terrain);
     if (!effects) goto done;
     PROFILE_STEP("level: effects loaded");
-    textures = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name, front.texture_mode);
-    if (!textures) goto done;
+    atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name, front.texture_mode);
+    if (!atlas) goto done;
     PROFILE_STEP("level: terrain atlas built");
-    if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
+    if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
     models = tv_model_scene_create(path, renderer, terrain, &objects);
     if (!models) goto done;
     PROFILE_STEP("level: object models loaded");
@@ -937,7 +961,7 @@ load_level:
             sky_view.pitch = 0.2;
             sky_view.roll = rolls[roll];
             if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
-                || !tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models,
+                || !tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models,
                              &pickup_object_list, &surface_pickups, &sky_view, fighters, tanks, &shots, 0))
                 goto done;
             for (corner = 0; corner < 4; ++corner) {
@@ -954,7 +978,7 @@ load_level:
     }
     if (!models || !tv_model_scene_load_player(models, startup_path, renderer, terrain)
         || !tv_model_scene_load_departure(models, startup_path, renderer, terrain)
-        || !tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)
+        || !tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots, third_person)
         || (!check && !tv_draw_player_weapon(renderer, models, terrain, &camera, third_person,
                                           &weapon, &sight, sight_palette, sight_enabled, sight_time))
         || (!check && (show_hud ? !tv_hud_draw(hud, renderer, &hud_state)
@@ -995,7 +1019,7 @@ load_level:
     }
     loading_level = 0;
     if (check_portals) {
-        if (!tv_check_surface_portal(renderer, terrain, textures, sky, &tunnel, check_terrain_buffer)) goto done;
+        if (!tv_check_surface_portal(renderer, terrain, atlas, sky, &tunnel, check_terrain_buffer)) goto done;
         ok = 1; goto done;
     }
     if (check_models) {
@@ -1003,7 +1027,7 @@ load_level:
         ok = 1; goto done;
     }
     if (check_terrain_buffer) {
-        if (!tv_check_gpu_terrain(renderer, terrain, textures, sky, &camera, output)) goto done;
+        if (!tv_check_gpu_terrain(renderer, terrain, atlas, sky, &camera, output)) goto done;
         ok = 1; goto done;
     }
     if (output && !check_cinematics && !check_frontend && !check_tunnel) {
@@ -1069,7 +1093,7 @@ load_level:
             if (sight_pixels < 20 || sight_pixels > 2000 || sight_color_pixels < 20) {
                 fprintf(stderr, "Original flight sight has unexpected pixel coverage: %zu\n", sight_pixels); goto done;
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
         {
@@ -1101,7 +1125,7 @@ load_level:
                 fprintf(stderr, "Green player projectile is not visible (%zu green pixels)\n", green_pixels); goto done;
             }
             tv_effects_clear(effects);
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
         {
@@ -1119,7 +1143,7 @@ load_level:
             if (pixels < 4) {
                 fprintf(stderr, "Missile model is not visible (%zu pixels)\n", pixels); goto done;
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models,
                              &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
@@ -1161,7 +1185,7 @@ load_level:
                 tv_effects_step(effects, .2);
                 for (int particles = 0; particles < 2; ++particles) {
                     if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)
-                        || !tv_flight_draw_view(renderer, terrain, textures, sky, models, &objects,
+                        || !tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,
                             pickup_models, &pickup_object_list, &surface_pickups, &eye, fighters, tanks,
                             &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL,
                             particles ? effects : NULL, gpu_terrain_enabled)
@@ -1175,7 +1199,7 @@ load_level:
                 }
                 tv_effects_clear(effects);
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
         {
@@ -1214,7 +1238,7 @@ load_level:
             if (difference < 100) {
                 fprintf(stderr, "Building wreck did not change model: %zu pixels\n", difference); goto done;
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
                 || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot restore building test frame: %s\n", SDL_GetError()); goto done;
@@ -1224,7 +1248,7 @@ load_level:
             TvFlightCamera rolled = camera;
             size_t sky_changed = 0;
             rolled.roll = 0.6;
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &rolled,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &rolled,
                              fighters, tanks, &shots, third_person)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read banked flight frame: %s\n", SDL_GetError()); goto done;
@@ -1234,14 +1258,14 @@ load_level:
             if (sky_changed < 1000 || (after[0] == 0 && after[1] == 0 && after[2] == 0)) {
                 fprintf(stderr, "Banked sky was not rendered correctly\n"); goto done;
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
         {
             TvFlightCamera inverted = camera;
             inverted.pitch = 3.141592653589793;
             inverted.y += 3;
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &inverted,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &inverted,
                              fighters, tanks, &shots, third_person)
                 || !tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read inverted flight frame: %s\n", SDL_GetError()); goto done;
@@ -1251,7 +1275,7 @@ load_level:
                 && after[(WIDTH * (HEIGHT - 1) + WIDTH - 1) * 4 + 2] == 0) {
                 fprintf(stderr, "Inverted flight frame has an unrendered sky corner\n"); goto done;
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)) goto done;
         }
         if (show_hud) {
@@ -1265,7 +1289,7 @@ load_level:
             }
             for (p = 0; p < WIDTH * HEIGHT; ++p)
                 if (memcmp(before + p * 4, after + p * 4, 4)) ++hud_pixels;
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
                 || !tv_hud_draw(hud, renderer, &empty_state)
                 || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
@@ -1277,7 +1301,7 @@ load_level:
             if (hud_pixels < 1000 || shield_pixels < 100) {
                 fprintf(stderr, "HUD or shield gauge was not visibly rendered\n"); goto done;
             }
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, third_person)
                 || !tv_render_read_rgba(renderer, NULL, before, WIDTH * 4)) {
                 fprintf(stderr, "Cannot restore HUD test frame: %s\n", SDL_GetError()); goto done;
@@ -1285,7 +1309,7 @@ load_level:
         }
         if (third_person) {
             size_t ship_pixels = 0;
-            if (!tv_flight_draw(renderer, terrain, textures, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
+            if (!tv_flight_draw(renderer, terrain, atlas, sky, models, &objects, pickup_models, &pickup_object_list, &surface_pickups, &camera,
                              fighters, tanks, &shots, 2)) goto done;
             if (!tv_render_read_rgba(renderer, NULL, after, WIDTH * 4)) {
                 fprintf(stderr, "Cannot read ship comparison frame: %s\n", SDL_GetError()); goto done;
@@ -1316,7 +1340,7 @@ load_level:
                 fprintf(stderr, "Tank did not aim and fire in rendering test\n"); goto done;
             }
         } else tv_flight_advance(&camera, terrain, 1.0, 0.3, 0.0, TV_FLIGHT_START_SPEED);
-        if (!tv_flight_draw_view(renderer, terrain, textures, sky, models, &objects, pickup_models,
+        if (!tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects, pickup_models,
                               &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &shots,
                               third_person, NULL, NULL, third_person == 1, TV_SPACE_SURFACE, -1,
                               NULL, NULL, NULL, effects, gpu_terrain_enabled)) goto done;
@@ -1338,7 +1362,7 @@ load_level:
             size_t active = 0, shot_pixels = 0;
             for (p = 0; p < shots.count; ++p) active += shots.shots[p].active != 0;
             if (!active) { fprintf(stderr, "Enemy did not fire an active projectile\n"); goto done; }
-            if (!tv_flight_draw_view(renderer, terrain, textures, sky, models, &objects, pickup_models,
+            if (!tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects, pickup_models,
                                   &pickup_object_list, &surface_pickups, &camera, fighters, tanks, &no_shots,
                                   third_person, NULL, NULL, third_person == 1, TV_SPACE_SURFACE, -1,
                                   NULL, NULL, NULL, effects, gpu_terrain_enabled)) goto done;
@@ -1848,16 +1872,16 @@ run_loop:
                         }
                         tv_flight_view_set_filter(front.filter_msaa, front.filter_anisotropy);
                     }
-                    if (front.texture_mode != was_texture && textures) {
+                    if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas
                            rebuilds and the GPU terrain re-uploads with the
                            new cell size. */
-                        SDL_Texture *rebuilt = tv_terrain_atlas(renderer, terrain, fog_enabled,
-                                                             level_name, front.texture_mode);
+                        TvTerrainAtlas *rebuilt = tv_terrain_atlas(renderer, terrain, fog_enabled,
+                                                              level_name, front.texture_mode);
                         if (rebuilt) {
-                            tv_texture_destroy(textures);
-                            textures = rebuilt;
-                            if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, textures))
+                            tv_terrain_atlas_free(atlas);
+                            atlas = rebuilt;
+                            if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas))
                                 goto done;
                         } else {
                             front.texture_mode = was_texture;
@@ -1865,6 +1889,7 @@ run_loop:
                                 "Could not switch the level textures. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
+                        tv_model_scene_set_cache_context(level_name, front.texture_mode);
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if (front.fullscreen != was_fullscreen
@@ -1896,21 +1921,26 @@ run_loop:
                 terrain->smooth_enabled = smooth_terrain;
                 status_notice = smooth_terrain ? "TERRAIN: ROUNDED" : "TERRAIN: ORIGINAL";
                 status_notice_time = 2.5;
-                if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
-                continue;
-            }
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F8) {
-                tv_flight_view_toggle_uv_correction();
-                status_notice = tv_flight_view_uv_correction() ? "SLOPE UV: ON" : "SLOPE UV: OFF";
-                status_notice_time = 2.5;
-                if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
+                for (size_t n = 0; n < objects.object_count; ++n) {
+                    const TvObject *obj = &objects.objects[n];
+                    const TvObjectDefinition *def = &objects.definitions[obj->definition];
+                    if (tanks && tanks[n].pose.enabled)
+                        tv_tank_reseat(&tanks[n], obj, def, terrain,
+                                       models ? tv_model_scene_model(models, obj->definition) : NULL);
+                    if (fighters && fighters[n].enabled && fighters[n].grounded && fighters[n].substate == 0) {
+                        fighters[n].y = tv_terrain_height(terrain, fighters[n].x, fighters[n].z)
+                                      + def->offset_y / 1048576.0;
+                        fighters[n].home_y = fighters[n].y;
+                    }
+                }
+                if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
                 continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F9) {
                 gpu_terrain_enabled = !gpu_terrain_enabled;
                 status_notice = gpu_terrain_enabled ? "TERRAIN RENDER: GPU" : "TERRAIN RENDER: CPU";
                 status_notice_time = 2.5;
-                if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, textures)) goto done;
+                if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
                 continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
@@ -1929,7 +1959,7 @@ run_loop:
                 continue;
             }
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN
-                && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_Q))) running = 0;
+                && (event.key.key == SDLK_ESCAPE))) running = 0;
             if (cinema.phase != TV_CINEMATIC_FLIGHT) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_C) {
                 if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
@@ -2006,7 +2036,7 @@ run_loop:
                 }
             }
             if (front.screen != TV_FRONT_FLIGHT) {
-                FrontendPreview preview = {terrain, textures, sky, models, &objects};
+                FrontendPreview preview = {terrain, atlas, sky, models, &objects};
                 TvFrontendAction action = tv_frontend_step(&front, dt);
                 if (action == TV_FRONT_PLAY_MOVIE) {
                     if (audio
@@ -2255,10 +2285,10 @@ run_loop:
         bomb_flash = fmax(0, bomb_flash - dt);
         pickup_anim += dt;
         tv_model_scene_set_time(pickup_models, pickup_anim);
-        /* The object morph animations (the C-Nome walk cycle and friends)
-           run on the same clock. */
+        /* The object morph and 0x1d texture animations run on the same clock. */
         model_anim += dt;
         tv_model_scene_set_time(models, model_anim);
+        tv_model_scene_set_time(tunnel_models, model_anim);
         accumulator += dt;
         while (health.shields > 0 && accumulator >= 1.0 / 60.0) {
             if (tunnel.active) {
@@ -2273,25 +2303,31 @@ run_loop:
                                     health.shields > 0, 1.0 / 60.0, audio);
                 for (n = 0; n < tunnel_objects.object_count; ++n) {
                     TvFighter *fighter = &tunnel_fighters[n];
-                    const TvObject *obj = &tunnel_objects.objects[n];
+                    TvObject *obj = &tunnel_objects.objects[n];
                     const TvObjectDefinition *def = &tunnel_objects.definitions[obj->definition];
                     TvTank *tank = &tunnel_tanks[n];
+                    TvFighter scratch;
+                    const TvFighter *pose;
                     if (obj->strength <= 0) continue;
-                    if (fighter->enabled && tv_fighter_step_tunnel(fighter, def, &camera, 1.0 / 60.0)
-                        && !tv_game_add_enemy_shot(&shots, fighter, NULL, def)) goto done;
                     if (fighter->enabled) {
-                        TvFlightCamera pose = {.x = fighter->x, .y = fighter->y, .z = fighter->z};
-                        tv_tunnel_constrain_position(&tunnel, &pose);
-                        fighter->x = pose.x; fighter->y = pose.y; fighter->z = pose.z;
+                        if (tv_fighter_step_tunnel(fighter, def, &tunnel.tunnel, &camera, 1.0 / 60.0)
+                            && !tv_game_add_enemy_shot(&shots, fighter, NULL, def)) goto done;
+                        if (!fighter->enabled) {
+                            /* Deactivated after exiting segment 0 (GAME.EXE 0x2701f). */
+                            obj->strength = 0;
+                            continue;
+                        }
                     }
                     if (tv_tank_step(tank, def, &camera, actual_speed, 1.0 / 60.0)
                         && !tv_game_add_enemy_shot(&shots, NULL, tank, def)) goto done;
-                    const TvFighter *pose = tank->pose.enabled ? &tank->pose : fighter;
-                    tunnel_targets[n].x = pose->x;
-                    tunnel_targets[n].y = pose->y;
-                    tunnel_targets[n].z = pose->z;
-                    tunnel_targets[n].yaw = pose->yaw;
-                    tunnel_targets[n].pitch = pose->pitch;
+                    pose = tunnel_object_pose(&tunnel_objects, tunnel_fighters, tunnel_tanks, n, &scratch);
+                    if (pose) {
+                        tunnel_targets[n].x = pose->x;
+                        tunnel_targets[n].y = pose->y;
+                        tunnel_targets[n].z = pose->z;
+                        tunnel_targets[n].yaw = pose->yaw;
+                        tunnel_targets[n].pitch = pose->pitch;
+                    }
                 }
                 for (n = 0; n < shots.count; ++n) {
                     TvFighterShot *shot = &shots.shots[n];
@@ -2475,6 +2511,7 @@ run_loop:
         }
         hud_state.waypoint = route.waypoint;
         hud_state.speed = actual_speed;
+        hud_state.time = pickup_anim;
         {
             size_t n;
             for (n = 0; n < tunnel.impact_count; ++n) {
@@ -2521,12 +2558,22 @@ run_loop:
                 fprintf(stderr, "Cannot draw smart bomb flash: %s\n", SDL_GetError()); goto done;
             }
         }
+        /* Match GAME.EXE (0x13168 & 0x12dd0): in 3rd-person view, flicker the
+           ship while cloaked or in post-hit grace, and flash SHEILD0..3.RAW
+           for 0.25s after taking a hit. */
+        int ship_flicker = !cinematic && third_person == 1 && health.shields > 0
+            && (health.invisibility_time > 0 || health.grace > 0)
+            && ((int)floor(pickup_anim * 20.0) & 1);
+        double shield_elapsed = (!cinematic && third_person == 1 && health.shields > 0
+                                 && health.shake_time > 0)
+            ? (TV_PLAYER_HIT_SHAKE - health.shake_time) : -1.0;
+        tv_model_scene_set_player_shield(models, shield_elapsed);
         Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
         TunnelDrawContext tunnel_scene = {
             .terrain = terrain, .models = models, .pickup_models = pickup_models, .enemy_models = tunnel_models,
             .pickup_objects = &pickup_object_list, .enemies = &tunnel_objects, .pickups = &tunnel_pickups,
             .fighters = tunnel_fighters, .tanks = tunnel_tanks, .weapon = &weapon, .effects = effects,
-            .player = &camera, .third_person = third_person
+            .player = &camera, .third_person = third_person && !ship_flicker
         };
         if (tunnel.active && third_person) tv_tunnel_constrain_camera(&tunnel, &effect_camera);
 #ifdef TV_FLIGHT_CHECK
@@ -2542,10 +2589,10 @@ run_loop:
         if (tunnel.active) tv_effects_projectiles(effects, &weapon, shots.shots, shots.count, terrain);
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
                                                     draw_tunnel_contents, &tunnel_scene)
-                          : !tv_flight_draw_view(renderer, terrain, textures, sky, models, &objects,
+                          : !tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,
                                 pickup_models, &pickup_object_list, &surface_pickups, &camera,
                                 fighters, tanks, &shots, third_person, &effect_camera, &mission,
-                                cinematic ? cinema.ship_visible : third_person == 1, world_space,
+                                cinematic ? cinema.ship_visible : (third_person == 1 && !ship_flicker), world_space,
                                 tv_cave_boss_id(&mission, &route, world_space),
                                 tv_draw_surface_tunnel_mouths, &mouths,
                                 cinematic ? NULL : &weapon, effects, gpu_terrain_enabled)) goto done;
@@ -2718,7 +2765,7 @@ release_level:
     tv_pickups_free(&surface_pickups);
     tv_tunnel_flight_free(&tunnel);
     if (sky) tv_texture_destroy(sky);
-    if (textures) tv_texture_destroy(textures);
+    tv_terrain_atlas_free(atlas);
     tv_objects_free(&objects);
     tv_objects_free(&tunnel_objects);
     tv_mission_free(&mission);
@@ -2740,7 +2787,7 @@ release_level:
         tunnel_tanks = NULL;
         shots = (TvEnemyShots){0};
         models = tunnel_models = pickup_models = NULL;
-        sky = textures = NULL;
+        sky = NULL; atlas = NULL;
         effects = NULL; notice = NULL;
         cinema = (TvCinematic){0};
         status_notice_time = 0;

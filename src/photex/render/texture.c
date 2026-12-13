@@ -2,6 +2,7 @@
 #include "gpu_scene.h"
 
 #include <png.h>
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,28 +116,73 @@ static SDL_EnumerationResult SDLCALL collect_ai_leftover(void *userdata, const c
     return SDL_ENUM_CONTINUE;
 }
 
+/* Collect legacy PNG atlas caches (level-*.png) inside texture-cache/. */
+static SDL_EnumerationResult SDLCALL collect_legacy_atlas_png(void *userdata, const char *dirname, const char *fname)
+{
+    NameList *list = userdata;
+    size_t len = strlen(fname);
+    int unwanted = !strncmp(fname, "level-", 6)
+                && len > 4 && !SDL_strcasecmp(fname + len - 4, ".png");
+    (void)dirname;
+    if (!unwanted) return SDL_ENUM_CONTINUE;
+    if (list->count == list->capacity) {
+        size_t capacity = list->capacity ? list->capacity * 2 : 8;
+        char **grown = realloc(list->names, capacity * sizeof(*grown));
+        if (!grown) return SDL_ENUM_FAILURE;
+        list->names = grown;
+        list->capacity = capacity;
+    }
+    list->names[list->count] = SDL_strdup(fname);
+    if (!list->names[list->count]) return SDL_ENUM_FAILURE;
+    ++list->count;
+    return SDL_ENUM_CONTINUE;
+}
+
 /* The ClearReality AI pipeline is gone; delete its leftovers (the cache
    binaries, the runtime directory, the consent file, the inference log and
-   the work directories) whenever they are found in the texture directory. */
+   the work directories) and retired full-atlas PNGs whenever found. */
 static void remove_ai_leftovers(void)
 {
     NameList list = {NULL, 0, 0};
     size_t i;
-    if (!SDL_EnumerateDirectory(state.directory, collect_ai_leftover, &list)) {
-        for (i = 0; i < list.count; ++i) free(list.names[i]);
-        free(list.names);
-        return;
-    }
-    for (i = 0; i < list.count; ++i) {
-        char *path = join_path(state.directory, list.names[i]);
-        if (path) {
-            if (remove_tree(path)) fprintf(stderr, "Deleted AI texture leftover %s\n", list.names[i]);
-            else fprintf(stderr, "Cannot delete AI texture leftover %s: %s\n", list.names[i], SDL_GetError());
-            free(path);
+    char *cache_dir;
+    if (SDL_EnumerateDirectory(state.directory, collect_ai_leftover, &list)) {
+        for (i = 0; i < list.count; ++i) {
+            char *path = join_path(state.directory, list.names[i]);
+            if (path) {
+                if (remove_tree(path)) fprintf(stderr, "Deleted AI texture leftover %s\n", list.names[i]);
+                else fprintf(stderr, "Cannot delete AI texture leftover %s: %s\n", list.names[i], SDL_GetError());
+                free(path);
+            }
+            free(list.names[i]);
         }
-        free(list.names[i]);
+    } else {
+        for (i = 0; i < list.count; ++i) free(list.names[i]);
     }
     free(list.names);
+    list = (NameList){NULL, 0, 0};
+
+    cache_dir = join_path(state.directory, "texture-cache");
+    if (cache_dir) {
+        SDL_PathInfo info;
+        if (SDL_GetPathInfo(cache_dir, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
+            if (SDL_EnumerateDirectory(cache_dir, collect_legacy_atlas_png, &list)) {
+                for (i = 0; i < list.count; ++i) {
+                    char *path = join_path(cache_dir, list.names[i]);
+                    if (path) {
+                        if (SDL_RemovePath(path))
+                            fprintf(stderr, "Deleted legacy PNG atlas cache %s\n", list.names[i]);
+                        free(path);
+                    }
+                    free(list.names[i]);
+                }
+            } else {
+                for (i = 0; i < list.count; ++i) free(list.names[i]);
+            }
+            free(list.names);
+        }
+        free(cache_dir);
+    }
 }
 
 /* The settings file (textures.cfg) holds the UI mode, the HUD style, the
@@ -255,92 +301,101 @@ int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
     return save_setting(TEXTURE_SETTING, value);
 }
 
-/* The upscaled level atlas cache lives in a texture-cache folder next to
-   the settings file; the name is the level's. */
-static char *cache_path(const char *name)
+static int ensure_directory(const char *path)
 {
-    size_t size = strlen(state.directory) + sizeof("texture-cache/") + strlen(name)
-        + sizeof(".png");
-    char *path = malloc(size);
-    if (!path) { fprintf(stderr, "Cannot allocate texture cache path\n"); return NULL; }
-    snprintf(path, size, "%s/texture-cache/%s.png", state.directory, name);
+    SDL_PathInfo info;
+    if (SDL_CreateDirectory(path)) return 1;
+    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+}
+
+/* Extracts a filesystem-safe basename without path prefix or optional suffix
+   (e.g. "ART\\MARK01.RAW" -> "MARK01", "ARTIC.LVL" -> "ARTIC"). */
+static void sanitize_cache_token(const char *input, const char *strip_ext,
+                                 char *out, size_t out_size)
+{
+    const char *base = input;
+    size_t len, i, pos = 0;
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!input || !*input) return;
+    for (const char *p = input; *p; ++p) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    len = strlen(base);
+    if (strip_ext) {
+        size_t ext_len = strlen(strip_ext);
+        if (len > ext_len && !SDL_strcasecmp(base + len - ext_len, strip_ext))
+            len -= ext_len;
+    }
+    for (i = 0; i < len && pos + 1 < out_size; ++i) {
+        unsigned char ch = (unsigned char)base[i];
+        out[pos++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '_';
+    }
+    out[pos] = '\0';
+}
+
+/* Single-tile BC7 DDS cache path:
+   <state.directory>/texture-cache/<level>/<prefix><tile>.dds */
+static char *bc7_cache_path(const char *level_name, const char *prefix,
+                            const char *tile_name, char **level_folder_out)
+{
+    char level_tok[64], tile_tok[64], filename[160];
+    char *root = NULL, *level_dir = NULL, *path = NULL;
+    if (level_folder_out) *level_folder_out = NULL;
+    if (!state.directory || !level_name || !*level_name
+        || !prefix || !*prefix || !tile_name || !*tile_name) return NULL;
+    sanitize_cache_token(level_name, ".lvl", level_tok, sizeof(level_tok));
+    sanitize_cache_token(tile_name, ".raw", tile_tok, sizeof(tile_tok));
+    if (!level_tok[0] || !tile_tok[0]) return NULL;
+    snprintf(filename, sizeof(filename), "%s%s.dds", prefix, tile_tok);
+    root = join_path(state.directory, "texture-cache");
+    if (!root) return NULL;
+    level_dir = join_path(root, level_tok);
+    free(root);
+    if (!level_dir) return NULL;
+    path = join_path(level_dir, filename);
+    if (!path) {
+        free(level_dir);
+        return NULL;
+    }
+    if (level_folder_out) *level_folder_out = level_dir;
+    else free(level_dir);
     return path;
 }
 
-SDL_Surface *tv_texture_cache_load(const char *name)
+int tv_texture_cache_load_bc7(const char *level_name, const char *prefix,
+                              const char *tile_name, TvBc7Image *out)
 {
-    char *path;
-    SDL_Surface *surface;
-    if (!state.directory || !name || !*name) return NULL;
-    path = cache_path(name);
-    if (!path) return NULL;
-    surface = tv_surface_from_png(path);
+    char *path = bc7_cache_path(level_name, prefix, tile_name, NULL);
+    int ok;
+    if (!path) return 0;
+    ok = tv_bc7_read_dds(path, out);
     free(path);
-    return surface;
-}
-
-/* The standard libpng writer for one RGBA32 surface; the simplified image
-   API's write path rejects valid calls on this libpng build. */
-static int write_png(const char *path, const SDL_Surface *surface)
-{
-    FILE *file = fopen(path, "wb");
-    png_structp png;
-    png_infop info;
-    png_bytep *rows;
-    int height = surface->h, y, ok = 0;
-    if (!file) {
-        fprintf(stderr, "Cannot create %s: %s\n", path, strerror(errno));
-        return 0;
-    }
-    png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    info = png ? png_create_info_struct(png) : NULL;
-    rows = png ? malloc((size_t)height * sizeof(*rows)) : NULL;
-    if (!png || !info || !rows) {
-        fprintf(stderr, "Cannot allocate the PNG writer\n");
-        goto done;
-    }
-    if (setjmp(png_jmpbuf(png))) {
-        fprintf(stderr, "Cannot write %s\n", path);
-        goto done;
-    }
-    png_init_io(png, file);
-    png_set_IHDR(png, info, (png_uint_32)surface->w, (png_uint_32)height, 8,
-                 PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
-                 PNG_FILTER_TYPE_DEFAULT);
-    for (y = 0; y < height; ++y)
-        rows[y] = (png_bytep)((const unsigned char *)surface->pixels + (size_t)y * surface->pitch);
-    png_set_rows(png, info, rows);
-    png_write_png(png, info, PNG_TRANSFORM_IDENTITY, NULL);
-    ok = !fclose(file);
-    file = NULL;
-done:
-    if (file) fclose(file);
-    free(rows);
-    png_destroy_write_struct(&png, info ? &info : NULL);
     return ok;
 }
 
-int tv_texture_cache_store(const char *name, const SDL_Surface *surface)
+int tv_texture_cache_store_bc7(const char *level_name, const char *prefix,
+                               const char *tile_name, const TvBc7Image *image)
 {
-    char *path, *folder;
-    int ok;
-    if (!state.directory || !name || !*name || !surface
-        || surface->format != SDL_PIXELFORMAT_RGBA32) return 0;
-    folder = join_path(state.directory, "texture-cache");
-    if (!folder) return 0;
-    if (!SDL_CreateDirectory(folder)) {
-        SDL_PathInfo info;
-        if (!SDL_GetPathInfo(folder, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
-            fprintf(stderr, "Cannot create the texture cache directory: %s\n", SDL_GetError());
-            free(folder);
-            return 0;
-        }
+    char *cache_root = NULL, *level_dir = NULL, *path = NULL;
+    int ok = 0;
+    if (!state.directory || !image) return 0;
+    path = bc7_cache_path(level_name, prefix, tile_name, &level_dir);
+    if (!path || !level_dir) {
+        free(path);
+        free(level_dir);
+        return 0;
     }
-    free(folder);
-    path = cache_path(name);
-    if (!path) return 0;
-    ok = write_png(path, surface);
-    if (!ok) fprintf(stderr, "Cannot write the texture cache %s\n", path);
+    cache_root = join_path(state.directory, "texture-cache");
+    if (!cache_root || !ensure_directory(cache_root) || !ensure_directory(level_dir)) {
+        fprintf(stderr, "Cannot create the texture cache directory %s: %s\n",
+                level_dir, SDL_GetError());
+        goto done;
+    }
+    ok = tv_bc7_write_dds(path, image);
+done:
+    free(cache_root);
+    free(level_dir);
     free(path);
     return ok;
 }

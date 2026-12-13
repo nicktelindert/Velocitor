@@ -1,5 +1,6 @@
 #include "enemy_shots.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -31,7 +32,7 @@ int tv_game_add_enemy_shot(TvEnemyShots *list, const TvFighter *fighter, TvTank 
     return 1;
 }
 
-int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, const TvObjects *objects,
+int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, TvObjects *objects,
                           const TvTerrain *terrain, const TvFlightCamera *camera,
                           double player_speed, TvEnemyShots *shots, TvPlayerHealth *health,
                           TvAudio *audio, double dt, TvFlightCollision collision, void *collision_context,
@@ -54,6 +55,33 @@ int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, const TvObjects *o
     for (i = 0; i < objects->object_count; ++i) {
         const TvObjectDefinition *def = &objects->definitions[objects->objects[i].definition];
         if (objects->objects[i].strength <= 0 || (def->attack_retreat[2] && !boss_active)) continue;
+        /* Logic 21 (C-Nome Factory boss, GAME.EXE 0x27470): periodically
+           spawns logic-19 C-Nome walkers by recycling defeated walker slots. */
+        if (def->logic == 21 && fighters && terrain && dt > 0) {
+            double fx = tv_world_offset_to_map(objects->objects[i].x, def->offset_x);
+            double fz = tv_world_offset_to_map(objects->objects[i].z, def->offset_z);
+            double dx = fx - camera->x, dz = fz - camera->z;
+            dx -= floor((dx + 128.0) / 256.0) * 256.0;
+            dz -= floor((dz + 128.0) / 256.0) * 256.0;
+            if (hypot(dx, dz) < 5.0) {
+                fighters[i].aux_timer += dt;
+                if (fighters[i].aux_timer >= 4.0) {
+                    fighters[i].aux_timer -= 4.0;
+                    for (size_t j = 0; j < objects->object_count; ++j) {
+                        TvObject *slot = &objects->objects[j];
+                        const TvObjectDefinition *sdef = &objects->definitions[slot->definition];
+                        if (sdef->logic != 19 || slot->strength > 0) continue;
+                        slot->x = objects->objects[i].x;
+                        slot->z = objects->objects[i].z;
+                        slot->strength = slot->initial_strength > 0 ? slot->initial_strength : 4096;
+                        slot->destroyed = 0;
+                        tv_fighter_init(&fighters[j], slot, sdef, terrain);
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
         if (fighters && tv_fighter_step(&fighters[i], def, i, terrain, camera, dt)
             && !tv_game_add_enemy_shot(shots, &fighters[i], NULL, def)) return 0;
         if (tanks && tv_tank_step(&tanks[i], def, camera, player_speed, dt)

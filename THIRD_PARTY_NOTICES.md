@@ -21,6 +21,7 @@ to redistribute and must not be bundled either.
 | libopenmpt | BSD-3-Clause | [OpenMPT license](https://github.com/OpenMPT/openmpt/blob/master/LICENSE) |
 | libpng | PNG Reference Library License | [libpng license](https://github.com/pnggroup/libpng/blob/libpng16/LICENSE) |
 | ncnn (vendored via FetchContent) | BSD-3-Clause | [ncnn license](https://github.com/Tencent/ncnn/blob/master/LICENSE) |
+| bc7enc (vendored via FetchContent) | MIT / Public Domain (Unlicense) | [bc7enc license](https://github.com/richgel999/bc7enc/blob/master/LICENSE) |
 | Real-ESRGAN animevideov3 x2 model | MIT | [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) |
 | Real-ESRGAN x4plus model | BSD-3-Clause | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
 

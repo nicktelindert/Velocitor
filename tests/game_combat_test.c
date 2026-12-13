@@ -265,11 +265,83 @@ static int entrance_mesh_collisions(void)
     return 0;
 }
 
+static int boss_collisions(void)
+{
+    TvTerrain *terrain = calloc(1, sizeof(*terrain));
+    /* L-shaped thin panel inside a larger bounding box so one corner of the
+       OBB is completely empty while the central stem has triangles. */
+    TvModelVertex vertices[] = {
+        {-16, -16, 0}, {16, -16, 0}, {16, 0, 0}, {-16, 0, 0},
+        {-4, -16, 0}, {4, -16, 0}, {4, 0, 0}, {-4, 0, 0}
+    };
+    TvModelFace faces[] = {
+        {.corner_count = 4, .corners = {{.vertex = 4}, {.vertex = 5}, {.vertex = 6}, {.vertex = 7}}}
+    };
+    TvModel model = {.scale = 1, .vertices = vertices, .vertex_count = SDL_arraysize(vertices),
+        .faces = faces, .face_count = SDL_arraysize(faces)};
+    TvObjectDefinition def = {.logic = 31};
+    TvObject obj = {.strength = 65536, .initial_strength = 65536};
+    TvObjects objects = {.objects = &obj, .object_count = 1,
+        .definitions = &def, .definition_count = 1};
+    TvWeaponTarget target = {.x = 0, .y = 5, .z = 2};
+    TvFlightCamera from, camera;
+    TvPlayerHealth health;
+    CHECK(terrain);
+    tv_weapon_target_bounds(&target, &model, def.logic);
+
+    /* Flying through the empty side of the boss OBB (x = 0.75) should miss
+       because exact mesh_contact checks the actual triangles. */
+    from = (TvFlightCamera){.x = 0.75, .y = 4.5, .z = 1.5};
+    camera = (TvFlightCamera){.x = 0.75, .y = 4.5, .z = 2.5};
+    health = (TvPlayerHealth){.shields = 65535};
+    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
+                                    &from, &camera, &health, 0.5));
+    CHECK(health.shields == 65535);
+
+    /* Flying into the solid stem (x = 0, y = 4.5) collides with the boss. */
+    from = (TvFlightCamera){.x = 0, .y = 4.5, .z = 1.5};
+    camera = (TvFlightCamera){.x = 0, .y = 4.5, .z = 2.5};
+    health = (TvPlayerHealth){.shields = 65535};
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
+                                   &from, &camera, &health, 0.5));
+    CHECK(health.shields < 65535 && camera.z < 2.0);
+
+    /* Destroyed boss stops colliding. */
+    obj.strength = 0; obj.destroyed = 1;
+    from = (TvFlightCamera){.x = 0, .y = 4.5, .z = 1.5};
+    camera = (TvFlightCamera){.x = 0, .y = 4.5, .z = 2.5};
+    health = (TvPlayerHealth){.shields = 65535};
+    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
+                                    &from, &camera, &health, 0.5));
+
+    /* Destructible logic-0 object (e.g. hitzo1) stops colliding when strength
+       reaches 0, even if destroyed flag wasn't set externally. */
+    def.logic = 0;
+    obj.strength = 0; obj.initial_strength = 4096; obj.destroyed = 0;
+    from = (TvFlightCamera){.x = 0, .y = 4.5, .z = 1.5};
+    camera = (TvFlightCamera){.x = 0, .y = 4.5, .z = 2.5};
+    health = (TvPlayerHealth){.shields = 65535};
+    CHECK(!tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
+                                    &from, &camera, &health, 0.5));
+
+    /* Indestructible logic-0 prop (initial_strength == 0) remains solid. */
+    obj.initial_strength = 0;
+    from = (TvFlightCamera){.x = 0, .y = 4.5, .z = 1.5};
+    camera = (TvFlightCamera){.x = 0, .y = 4.5, .z = 2.5};
+    health = (TvPlayerHealth){.shields = 65535};
+    CHECK(tv_player_collide_world(terrain, 0, TV_PLAYER_COLLISION_RADIUS, NULL, &objects, &target,
+                                   &from, &camera, &health, 0.5));
+
+    free(terrain);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!player_collisions());
     CHECK(!entrance_collisions());
     CHECK(!entrance_mesh_collisions());
+    CHECK(!boss_collisions());
     CHECK(!difficulty_rules());
     TvFlightCamera camera = {0};
     TvAudio audio = {0};
@@ -305,6 +377,32 @@ int main(void)
                                     &health, &audio, .5, NULL, NULL, 0));
         CHECK(shots.count == 1 && !shots.shots[0].active);
         CHECK(health.shields == 65535 - 8192 && audio.hits == 1);
+        free(shots.shots);
+        free(terrain);
+    }
+    /* Regression: logic 21 (C-Nome Factory boss) respawns defeated logic-19
+       C-Nome walkers after 4 seconds when player is within range. */
+    {
+        TvTerrain *terrain = calloc(1, sizeof(*terrain));
+        TvObjectDefinition defs[2] = {
+            {.logic = 21},
+            {.logic = 19, .motion_weapon = {.speed = 250000, .turn = 32768}}
+        };
+        TvObject objs[2] = {
+            {.definition = 0, .strength = 65535, .initial_strength = 65535},
+            {.definition = 1, .strength = 0, .initial_strength = 4096, .destroyed = 1}
+        };
+        TvObjects list = {.definitions = defs, .definition_count = 2,
+                          .objects = objs, .object_count = 2};
+        TvFighter fighters[2] = {0};
+        TvEnemyShots shots = {0};
+        TvPlayerHealth health = {.shields = 65535};
+        TvFlightCamera player = {.y = 1, .z = 2};
+        CHECK(terrain);
+        for (int s = 0; s < 250; ++s)
+            CHECK(tv_game_step_fighters(fighters, NULL, &list, terrain, &player, 0,
+                                        &shots, &health, NULL, 1.0 / 60, NULL, NULL, 1));
+        CHECK(objs[1].strength == 4096 && !objs[1].destroyed && fighters[1].enabled);
         free(shots.shots);
         free(terrain);
     }

@@ -61,7 +61,7 @@ static int real_terrain_avoidance(void)
             TvModel model = {0};
             double radius = 0;
             tv_fighter_init(&fighter, &object, def, terrain);
-            if (!fighter.enabled) continue;
+            if (!fighter.enabled || fighter.walker) continue;
             CHECK(tv_model_load("TV/CDROM.POD", &pod, def->model, &model));
             for (size_t v = 0; v < model.vertex_count; ++v)
                 radius = fmax(radius, hypot(hypot(model.vertices[v].x, model.vertices[v].y),
@@ -314,5 +314,63 @@ int main(int argc, char **argv)
     }
     free(terrain);
     CHECK(!terrain_avoidance());
+    /* Regression: chaser (logic 2/4) climbs when player is above it, fighter
+       banks into turns, and special logics (17, 18, 25, 26, 32) run cleanly. */
+    {
+        TvTerrain *flat = calloc(1, sizeof(*flat));
+        TvFlightCamera high_player = {.x = 0, .y = 5, .z = 2};
+        TvObjectDefinition chaser_def = {.logic = 4, .radius = 131072,
+            .motion_weapon = {.speed = 1048576, .turn = 65536}};
+        TvObject obj = {.strength = 65535};
+        TvFighter f;
+        CHECK(flat);
+        tv_fighter_init(&f, &obj, &chaser_def, flat);
+        f.y = 1.0; f.z = 0; f.pitch = 0;
+        for (int s = 0; s < 30; ++s)
+            tv_fighter_step(&f, &chaser_def, 0, flat, &high_player, 1.0 / 60);
+        CHECK(f.pitch > 0.1 && f.y > 1.1);
+
+        /* Fighter banking into a turn. */
+        TvObjectDefinition ftr_def = {.logic = 7, .radius = 131072,
+            .motion_weapon = {.speed = 1048576, .turn = 65536},
+            .attack_retreat = {32, 16}};
+        TvFlightCamera side_player = {.x = 2, .y = 4, .z = 0};
+        tv_fighter_init(&f, &obj, &ftr_def, flat);
+        f.x = 0; f.y = 4; f.z = 0; f.yaw = 0;
+        for (int s = 0; s < 20; ++s)
+            tv_fighter_step(&f, &ftr_def, 0, flat, &side_player, 1.0 / 60);
+        CHECK(fabs(f.roll) > 0.05);
+
+        /* Logic 18: tumbling falling asteroid. */
+        TvObjectDefinition ast_def = {.logic = 18};
+        tv_fighter_init(&f, &obj, &ast_def, flat);
+        CHECK(f.enabled);
+        tv_fighter_step(&f, &ast_def, 0, flat, &high_player, 0.1);
+        CHECK(f.y > 3.0 && fabs(f.pitch) > 0.1 && fabs(f.yaw) > 0.05 && fabs(f.roll) > 0.05);
+
+        /* Logic 25 (amissile.bin): stays seated on terrain even after radius setup. */
+        {
+            TvObjectDefinition mis_def = {.logic = 25, .radius = 1129000};
+            tv_fighter_init(&f, &obj, &mis_def, flat);
+            tv_fighter_set_radius(&f, flat, 1.08);
+            CHECK(f.enabled && f.grounded && fabs(f.y) < 1e-9);
+        }
+
+        /* Logic 32: helicopter takes off, hovers and fires. */
+        TvObjectDefinition heli_def = {.logic = 32, .radius = 131072,
+            .motion_weapon = {.speed = 1048576, .turn = 65536, .fire_interval = 32768},
+            .attack_retreat = {32, 16}};
+        tv_fighter_init(&f, &obj, &heli_def, flat);
+        CHECK(f.enabled && f.state == TV_FIGHTER_TAKEOFF);
+        for (int s = 0; s < 300 && f.state == TV_FIGHTER_TAKEOFF; ++s)
+            tv_fighter_step(&f, &heli_def, 0, flat, &high_player, 1.0 / 60);
+        CHECK(f.state == TV_FIGHTER_ATTACK);
+        f.substate = 0x384;
+        int heli_fired = 0;
+        for (int s = 0; s < 60; ++s)
+            heli_fired += tv_fighter_step(&f, &heli_def, 0, flat, &high_player, 1.0 / 60);
+        CHECK(heli_fired > 0);
+        free(flat);
+    }
     return 0;
 }

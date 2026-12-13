@@ -1,6 +1,7 @@
 #include "tunnel.h"
 #include "text_resource.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,4 +152,49 @@ void tv_tunnel_free(TvTunnel *tunnel)
 {
     free(tunnel->segments);
     memset(tunnel, 0, sizeof(*tunnel));
+}
+
+static void tunnel_ring_centroid(const TvTunnelSegment *s, int end, double *ox, double *oy)
+{
+    const double tau = 6.28318530717958647692;
+    int count = s->face_count - s->missing;
+    double cx = (end ? s->x1 : s->x0) / 4096.0;
+    double cy = (end ? s->y1 : s->y0) / 4096.0;
+    double a0 = end ? s->exit_start_angle : s->start_angle;
+    double a1 = end ? s->exit_end_angle : s->end_angle;
+    double rx = (end ? s->end_rx : s->start_rx) / 4096.0;
+    double ry = (end ? s->end_ry : s->start_ry) / 4096.0;
+    double sx = 0.0, sy = 0.0;
+    for (int i = 0; i < s->face_count; ++i) {
+        if (i >= count) {
+            sx += cx;
+            sy += cy;
+        } else {
+            double angle = (a0 + (double)i * (a1 - a0) / count) * tau / 65536.0;
+            sx += cx + rx * cos(angle);
+            sy += cy + ry * sin(angle);
+        }
+    }
+    *ox = sx / s->face_count;
+    *oy = sy / s->face_count;
+}
+
+/* Interpolated tunnel centerline matching GAME.EXE 0x34ee0 / 0x26f79:
+   averages each ring's vertices so partial-arc tunnels stay centered inside
+   the open cross-section rather than hugging an asymmetric wall. */
+int tv_tunnel_center_at(const TvTunnel *tunnel, double z,
+                        double *x, double *y, double *dx, double *dy)
+{
+    size_t index;
+    double t, x0, y0, x1, y1;
+    if (!tunnel || !tunnel->count || !tunnel->segments) return 0;
+    index = (size_t)fmax(0.0, fmin((double)tunnel->count - 1.0, floor(z)));
+    t = fmax(0.0, fmin(1.0, z - (double)index));
+    tunnel_ring_centroid(&tunnel->segments[index], 0, &x0, &y0);
+    tunnel_ring_centroid(&tunnel->segments[index], 1, &x1, &y1);
+    if (x) *x = x0 + (x1 - x0) * t;
+    if (y) *y = y0 + (y1 - y0) * t;
+    if (dx) *dx = x0 - x1;
+    if (dy) *dy = y0 - y1;
+    return 1;
 }

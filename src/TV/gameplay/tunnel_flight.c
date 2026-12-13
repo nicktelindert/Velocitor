@@ -2,6 +2,8 @@
 #include "transition.h"
 #include "text_resource.h"
 #include "texture.h"
+#include "gpu_scene.h"
+#include "model_render.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -47,7 +49,9 @@ static SDL_Texture *load_texture(const char *path, const TvPod *pod, SDL_Rendere
         goto done;
     }
     side = entry->size == 4096 ? 64 : 256;
-    texture = tv_texture_indexed(renderer, data, side, side, palette, masked, 1);
+    texture = tv_model_build_pbr_texture(renderer, name, data, side, palette, masked);
+    if (!texture)
+        texture = tv_texture_indexed(renderer, data, side, side, palette, masked, 1);
     if (!texture) goto sdl_error;
     goto done;
 sdl_error:
@@ -914,6 +918,10 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
 {
     int first = (int)floor(camera->z) - 1, last = (int)floor(camera->z) + 5, k;
     int backwards = cos(camera->yaw) * cos(camera->pitch) < 0;
+    TvFlightCamera active_cam = *camera;
+    TvOutdoorLight tunnel_light = {0};
+    TvGpuScene *gpu = camera->gpu ? camera->gpu : tv_gpu_scene_get(renderer);
+    int started_gpu = 0;
     if (first < 0) first = 0;
     if (last >= (int)flight->tunnel.count) last = (int)flight->tunnel.count - 1;
     for (k = first; k <= last; ++k)
@@ -921,6 +929,61 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
             last = k;
             break;
         }
+    if (gpu && !camera->gpu) {
+        int out_w = (int)camera->width, out_h = (int)camera->height;
+        if (out_w <= 0 || out_h <= 0) SDL_GetRenderOutputSize(renderer, &out_w, &out_h);
+        if (!tv_gpu_scene_begin(gpu, out_w, out_h)) goto error;
+        started_gpu = 1;
+        active_cam.gpu = gpu;
+        /* enabled=0 leaves CPU vertex colors untouched while flagging ao_receiver=1
+           so flight.frag applies PBR maps and dynamic lights to tunnel geometry. */
+        active_cam.light = &tunnel_light;
+        {
+            const char *flip_env = getenv("TV_PBR_NORMAL_FLIP_Y");
+            float normal_y_sign = (flip_env && !strcmp(flip_env, "1")) ? -1.0f : 1.0f;
+            TvGpuPbrLight pbr_light = {
+                .sun_view = {0.f, 0.f, -1.f, 0.f},
+                .up_view = {0.f, 1.f, 0.f, 0.f},
+                .sky_color = {0.75f, 0.85f, 1.f, normal_y_sign},
+                .ground_color = {0.35f, 0.35f, 0.4f, 0.f}
+            };
+            if (!tv_gpu_scene_pbr(gpu, NULL, &pbr_light)) goto error;
+        }
+        {
+            /* Ship searchlight + nearby tunnel wall light fixtures in view space. */
+            double cy = cos(camera->yaw), sy = sin(camera->yaw);
+            double cp = cos(camera->pitch), sp = sin(camera->pitch);
+            double cr = cos(camera->roll), sr = sin(camera->roll);
+            float rx = (float)(cy * cr - sy * sp * sr), ry = (float)(cp * sr),
+                  rz = (float)(-sy * cr - cy * sp * sr);
+            float ux = (float)(-sy * sp * cr - cy * sr), uy = (float)(cp * cr),
+                  uz = (float)(-cy * sp * cr + sy * sr);
+            float fx = (float)(sy * cp), fy = (float)sp, fz = (float)(cy * cp);
+            TvGpuPointLight lights[TV_GPU_MAX_LIGHTS];
+            size_t light_count = 0;
+            /* Forward ship headlamp inside tunnel. */
+            lights[light_count++] = (TvGpuPointLight){
+                {0.f, 0.12f, 0.7f, 7.5f}, {1.0f, 0.94f, 0.84f, 1.55f}
+            };
+            for (k = first; k <= last && light_count < TV_GPU_MAX_LIGHTS; ++k) {
+                const TvTunnelSegment *seg = &flight->tunnel.segments[k];
+                if (seg->light_face < 0 || seg->light_face >= seg->face_count) continue;
+                double ax, ay, bx, by;
+                ring_vertex(seg, 0, seg->light_face, &ax, &ay);
+                ring_vertex(seg, 0, (seg->light_face + 1) % seg->face_count, &bx, &by);
+                double lx = 0.5 * (ax + bx) - camera->x;
+                double ly = 0.5 * (ay + by) - camera->y;
+                double lz = (k + 0.5) - camera->z;
+                lights[light_count++] = (TvGpuPointLight){
+                    {(float)(lx * rx + ly * ry + lz * rz),
+                     (float)(lx * ux + ly * uy + lz * uz),
+                     (float)(lx * fx + ly * fy + lz * fz), 4.2f},
+                    {0.85f, 0.92f, 1.0f, 1.35f}
+                };
+            }
+            if (!tv_gpu_scene_lights(gpu, lights, light_count)) goto error;
+        }
+    }
     if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) goto error;
     if (last == (int)flight->tunnel.count - 1) {
         const TvTunnelSegment *s = &flight->tunnel.segments[last];
@@ -931,24 +994,26 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
             ring_vertex(s, 1, i, &x, &y);
             end[i] = (TvFlightVertex){x, y, (double)flight->tunnel.count, 0, 0};
         }
-        if (!tv_flight_polygon(renderer, NULL, camera, end, (size_t)s->face_count,
+        if (!tv_flight_polygon(renderer, NULL, &active_cam, end, (size_t)s->face_count,
                                (SDL_Color){143, 169, 193, 255})) goto error;
     }
     for (k = backwards ? first : last; backwards ? k <= last : k >= first; k += backwards ? 1 : -1) {
         const TvTunnelSegment *s = &flight->tunnel.segments[k];
-        if (backwards && !draw_obstacle(flight, renderer, camera, s, k)) goto error;
-        if (!backwards && !draw_tunnel_walls(flight, renderer, camera, s, k)) goto error;
+        if (backwards && !draw_obstacle(flight, renderer, &active_cam, s, k)) goto error;
+        if (!backwards && !draw_tunnel_walls(flight, renderer, &active_cam, s, k)) goto error;
         if (draw) {
-            TvFlightCamera slice = *camera;
+            TvFlightCamera slice = active_cam;
             slice.clip_z_min = k;
             slice.clip_z_max = k + 1;
             if (!draw(context, renderer, &slice)) goto error;
         }
-        if (backwards && !draw_tunnel_walls(flight, renderer, camera, s, k)) goto error;
-        if (!backwards && !draw_obstacle(flight, renderer, camera, s, k)) goto error;
+        if (backwards && !draw_tunnel_walls(flight, renderer, &active_cam, s, k)) goto error;
+        if (!backwards && !draw_obstacle(flight, renderer, &active_cam, s, k)) goto error;
     }
+    if (started_gpu && !tv_gpu_scene_end(gpu)) goto error;
     return 1;
 error:
+    if (started_gpu) tv_gpu_scene_end(gpu);
     fprintf(stderr, "Cannot draw tunnel: %s\n", SDL_GetError());
     return 0;
 }

@@ -23,7 +23,7 @@ int main(int argc, char **argv)
     const char *pod = argc > 1 ? argv[1] : "TV/CDROM.POD";
     const char *level = argc > 2 ? argv[2] : "ARTIC.LVL";
     TvTerrain *terrain = calloc(1, sizeof(*terrain));
-    const int tile = TV_TILE_SIZE, pad = tv_terrain_atlas_strip_pad();
+    const int tile = TV_TILE_SIZE * 4, pad = 0; /* the 4x cell */
     const int stride = tv_terrain_atlas_strip_stride();
     size_t mismatches = 0, checked = 0;
     unsigned cell;
@@ -46,10 +46,10 @@ int main(int argc, char **argv)
             unsigned first = cell - cell % batch;
             unsigned in_batch = cells - first < batch ? cells - first : batch;
             SDL_Surface *strip = tv_terrain_atlas_strip(terrain, first, in_batch, 0);
-            SDL_Surface *upscaled = strip ? tv_ai_scale_level_2x(strip) : NULL;
+            SDL_Surface *upscaled = strip ? tv_ai_scale_level_4x(strip) : NULL;
             /* Standalone: this cell alone in its own padded window. */
             SDL_Surface *alone = tv_terrain_atlas_strip(terrain, cell, 1, 0);
-            SDL_Surface *alone_upscaled = alone ? tv_ai_scale_level_2x(alone) : NULL;
+            SDL_Surface *alone_upscaled = alone ? tv_ai_scale_level_4x(alone) : NULL;
             SDL_Rect strip_rect, alone_rect;
             if (!upscaled || !alone_upscaled) {
                 puts("AI upscaler unavailable; nothing to compare");
@@ -59,10 +59,10 @@ int main(int argc, char **argv)
                 SDL_DestroySurface(alone);
                 return 0;
             }
-            strip_rect = tv_terrain_atlas_strip_interior_upscaled(cell - first);
-            alone_rect = tv_terrain_atlas_strip_interior_upscaled(0);
-            for (int y = 0; y < tile * 2; ++y)
-                for (int x = 0; x < tile * 2; ++x) {
+            strip_rect = tv_terrain_atlas_strip_interior_4x(cell - first);
+            alone_rect = tv_terrain_atlas_strip_interior_4x(0);
+            for (int y = 0; y < tile * 4; ++y)
+                for (int x = 0; x < tile * 4; ++x) {
                     size_t strip_at = (size_t)(strip_rect.y + y) * upscaled->pitch
                         + (size_t)(strip_rect.x + x) * 4;
                     size_t alone_at = (size_t)(alone_rect.y + y) * alone_upscaled->pitch

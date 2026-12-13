@@ -111,36 +111,47 @@ int main(int argc, char **argv)
         original = plain;
     }
 
-    /* The fresh AI upscale of the same cell (standalone). */
+    /* The fresh AI upscale of the same cell (standalone): the level 4x model
+        the atlas runs, one pass. */
     {
         SDL_Surface *window = tv_terrain_atlas_strip(terrain, 0, 1, 0);
         SDL_Rect interior = tv_terrain_atlas_strip_interior(0);
         SDL_Surface *upscaled = NULL;
         CHECK(window);
-        upscaled = tv_ai_scale_level_2x(window);
+        upscaled = tv_ai_scale_level_4x(window);
         if (upscaled) {
-            SDL_Rect src = {interior.x * 2, interior.y * 2, tile * 2, tile * 2};
-            ai = SDL_CreateSurface(tile * 2, tile * 2, SDL_PIXELFORMAT_RGBA32);
+            /* The 4x interior of cell 0: pad tiles in, quadrupled. */
+            SDL_Rect src = tv_terrain_atlas_strip_interior_4x(0);
+            ai = SDL_CreateSurface(tile * 4, tile * 4, SDL_PIXELFORMAT_RGBA32);
             CHECK(ai);
             CHECK(SDL_BlitSurface(upscaled, &src, ai, NULL));
             SDL_DestroySurface(upscaled);
-        } else puts("AI upscaler unavailable");
+        } else puts("AI upscaler unavailable (needs assets/ai/level-4x.*)");
         SDL_DestroySurface(window);
     }
     CHECK(ai);
 
-    /* The session's cached atlas, if any. */
+    /* The session's cached tile or atlas, if any (.dds or .png). */
     if (cache) {
-        cached = tv_surface_from_png(cache);
-        if (!cached) printf("No cached atlas at %s\n", cache);
+        size_t clen = strlen(cache);
+        if (clen > 4 && !SDL_strcasecmp(cache + clen - 4, ".dds")) {
+            TvBc7Image img = {0};
+            if (tv_bc7_read_dds(cache, &img)) {
+                cached = tv_bc7_decode_surface(&img);
+                tv_bc7_free(&img);
+            }
+        } else {
+            cached = tv_surface_from_png(cache);
+        }
+        if (!cached) printf("No cached atlas/tile at %s\n", cache);
     }
 
     snprintf(path, sizeof(path), "%s-original.png", prefix);
     CHECK(write_png(path, original));
-    printf("Original (nearest 2x): %s\n", path);
+    printf("Original (nearest 4x): %s\n", path);
     snprintf(path, sizeof(path), "%s-ai.png", prefix);
     CHECK(write_png(path, ai));
-    printf("AI 2x: %s\n", path);
+    printf("AI 4x: %s\n", path);
     if (cached) {
         snprintf(path, sizeof(path), "%s-cached.png", prefix);
         CHECK(write_png(path, cached));

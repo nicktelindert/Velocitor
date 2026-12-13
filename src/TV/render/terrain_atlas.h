@@ -2,17 +2,25 @@
 #define TV_TERRAIN_ATLAS_H
 
 #include <SDL3/SDL.h>
+#include "../gameplay/flight.h"
 #include "terrain.h"
 
-/* The terrain atlas and sky loader: the level textures assembled into one
-   GPU upload, with the optional AI 2x upscaling and the PNG cache, plus the
-   sky archive parser. Split from game.c per the bug list's clean-code pass:
-   building the atlas is one behaviour with its own state (the cell size). */
+/* The terrain atlas and sky loader: the level textures assembled into the
+   split GPU atlas from single cached BC7 (.dds) tiles (`orig_` 64x64 or
+   `up_` 256x256 via the 4x AI upscaler), plus the sky archive parser.
 
-/* Builds the level terrain atlas. `ai_textures` doubles the cells through the
-   level AI model (cached per level); the result samples nearest. */
-SDL_Texture *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
-                              int fog_enabled, const char *level_name, int ai_textures);
+   The atlas is a virtual grid of TV_ATLAS_COLUMNS tile-texture columns
+   (1 row per texture row on the GPU path, or TV_FOG_LEVELS fog rows on the
+   legacy software path), chopped into split GPU textures capped at 8192x8192
+   and the renderer's texture limit. */
+
+/* Builds the level terrain atlas. `ai_textures` selects 4x upscaled 256x256
+   BC7 tiles (`up_*.dds`) instead of original 64x64 BC7 tiles (`orig_*.dds`),
+   converting and caching missing tiles on first level load. */
+TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                  int fog_enabled, const char *level_name, int ai_textures);
+/* Releases the atlas and every split texture. NULL is allowed. */
+void tv_terrain_atlas_free(TvTerrainAtlas *atlas);
 /* The atlas cell size in texels of the last build: the flight batch and the
    GPU terrain upload share it. */
 float tv_terrain_atlas_cell(void);
@@ -28,7 +36,8 @@ int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer
    upscales exactly as it would alone while the model processes one large
    input instead of many tiny ones. The geometry is shared between the
    strip fill and the upscaled blits, and exposed here for the layout
-   regression test. */
+   regression test. The 4x path runs the same strip through two 2x passes
+   (64 -> 128 -> 256), so the interior rect comes in 2x and 4x flavours. */
 
 /* The clamp pad width around each cell, in source texels. */
 int tv_terrain_atlas_strip_pad(void);
@@ -38,6 +47,8 @@ int tv_terrain_atlas_strip_stride(void);
 SDL_Rect tv_terrain_atlas_strip_interior(unsigned cell);
 /* The same rectangle in the 2x upscaled strip's coordinates. */
 SDL_Rect tv_terrain_atlas_strip_interior_upscaled(unsigned cell);
+/* The same rectangle in the 4x (two-pass) upscaled strip's coordinates. */
+SDL_Rect tv_terrain_atlas_strip_interior_4x(unsigned cell);
 /* Builds the strip for cells [first, first + cells): a fresh RGBA32
    surface of cells * stride wide and stride high, or NULL. */
 SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
