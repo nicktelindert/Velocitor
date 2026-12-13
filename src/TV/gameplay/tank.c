@@ -14,7 +14,8 @@ static double delta(double value)
 
 static int gun_mount(int32_t logic)
 {
-    return logic == 12 || logic == 13 || logic == 14 || logic == 30 || logic == 31 || logic == 35;
+    return logic == 12 || logic == 13 || logic == 14 || logic == 23
+        || logic == 27 || logic == 30 || logic == 31 || logic == 35;
 }
 
 static void muzzle_position(const TvTank *tank, size_t index, double *x, double *y, double *z)
@@ -34,7 +35,8 @@ int tv_tank_init(TvTank *tank, const TvObject *object, const TvObjectDefinition 
     size_t i;
     *tank = (TvTank){0};
     if (object->strength <= 0 || !(gun_mount(def->logic) || def->logic == 1 || def->logic == 3
-        || def->logic == 6 || def->logic == 10 || def->logic == 11 || def->logic == 22)) return 1;
+        || def->logic == 6 || def->logic == 10 || def->logic == 11 || def->logic == 22
+        || def->logic == 26)) return 1;
     if (def->firing_vertices[0] < 0 || def->firing_vertices[0] > 8 || model->scale <= 0) {
         fprintf(stderr, "Invalid stationary weapon firing vertices or model scale: %s\n", def->model);
         return 0;
@@ -68,6 +70,9 @@ int tv_tank_init(TvTank *tank, const TvObject *object, const TvObjectDefinition 
     }
     tank->pose.yaw = object->yaw * (tau / 65536.0);
     tank->pose.pitch = -object->pitch * (tau / 65536.0);
+    tank->pose.home_x = tank->pose.x;
+    tank->pose.home_y = tank->pose.y;
+    tank->pose.home_z = tank->pose.z;
     tank->gun_yaw = tank->pose.yaw;
     tank->gun_pitch = tank->pose.pitch;
     return 1;
@@ -81,6 +86,14 @@ int tv_tank_step(TvTank *tank, const TvObjectDefinition *def,
     double x = pose->x, y = pose->y, z = pose->z;
     int mounted = gun_mount(def->logic);
     if (!pose->enabled || dt <= 0) return 0;
+    /* Logic 26 (shield generator fild.bin, GAME.EXE 0x27980): stationary
+       spinner with a gentle vertical hover pulse. */
+    if (def->logic == 26) {
+        pose->aux_timer += dt;
+        pose->yaw = remainder(pose->yaw + tau * 0.5 * dt, tau);
+        pose->y = pose->home_y + 0.06 * sin(pose->aux_timer * 2.0);
+        return 0;
+    }
     dx = tank->surface ? delta(player->x - x) : player->x - x;
     dz = tank->surface ? delta(player->z - z) : player->z - z;
     double body_yaw = atan2(dx, dz);
@@ -102,11 +115,18 @@ int tv_tank_step(TvTank *tank, const TvObjectDefinition *def,
     pitch = atan2(dy, hypot(dx, dz));
     turn = fmin(1.0, fmax(0.0, def->motion_weapon.turn / 65536.0 * dt));
     if (mounted) {
-        tank->gun_yaw += remainder(yaw - tank->gun_yaw, tau) * turn;
-        tank->gun_pitch += (pitch - tank->gun_pitch) * turn;
-        if (def->logic == 31 || def->logic == 35) pose->yaw += tau / 8 * dt;
-        else if (def->logic == 30)
-            pose->yaw += remainder(body_yaw - pose->yaw, tau) * turn;
+        if (def->logic == 23) {
+            /* Logic 23 (volcano, GAME.EXE 0x27700): erupts upward at varying angles. */
+            pose->aux_timer += dt;
+            tank->gun_yaw = remainder(pose->aux_timer * 2.3 + pose->x * 3.1, tau);
+            tank->gun_pitch = 1.05 + 0.35 * sin(pose->aux_timer * 1.7);
+        } else {
+            tank->gun_yaw += remainder(yaw - tank->gun_yaw, tau) * turn;
+            tank->gun_pitch += (pitch - tank->gun_pitch) * turn;
+            if (def->logic == 31 || def->logic == 35) pose->yaw += tau / 8 * dt;
+            else if (def->logic == 27 || def->logic == 30)
+                pose->yaw += remainder(body_yaw - pose->yaw, tau) * turn;
+        }
     } else {
         if (def->logic != 11) pose->yaw += remainder(yaw - pose->yaw, tau) * turn;
         if (def->logic != 10) pose->pitch += (pitch - pose->pitch) * turn;

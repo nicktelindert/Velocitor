@@ -50,7 +50,8 @@ const TvFighter *tv_world_object_pose(const TvTerrain *terrain, const TvObjects 
     const TvObjectDefinition *def = &objects->definitions[obj->definition];
     if (fighters && fighters[index].enabled) return &fighters[index];
     if (tanks && tanks[index].pose.enabled) return &tanks[index].pose;
-    if (index == (size_t)cave_boss && def->logic == 0x1f) {
+    if ((index == (size_t)cave_boss && def->logic == 0x1f)
+        || (cave_boss >= 0 && def->logic == 34)) {
         double x = tv_world_to_map(obj->x), z = tv_world_to_map(obj->z);
         *scratch = (TvFighter){.enabled = 1, .x = tv_world_offset_to_map(obj->x, def->offset_x),
             .y = tv_cave_ceiling(terrain, x, z), .z = tv_world_offset_to_map(obj->z, def->offset_z),

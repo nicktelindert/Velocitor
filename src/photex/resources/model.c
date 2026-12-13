@@ -243,10 +243,69 @@ static void rescale_key(TvModel *key, int32_t scale)
 const TvModel *tv_model_morph_key(const TvModel *model, double time)
 {
     int key;
-    if (!model || !model->key_count) return model;
-    key = (int)(time / (model->key_ticks / 65536.0)) % model->key_count;
+    if (!model || !model->key_count || model->key_ticks <= 0) return model;
+    key = (int)floor(time / (model->key_ticks / 65536.0)) % model->key_count;
     if (key < 0) key += model->key_count;
     return key ? &model->keys[key - 1] : model;
+}
+
+static const TvModel *morph_key_at(const TvModel *model, int index)
+{
+    return index ? &model->keys[index - 1] : model;
+}
+
+int tv_model_morph_eval(const TvModel *model, double time, TvModelVertex *out)
+{
+    double period, pos, t, t2, t3, w0, w1, w2, w3;
+    int count, k0, k1, k2, k3;
+    const TvModel *m0, *m1, *m2, *m3;
+    size_t i;
+    if (!model || !out || !model->vertex_count) return 0;
+    if (model->key_count <= 1 || model->key_ticks <= 0) {
+        memcpy(out, model->vertices, model->vertex_count * sizeof(*out));
+        return 0;
+    }
+    count = model->key_count;
+    for (int k = 1; k < count; ++k) {
+        if (model->keys[k - 1].vertex_count != model->vertex_count) {
+            const TvModel *key = tv_model_morph_key(model, time);
+            if (key->vertex_count == model->vertex_count)
+                memcpy(out, key->vertices, model->vertex_count * sizeof(*out));
+            else
+                memcpy(out, model->vertices, model->vertex_count * sizeof(*out));
+            return 0;
+        }
+    }
+    period = model->key_ticks / 65536.0;
+    pos = time / period;
+    k1 = (int)floor(pos);
+    t = pos - (double)k1;
+    k1 %= count;
+    if (k1 < 0) k1 += count;
+    k0 = (k1 - 1 + count) % count;
+    k2 = (k1 + 1) % count;
+    k3 = (k1 + 2) % count;
+    m0 = morph_key_at(model, k0);
+    m1 = morph_key_at(model, k1);
+    m2 = morph_key_at(model, k2);
+    m3 = morph_key_at(model, k3);
+    /* Catmull-Rom cubic spline weights matching GAME.EXE FUN_00040f70. */
+    t2 = t * t;
+    t3 = t2 * t;
+    w0 = -0.5 * t3 + t2 - 0.5 * t;
+    w1 = 1.5 * t3 - 2.5 * t2 + 1.0;
+    w2 = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
+    w3 = 0.5 * t3 - 0.5 * t2;
+    for (i = 0; i < model->vertex_count; ++i) {
+        const TvModelVertex *v0 = &m0->vertices[i];
+        const TvModelVertex *v1 = &m1->vertices[i];
+        const TvModelVertex *v2 = &m2->vertices[i];
+        const TvModelVertex *v3 = &m3->vertices[i];
+        out[i].x = (int32_t)llround(w0 * v0->x + w1 * v1->x + w2 * v2->x + w3 * v3->x);
+        out[i].y = (int32_t)llround(w0 * v0->y + w1 * v1->y + w2 * v2->y + w3 * v3->y);
+        out[i].z = (int32_t)llround(w0 * v0->z + w1 * v1->z + w2 * v2->z + w3 * v3->z);
+    }
+    return 1;
 }
 
 const char *tv_model_face_texture(const TvModel *model, const TvModelFace *face, double time)

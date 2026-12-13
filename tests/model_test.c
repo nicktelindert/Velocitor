@@ -169,6 +169,24 @@ int main(int argc, char **argv)
         CHECK(strcmp(tv_model_face_texture(&model, &model.faces[1], 0.51), "static.raw") == 0);
         tv_model_free(&model);
     }
+    /* Catmull-Rom morph interpolation (GAME.EXE FUN_00040f70). */
+    {
+        TvModelVertex k0v[] = {{0, 0, 0}}, k1v[] = {{1000, 0, 0}},
+                      k2v[] = {{2000, 1000, 0}}, k3v[] = {{1000, 1000, 0}};
+        TvModel keys[3] = {
+            {.scale = 1, .vertices = k1v, .vertex_count = 1},
+            {.scale = 1, .vertices = k2v, .vertex_count = 1},
+            {.scale = 1, .vertices = k3v, .vertex_count = 1}
+        };
+        TvModel morph = {.scale = 1, .vertices = k0v, .vertex_count = 1,
+                         .key_count = 4, .key_ticks = 65536.0, .keys = keys};
+        TvModelVertex out[1];
+        CHECK(tv_model_morph_eval(&morph, 0.0, out) && out[0].x == 0 && out[0].y == 0);
+        CHECK(tv_model_morph_eval(&morph, 0.5, out) && out[0].x == 375 && out[0].y == -125);
+        CHECK(tv_model_morph_eval(&morph, 1.0, out) && out[0].x == 1000 && out[0].y == 0);
+        CHECK(tv_model_morph_eval(&morph, 1.5, out) && out[0].x == 1625 && out[0].y == 500);
+        CHECK(tv_model_morph_eval(&morph, 2.0, out) && out[0].x == 2000 && out[0].y == 1000);
+    }
     if (argc > 1 && !strcmp(argv[1], "--real-data")) {
         TvPod pod = {0}, startup = {0};
         CHECK(tv_pod_read("TV/CDROM.POD", &pod));

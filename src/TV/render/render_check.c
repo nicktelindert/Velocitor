@@ -122,8 +122,9 @@ int tv_update_weapon_targets(TvWeaponTarget *targets, const TvObjects *objects,
             if (!wreck) return 0;
             tv_weapon_target_bounds(&targets[i], wreck, def->logic);
         } else if (models && obj->strength > 0) {
+            const TvModel *base = tv_model_scene_model(models, obj->definition);
             const TvModel *current = tv_model_scene_current(models, obj->definition);
-            if (current && current != targets[i].body_model)
+            if (current && (current != targets[i].body_model || current != base))
                 tv_weapon_target_bounds(&targets[i], current, def->logic);
         }
         targets[i].x = pose ? pose->x : tv_world_offset_to_map(obj->x, def->offset_x);

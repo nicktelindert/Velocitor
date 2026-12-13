@@ -12,7 +12,7 @@ typedef struct {
 int tv_game_add_enemy_shot(TvEnemyShots *list, const TvFighter *fighter, TvTank *tank,
                            const TvObjectDefinition *def);
 
-int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, const TvObjects *objects,
+int tv_game_step_fighters(TvFighter *fighters, TvTank *tanks, TvObjects *objects,
                           const TvTerrain *terrain, const TvFlightCamera *camera,
                           double player_speed, TvEnemyShots *shots, TvPlayerHealth *health,
                           TvAudio *audio, double dt, TvFlightCollision collision, void *collision_context,

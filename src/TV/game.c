@@ -2517,12 +2517,22 @@ run_loop:
                 fprintf(stderr, "Cannot draw smart bomb flash: %s\n", SDL_GetError()); goto done;
             }
         }
+        /* Match GAME.EXE (0x13168 & 0x12dd0): in 3rd-person view, flicker the
+           ship while cloaked or in post-hit grace, and flash SHEILD0..3.RAW
+           for 0.25s after taking a hit. */
+        int ship_flicker = !cinematic && third_person == 1 && health.shields > 0
+            && (health.invisibility_time > 0 || health.grace > 0)
+            && ((int)floor(pickup_anim * 20.0) & 1);
+        double shield_elapsed = (!cinematic && third_person == 1 && health.shields > 0
+                                 && health.shake_time > 0)
+            ? (TV_PLAYER_HIT_SHAKE - health.shake_time) : -1.0;
+        tv_model_scene_set_player_shield(models, shield_elapsed);
         Uint64 phase = check_performance ? SDL_GetPerformanceCounter() : 0;
         TunnelDrawContext tunnel_scene = {
             .terrain = terrain, .models = models, .pickup_models = pickup_models, .enemy_models = tunnel_models,
             .pickup_objects = &pickup_object_list, .enemies = &tunnel_objects, .pickups = &tunnel_pickups,
             .fighters = tunnel_fighters, .tanks = tunnel_tanks, .weapon = &weapon, .effects = effects,
-            .player = &camera, .third_person = third_person
+            .player = &camera, .third_person = third_person && !ship_flicker
         };
         if (tunnel.active && third_person) tv_tunnel_constrain_camera(&tunnel, &effect_camera);
 #ifdef TV_FLIGHT_CHECK
@@ -2541,7 +2551,7 @@ run_loop:
                           : !tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,
                                 pickup_models, &pickup_object_list, &surface_pickups, &camera,
                                 fighters, tanks, &shots, third_person, &effect_camera, &mission,
-                                cinematic ? cinema.ship_visible : third_person == 1, world_space,
+                                cinematic ? cinema.ship_visible : (third_person == 1 && !ship_flicker), world_space,
                                 tv_cave_boss_id(&mission, &route, world_space),
                                 tv_draw_surface_tunnel_mouths, &mouths,
                                 cinematic ? NULL : &weapon, effects, gpu_terrain_enabled)) goto done;

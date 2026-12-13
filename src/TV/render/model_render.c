@@ -17,6 +17,7 @@ typedef struct {
 } ModelTexture;
 struct TvModelScene {
     TvModel *models;
+    TvModel *morphed;
     TvModel *wrecks;
     double *radii;
     double *wreck_radii;
@@ -31,6 +32,8 @@ struct TvModelScene {
     TvModel briefing;
     int player_loaded;
     int departure_loaded;
+    int shield_loaded;
+    double player_shield_elapsed;
     struct ModelBsp *geometry;
 };
 
@@ -266,6 +269,8 @@ const TvModel *tv_model_scene_current(const TvModelScene *scene, size_t index)
         fprintf(stderr, "Invalid model index %zu\n", index);
         return NULL;
     }
+    if (scene->morphed && scene->morphed[index].vertices)
+        return &scene->morphed[index];
     return tv_model_morph_key(&scene->models[index], scene->animation_time);
 }
 
@@ -352,7 +357,13 @@ static int preload_model_textures(TvModelScene *scene, const char *path, const T
 
 void tv_model_scene_set_time(TvModelScene *scene, double time)
 {
-    if (scene) scene->animation_time = time;
+    size_t i;
+    if (!scene) return;
+    scene->animation_time = time;
+    if (!scene->morphed) return;
+    for (i = 0; i < scene->model_count; ++i)
+        if (scene->morphed[i].vertices)
+            tv_model_morph_eval(&scene->models[i], time, scene->morphed[i].vertices);
 }
 
 TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
@@ -368,10 +379,12 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     }
     scene->model_count = objects->definition_count;
     scene->models = calloc(scene->model_count, sizeof(*scene->models));
+    scene->morphed = calloc(scene->model_count, sizeof(*scene->morphed));
     scene->wrecks = calloc(scene->model_count, sizeof(*scene->wrecks));
     scene->radii = calloc(scene->model_count, sizeof(*scene->radii));
     scene->wreck_radii = calloc(scene->model_count, sizeof(*scene->wreck_radii));
-    if (scene->model_count && (!scene->models || !scene->wrecks || !scene->radii || !scene->wreck_radii)) {
+    if (scene->model_count && (!scene->models || !scene->morphed || !scene->wrecks
+                               || !scene->radii || !scene->wreck_radii)) {
         fprintf(stderr, "Cannot allocate model list\n");
         goto fail;
     }
@@ -384,6 +397,24 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
         if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
         scene->radii[i] = model_radius(model);
         model->object_logic = objects->definitions[i].logic;
+        if (model->key_count > 1 && model->key_ticks > 0 && model->vertex_count) {
+            TvModel *pose = &scene->morphed[i];
+            pose->vertices = malloc(model->vertex_count * sizeof(*pose->vertices));
+            if (!pose->vertices) {
+                fprintf(stderr, "Cannot allocate morph vertex buffer\n");
+                goto fail;
+            }
+            pose->scale = model->scale;
+            pose->object_logic = model->object_logic;
+            pose->vertex_count = model->vertex_count;
+            pose->faces = model->faces;
+            pose->face_count = model->face_count;
+            pose->animations = model->animations;
+            pose->animation_count = model->animation_count;
+            tv_model_morph_eval(model, scene->animation_time, pose->vertices);
+            for (int k = 1; k < model->key_count; ++k)
+                scene->radii[i] = fmax(scene->radii[i], model_radius(&model->keys[k - 1]));
+        }
         if (!preload_model_textures(scene, path, &pod, renderer, terrain, model)) goto fail;
         if (objects->definitions[i].logic == 9) {
             TvModel *wreck = &scene->wrecks[i];
@@ -453,8 +484,33 @@ done:
 int tv_model_scene_load_player(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
                                const TvTerrain *terrain)
 {
-    return load_flight_model(scene, path, renderer, terrain, "SHIP.BIN",
-                              &scene->player, &scene->player_loaded);
+    static const char *const shield_frames[4] = {
+        "SHEILD0.RAW", "SHEILD1.RAW", "SHEILD2.RAW", "SHEILD3.RAW"
+    };
+    TvPod pod = {0};
+    int ok = load_flight_model(scene, path, renderer, terrain, "SHIP.BIN",
+                               &scene->player, &scene->player_loaded);
+    if (!ok) return 0;
+    scene->player_shield_elapsed = -1.0;
+    if (!scene->shield_loaded && tv_pod_read(path, &pod)) {
+        int loaded = 1;
+        for (int i = 0; i < 4; ++i) {
+            char res[33];
+            if (!tv_resource_name(res, "ART\\", shield_frames[i]) || !tv_pod_find(&pod, res)
+                || !get_texture(scene, path, &pod, renderer, terrain, shield_frames[i], 1)) {
+                loaded = 0;
+                break;
+            }
+        }
+        scene->shield_loaded = loaded;
+        tv_pod_free(&pod);
+    }
+    return 1;
+}
+
+void tv_model_scene_set_player_shield(TvModelScene *scene, double elapsed)
+{
+    if (scene) scene->player_shield_elapsed = elapsed;
 }
 
 typedef struct {
@@ -504,24 +560,134 @@ static int draw_bsp(const BspNode *node, ModelDraw *draw)
     return draw_bsp(front ? node->front : node->back, draw);
 }
 
+typedef struct {
+    TvFlightVertex points[3];
+    size_t face;
+    double dist2;
+} MorphTriangle;
+
+static int compare_morph_triangle(const void *a, const void *b)
+{
+    const MorphTriangle *left = a, *right = b;
+    return (left->dist2 < right->dist2) - (left->dist2 > right->dist2);
+}
+
+static int draw_morphed_model(ModelDraw *draw)
+{
+    const TvModel *model = draw->model;
+    double inv = 1.0 / (model->scale * 16.0);
+    size_t j, k, tri_count = 0, cap = 0;
+    MorphTriangle *tris = NULL;
+    if (!draw->camera->gpu) {
+        for (j = 0; j < model->face_count; ++j)
+            if (model->faces[j].corner_count >= 3)
+                cap += model->faces[j].corner_count - 2;
+        if (cap && !(tris = malloc(cap * sizeof(*tris)))) {
+            fprintf(stderr, "Cannot allocate morph triangle sort buffer\n");
+            return 0;
+        }
+    }
+    for (j = 0; j < model->face_count; ++j) {
+        const TvModelFace *face = &model->faces[j];
+        TvFlightVertex corners[8];
+        SDL_Texture *texture = NULL;
+        SDL_Color color = {255, 255, 255, 255};
+        if (face->corner_count < 3) continue;
+        if (draw->camera->gpu) {
+            if (face->textured) {
+                const char *tex = tv_model_face_texture(model, face, draw->scene->animation_time);
+                texture = lookup_texture(draw->scene, tex, face->masked);
+                if (!texture) return 0;
+            } else {
+                int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
+                color.r = draw->terrain->palette[index * 3];
+                color.g = draw->terrain->palette[index * 3 + 1];
+                color.b = draw->terrain->palette[index * 3 + 2];
+            }
+        }
+        for (k = 0; k < face->corner_count; ++k) {
+            const TvModelVertex *v = &model->vertices[face->corners[k].vertex];
+            double px = v->x * inv, py = v->y * inv, pz = v->z * inv;
+            double rx = px * draw->cr - py * draw->sr, ry = px * draw->sr + py * draw->cr;
+            double y = ry * draw->cp + pz * draw->sp, z = pz * draw->cp - ry * draw->sp;
+            corners[k] = (TvFlightVertex){
+                draw->x + rx * draw->cy + z * draw->sy,
+                draw->y + y,
+                draw->z - rx * draw->sy + z * draw->cy,
+                face->corners[k].u / 16777216.0f,
+                face->corners[k].v / 16777216.0f
+            };
+        }
+        for (k = 1; k + 1 < face->corner_count; ++k) {
+            TvFlightVertex pts[3] = {corners[0], corners[k], corners[k + 1]};
+            if (draw->camera->gpu) {
+                TvFlightCamera camera = *draw->camera;
+                SDL_Color lit;
+                if (face->unlit) camera.light = NULL;
+                lit = tv_flight_light_color(camera.light, pts, color, 0);
+                if (!tv_flight_perspective_polygon_batch(&draw->batch, texture, &camera, pts, 3, lit))
+                    return 0;
+            } else {
+                double cx = (pts[0].x + pts[1].x + pts[2].x) / 3.0 - draw->camera->x;
+                double cy = (pts[0].y + pts[1].y + pts[2].y) / 3.0 - draw->camera->y;
+                double cz = (pts[0].z + pts[1].z + pts[2].z) / 3.0 - draw->camera->z;
+                tris[tri_count++] = (MorphTriangle){
+                    .points = {pts[0], pts[1], pts[2]},
+                    .face = j,
+                    .dist2 = cx * cx + cy * cy + cz * cz
+                };
+            }
+        }
+    }
+    if (tris) {
+        qsort(tris, tri_count, sizeof(*tris), compare_morph_triangle);
+        for (j = 0; j < tri_count; ++j) {
+            const TvModelFace *face = &model->faces[tris[j].face];
+            SDL_Texture *texture = NULL;
+            SDL_Color color = {255, 255, 255, 255};
+            TvFlightCamera camera = *draw->camera;
+            if (face->textured) {
+                const char *tex = tv_model_face_texture(model, face, draw->scene->animation_time);
+                texture = lookup_texture(draw->scene, tex, face->masked);
+                if (!texture) { free(tris); return 0; }
+            } else {
+                int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
+                color.r = draw->terrain->palette[index * 3];
+                color.g = draw->terrain->palette[index * 3 + 1];
+                color.b = draw->terrain->palette[index * 3 + 2];
+            }
+            if (face->unlit) camera.light = NULL;
+            color = tv_flight_light_color(camera.light, tris[j].points, color, 0);
+            if (!tv_flight_perspective_polygon_batch(&draw->batch, texture, &camera,
+                                                     tris[j].points, 3, color)) {
+                free(tris);
+                return 0;
+            }
+        }
+        free(tris);
+    }
+    return 1;
+}
+
 static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
-                             const TvTerrain *terrain, const TvModel *model,
+                             const TvTerrain *terrain, const TvModel *model, int is_morphed,
                              const TvFlightCamera *camera, double x, double h, double z,
                              double angle, double pitch, double roll)
 {
-    /* Morph animations show the key of the scene's animation clock; every
-       key keeps its own cached BSP geometry. */
-    model = tv_model_morph_key(model, scene->animation_time);
-    ModelBsp *geometry = model_geometry(scene, model);
     ModelDraw draw = {.scene = scene, .model = model, .terrain = terrain, .camera = camera,
         .batch = {.renderer = renderer}, .x = x, .y = h, .z = z, .cy = cos(angle), .sy = sin(angle),
         .cp = cos(pitch), .sp = sin(pitch), .cr = cos(roll), .sr = sin(roll)};
     double dx = camera->x - x, dy = camera->y - h, dz = camera->z - z;
     double rx = dx * draw.cy - dz * draw.sy, rz = dx * draw.sy + dz * draw.cy;
     double ry = dy * draw.cp - rz * draw.sp;
-    if (!geometry) return 0;
     draw.eye = (TvFlightVertex){rx * draw.cr + ry * draw.sr, ry * draw.cr - rx * draw.sr,
         dy * draw.sp + rz * draw.cp, 0, 0};
+    if (is_morphed)
+        return draw_morphed_model(&draw) && tv_flight_batch_flush(&draw.batch);
+    model = tv_model_morph_key(model, scene->animation_time);
+    draw.model = model;
+    ModelBsp *geometry = model_geometry(scene, model);
+    if (!geometry) return 0;
     return draw_bsp(geometry->root, &draw) && tv_flight_batch_flush(&draw.batch);
 }
 
@@ -596,7 +762,7 @@ int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,
         fprintf(stderr, "Briefing model has not been loaded\n");
         return 0;
     }
-    return draw_flight_model(scene, renderer, terrain, &scene->briefing, &eye, 0, 0, 0, 0, 0, 0);
+    return draw_flight_model(scene, renderer, terrain, &scene->briefing, 0, &eye, 0, 0, 0, 0, 0, 0);
 }
 
 int tv_model_scene_load_departure(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
@@ -615,7 +781,7 @@ int tv_model_scene_draw_departure(TvModelScene *scene, SDL_Renderer *renderer,
         fprintf(stderr, "Departure model has not been loaded\n");
         return 0;
     }
-    return draw_flight_model(scene, renderer, terrain, &scene->departure, camera,
+    return draw_flight_model(scene, renderer, terrain, &scene->departure, 0, camera,
         camera->x + nearest_delta(x - camera->x), tv_terrain_height(terrain, x, z),
         camera->z + nearest_delta(z - camera->z), 0, 0, 0);
 }
@@ -624,14 +790,56 @@ int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                                const TvTerrain *terrain, const TvFlightCamera *player,
                                const TvFlightCamera *camera)
 {
+    static const char *const shield_frames[4] = {
+        "SHEILD0.RAW", "SHEILD1.RAW", "SHEILD2.RAW", "SHEILD3.RAW"
+    };
+    double sx, sy, sz;
     if (!scene->player_loaded) {
         fprintf(stderr, "Player model has not been loaded\n");
         return 0;
     }
-    return draw_flight_model(scene, renderer, terrain, &scene->player, camera,
-                             camera->x + nearest_delta(player->x - camera->x), player->y,
-                             camera->z + nearest_delta(player->z - camera->z),
-                             player->yaw, player->pitch, player->roll);
+    sx = camera->x + nearest_delta(player->x - camera->x);
+    sy = player->y;
+    sz = camera->z + nearest_delta(player->z - camera->z);
+    if (!draw_flight_model(scene, renderer, terrain, &scene->player, 0, camera,
+                           sx, sy, sz, player->yaw, player->pitch, player->roll))
+        return 0;
+    /* Original 3rd-person shield hit ripple (GAME.EXE 0x12dd0: SHEILD0..3.RAW
+       at 16 fps = 0.25s total). */
+    if (scene->shield_loaded && scene->player_shield_elapsed >= 0.0
+        && scene->player_shield_elapsed < 0.25) {
+        int frame = (int)(scene->player_shield_elapsed * 16.0);
+        SDL_Texture *tex;
+        if (frame < 0) frame = 0;
+        if (frame > 3) frame = 3;
+        tex = lookup_texture(scene, shield_frames[frame], 1);
+        if (tex) {
+            double cy = cos(camera->yaw), sya = sin(camera->yaw);
+            double cp = cos(camera->pitch), sp = sin(camera->pitch);
+            double r = 0.08;
+            double rx = cy * r, rz = -sya * r;
+            double ux = -sya * sp * r, uy = cp * r, uz = -cy * sp * r;
+            /* Offset slightly toward camera so the ripple surrounds the ship. */
+            double fx = sx - sya * cp * 0.03, fy = sy - sp * 0.03, fz = sz - cy * cp * 0.03;
+            TvFlightVertex c[4] = {
+                {fx - rx + ux, fy + uy, fz - rz + uz, 0, 0},
+                {fx + rx + ux, fy + uy, fz + rz + uz, 1, 0},
+                {fx + rx - ux, fy - uy, fz + rz - uz, 1, 1},
+                {fx - rx - ux, fy - uy, fz - rz - uz, 0, 1}
+            };
+            TvFlightVertex t0[3] = {c[0], c[1], c[2]};
+            TvFlightVertex t1[3] = {c[0], c[2], c[3]};
+            TvFlightBatch batch = {.renderer = renderer};
+            TvFlightCamera unlit = *camera;
+            SDL_Color white = {255, 255, 255, 255};
+            unlit.light = NULL;
+            if (!tv_flight_perspective_polygon_batch(&batch, tex, &unlit, t0, 3, white)
+                || !tv_flight_perspective_polygon_batch(&batch, tex, &unlit, t1, 3, white)
+                || !tv_flight_batch_flush(&batch))
+                return 0;
+        }
+    }
+    return 1;
 }
 
 int tv_model_scene_load_projectiles(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
@@ -683,7 +891,7 @@ int tv_model_scene_draw_projectile(TvModelScene *scene, SDL_Renderer *renderer,
         fprintf(stderr, "Projectile model %zu has not been loaded\n", index);
         return 0;
     }
-    return draw_flight_model(scene, renderer, terrain, &scene->projectiles[index],
+    return draw_flight_model(scene, renderer, terrain, &scene->projectiles[index], 0,
                              camera, camera->x + nearest_delta(x - camera->x), y,
                              camera->z + nearest_delta(z - camera->z), yaw, pitch, roll);
 }
@@ -701,15 +909,16 @@ static TvFlightCamera object_pose(const TvTerrain *terrain, const TvObjects *obj
     double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
              + def->offset_y / 1048576.0;
     double angle = obj->yaw * (6.283185307179586 / 65536.0);
-    double pitch = 0;
+    double pitch = 0, roll = 0;
     if (fighter && fighter->enabled) {
         x = camera->x + nearest_delta(fighter->x - camera->x);
         z = camera->z + nearest_delta(fighter->z - camera->z);
         h = fighter->y;
         angle = fighter->yaw;
         pitch = fighter->pitch;
+        roll = fighter->roll;
     }
-    return (TvFlightCamera){.x = x, .y = h, .z = z, .yaw = angle, .pitch = pitch};
+    return (TvFlightCamera){.x = x, .y = h, .z = z, .yaw = angle, .pitch = pitch, .roll = roll};
 }
 
 int tv_model_scene_flight_object_visible(const TvModelScene *scene, const TvTerrain *terrain,
@@ -728,9 +937,12 @@ int tv_model_scene_draw_flight_object(TvModelScene *scene, SDL_Renderer *rendere
                                       const TvFighter *fighter)
 {
     const TvObject *obj = &objects->objects[object_index];
-    const TvModel *model = obj->destroyed ? &scene->wrecks[obj->definition] : &scene->models[obj->definition];
+    int morphed = !obj->destroyed && scene->morphed && scene->morphed[obj->definition].vertices != NULL;
+    const TvModel *model = obj->destroyed ? &scene->wrecks[obj->definition]
+                         : morphed ? &scene->morphed[obj->definition]
+                         : &scene->models[obj->definition];
     TvFlightCamera pose = object_pose(terrain, objects, object_index, camera, fighter);
-    return draw_flight_model(scene, renderer, terrain, model, camera,
+    return draw_flight_model(scene, renderer, terrain, model, morphed, camera,
                              pose.x, pose.y, pose.z, pose.yaw, pose.pitch, pose.roll);
 }
 
@@ -756,8 +968,7 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
     for (i = 0; i < count; ++i) {
         const TvObject *obj = &objects->objects[order[i].index];
         const TvObjectDefinition *def = &objects->definitions[obj->definition];
-        const TvModel *model = tv_model_morph_key(&scene->models[obj->definition],
-                                                  scene->animation_time);
+        const TvModel *model = tv_model_scene_current(scene, obj->definition);
         double x = tv_world_offset_to_map(obj->x, def->offset_x);
         double z = tv_world_offset_to_map(obj->z, def->offset_z);
         double h = tv_terrain_height(terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
@@ -832,11 +1043,14 @@ void tv_model_scene_free(TvModelScene *scene)
     free(scene->projectiles);
     tv_model_free(&scene->departure);
     tv_model_free(&scene->briefing);
+    if (scene->morphed)
+        for (i = 0; i < scene->model_count; ++i) free(scene->morphed[i].vertices);
     if (scene->models)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->models[i]);
     if (scene->wrecks)
         for (i = 0; i < scene->model_count; ++i) tv_model_free(&scene->wrecks[i]);
     for (i = 0; i < scene->texture_count; ++i) tv_texture_destroy(scene->textures[i].texture);
+    free(scene->morphed);
     free(scene->models);
     free(scene->wrecks);
     free(scene->radii);

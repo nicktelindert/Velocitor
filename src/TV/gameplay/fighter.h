@@ -18,6 +18,12 @@ typedef struct {
     double clearance;
     /* The ground robots (logic 19) walk the surface instead of flying. */
     int walker;
+    double roll;
+    int maneuver;
+    double maneuver_angle;
+    double aux_timer;
+    int substate;
+    double home_x, home_y, home_z;
 } TvFighter;
 
 typedef struct {

@@ -48,6 +48,13 @@ typedef struct TvModel {
    0, or one of the additional keys. Plain models return themselves. */
 const TvModel *tv_model_morph_key(const TvModel *model, double time);
 
+/* Evaluates smooth Catmull-Rom cubic spline morph vertices at `time` (game
+   seconds) into `out` (length model->vertex_count), matching GAME.EXE
+   FUN_00040f70. Returns 1 when smoothly morphed, 0 for static/non-morph models
+   (leaving `out` filled with the discrete key's vertices when vertex counts
+   match). */
+int tv_model_morph_eval(const TvModel *model, double time, TvModelVertex *out);
+
 /* The texture name showing on `face` at `time` (game seconds): cycles through
    the face's 0x1d animation sequence using its native frame_delay, or returns
    face->texture for static faces. */

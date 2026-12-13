@@ -380,6 +380,32 @@ int main(void)
         free(shots.shots);
         free(terrain);
     }
+    /* Regression: logic 21 (C-Nome Factory boss) respawns defeated logic-19
+       C-Nome walkers after 4 seconds when player is within range. */
+    {
+        TvTerrain *terrain = calloc(1, sizeof(*terrain));
+        TvObjectDefinition defs[2] = {
+            {.logic = 21},
+            {.logic = 19, .motion_weapon = {.speed = 250000, .turn = 32768}}
+        };
+        TvObject objs[2] = {
+            {.definition = 0, .strength = 65535, .initial_strength = 65535},
+            {.definition = 1, .strength = 0, .initial_strength = 4096, .destroyed = 1}
+        };
+        TvObjects list = {.definitions = defs, .definition_count = 2,
+                          .objects = objs, .object_count = 2};
+        TvFighter fighters[2] = {0};
+        TvEnemyShots shots = {0};
+        TvPlayerHealth health = {.shields = 65535};
+        TvFlightCamera player = {.y = 1, .z = 2};
+        CHECK(terrain);
+        for (int s = 0; s < 250; ++s)
+            CHECK(tv_game_step_fighters(fighters, NULL, &list, terrain, &player, 0,
+                                        &shots, &health, NULL, 1.0 / 60, NULL, NULL, 1));
+        CHECK(objs[1].strength == 4096 && !objs[1].destroyed && fighters[1].enabled);
+        free(shots.shots);
+        free(terrain);
+    }
 
     {
         TvObjectDefinition def = {.attributes = {0, 0, 100, 6}};

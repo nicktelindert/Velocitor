@@ -12,7 +12,7 @@
 
 static int stationary_weapons(const TvTerrain *terrain, const TvModel *model)
 {
-    const int logics[] = {1, 3, 6, 11, 12, 13, 14, 22, 30, 31, 35};
+    const int logics[] = {1, 3, 6, 11, 12, 13, 14, 22, 27, 30, 31, 35};
     for (size_t i = 0; i < sizeof(logics) / sizeof(*logics); ++i) {
         TvObjectDefinition def = {.logic = logics[i],
             .motion_weapon = {.turn = 65536, .fire_interval = 32768, .shot_damage = 8192},
@@ -51,12 +51,36 @@ static int stationary_weapons(const TvTerrain *terrain, const TvModel *model)
         tv_tank_shot_init(&shot, &tank, &def);
         CHECK(shot.x == -1 && shot.z == 300 && shot.vz == 2);
     }
+    /* Logic 23 (volcano) erupts upward when player is within 5 tiles. */
+    {
+        TvObjectDefinition vdef = {.logic = 23,
+            .motion_weapon = {.turn = 65536, .fire_interval = 32768, .shot_damage = 16378, .shot_type = 4},
+            .second_weapon = {0, 0, 0, 1048576}};
+        TvObject vobj = {.strength = 65535};
+        TvTank vtank;
+        TvFighterShot vshot;
+        TvFlightCamera near_player = {.y = 1, .z = 2};
+        CHECK(tv_tank_init(&vtank, &vobj, &vdef, terrain, model) && vtank.pose.enabled);
+        CHECK(tv_tank_step(&vtank, &vdef, &near_player, 0, 1));
+        tv_tank_shot_init(&vshot, &vtank, &vdef);
+        CHECK(vshot.active && vshot.vy > 0.5 && vshot.damage == 16378);
+    }
+    /* Logic 26 (shield generator) spins continuously and hovers gently. */
+    {
+        TvObjectDefinition gdef = {.logic = 26, .offset_y = 1048576};
+        TvObject gobj = {.strength = 65535};
+        TvTank gtank;
+        TvFlightCamera near_player = {.y = 1, .z = 2};
+        CHECK(tv_tank_init(&gtank, &gobj, &gdef, terrain, model) && gtank.pose.enabled);
+        CHECK(!tv_tank_step(&gtank, &gdef, &near_player, 0, 0.25));
+        CHECK(fabs(gtank.pose.yaw) > 0.5 && fabs(gtank.pose.y - 1.0) > 0.01);
+    }
     return 0;
 }
 
 static int real_data(TvTerrain *terrain)
 {
-    const char *levels[] = {"ARTIC6.LVL", "CANYON6.LVL", "MINE6.LVL", "LAVA6.LVL"};
+    const char *levels[] = {"ARTIC6.LVL", "CANYON6.LVL", "MINE6.LVL", "LAVA6.LVL", "ALIEN6.LVL"};
     for (size_t i = 0; i < sizeof(levels) / sizeof(*levels); ++i) {
         TvObjects objects = {0};
         TvMission mission = {0};

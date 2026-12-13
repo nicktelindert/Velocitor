@@ -37,6 +37,9 @@ int tv_model_scene_draw_projectile(TvModelScene *scene, SDL_Renderer *renderer,
                                    const TvTerrain *terrain, const TvFlightCamera *camera,
                                    size_t index, double x, double y, double z,
                                    double yaw, double pitch, double roll);
+/* Sets elapsed seconds since the player's last shield hit (< 0 disables).
+   Draws the original 4-frame SHEILD0..3.RAW ripple around the ship for 0.25s. */
+void tv_model_scene_set_player_shield(TvModelScene *scene, double elapsed);
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                                const TvTerrain *terrain, const TvFlightCamera *player,
                                const TvFlightCamera *camera);
