@@ -537,7 +537,8 @@ int tv_weapon_step_collide(TvPlayerWeapon *weapon, TvObjects *objects, TvFighter
             closest_index = j;
         }
         if (collision) {
-            double fraction = fmin(1, closest);
+            double fraction = closest_index < objects->object_count
+                ? fmax(0.0, closest * (1.0 - 1e-6)) : 1.0;
             TvFlightCamera start = {.x = shot->x, .y = shot->y, .z = shot->z};
             TvFlightCamera end = {.x = shot->x + dx * fraction, .y = shot->y + dy * fraction,
                                   .z = shot->z + dz * fraction};

@@ -29,6 +29,41 @@ static void muzzle_position(const TvTank *tank, size_t index, double *x, double 
     *z += -v[0] * s + forward * c;
 }
 
+static double tank_model_min_y(const TvModel *model)
+{
+    double min_y;
+    size_t i;
+    if (!model || !model->vertex_count || model->scale <= 0) return 0.0;
+    min_y = (double)model->vertices[0].y / model->scale / 16.0;
+    for (i = 1; i < model->vertex_count; ++i) {
+        double vy = (double)model->vertices[i].y / model->scale / 16.0;
+        if (vy < min_y) min_y = vy;
+    }
+    return min_y;
+}
+
+static double tank_surface_y(const TvObject *object, const TvObjectDefinition *def,
+                             const TvTerrain *terrain, const TvModel *model)
+{
+    double mx = tv_world_to_map(object->x), mz = tv_world_to_map(object->z);
+    double offset_y;
+    if (def->logic == 31) return tv_cave_ceiling(terrain, mx, mz);
+    offset_y = def->offset_y / tile;
+    /* DESERT.DEF grndgun.bin (logic 3) carries a +0.049 offset_y even though
+       its base already starts at y = 0, lifting all desert turrets off the sand. */
+    if (def->logic == 3 && offset_y > 0.0 && model && tank_model_min_y(model) >= -1e-4)
+        offset_y = 0.0;
+    return tv_terrain_height(terrain, mx, mz) + offset_y;
+}
+
+void tv_tank_reseat(TvTank *tank, const TvObject *object, const TvObjectDefinition *def,
+                    const TvTerrain *terrain, const TvModel *model)
+{
+    if (!tank || !tank->pose.enabled || !tank->surface || !terrain) return;
+    tank->pose.y = tank_surface_y(object, def, terrain, model);
+    tank->pose.home_y = tank->pose.y;
+}
+
 int tv_tank_init(TvTank *tank, const TvObject *object, const TvObjectDefinition *def,
                  const TvTerrain *terrain, const TvModel *model)
 {
@@ -59,10 +94,7 @@ int tv_tank_init(TvTank *tank, const TvObject *object, const TvObjectDefinition 
     if (terrain) {
         tank->pose.x = tv_world_offset_to_map(object->x, def->offset_x);
         tank->pose.z = tv_world_offset_to_map(object->z, def->offset_z);
-        tank->pose.y = def->logic == 31
-            ? tv_cave_ceiling(terrain, tv_world_to_map(object->x), tv_world_to_map(object->z))
-            : tv_terrain_height(terrain, tv_world_to_map(object->x), tv_world_to_map(object->z))
-                + def->offset_y / tile;
+        tank->pose.y = tank_surface_y(object, def, terrain, model);
     } else {
         tank->pose.x = (object->x + (double)def->offset_x) / tile;
         tank->pose.y = (object->y + (double)def->offset_y) / tile;

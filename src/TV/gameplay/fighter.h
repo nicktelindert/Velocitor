@@ -3,6 +3,7 @@
 
 #include "flight.h"
 #include "objects.h"
+#include "tunnel.h"
 
 typedef enum {
     TV_FIGHTER_ATTACK,
@@ -18,6 +19,9 @@ typedef struct {
     double clearance;
     /* The ground robots (logic 19) walk the surface instead of flying. */
     int walker;
+    /* Ground-seated units (logic 19 walkers and logic 25 missile pads) keep
+       their terrain height and must not be lifted by tv_fighter_set_radius. */
+    int grounded;
     double roll;
     int maneuver;
     double maneuver_angle;
@@ -59,9 +63,9 @@ int tv_fighter_step(TvFighter *fighter, const TvObjectDefinition *definition,
                     size_t object_index, const TvTerrain *terrain,
                     const TvFlightCamera *player, double dt);
 void tv_fighter_init_tunnel(TvFighter *fighter, const TvObject *object,
-                            const TvObjectDefinition *definition);
+                            const TvObjectDefinition *definition, const TvTunnel *tunnel);
 int tv_fighter_step_tunnel(TvFighter *fighter, const TvObjectDefinition *definition,
-                           const TvFlightCamera *player, double dt);
+                           const TvTunnel *tunnel, const TvFlightCamera *player, double dt);
 void tv_fighter_shot_init(TvFighterShot *shot, const TvFighter *fighter,
                           const TvObjectDefinition *definition);
 void tv_fighter_shot_step(TvFighterShot *shot, const TvTerrain *terrain, double dt);

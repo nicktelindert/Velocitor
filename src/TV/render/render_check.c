@@ -75,7 +75,7 @@ int tv_tunnel_scene_load(TvTunnelScene *scene, const char *path, const char *lev
         if (!model || model->scale <= 0) {
             fprintf(stderr, "Missing tunnel object model %zu in %s\n", n, name); goto fail;
         }
-        tv_fighter_init_tunnel(&scene->fighters[n], obj, def);
+        tv_fighter_init_tunnel(&scene->fighters[n], obj, def, &scene->flight.tunnel);
         if (!tv_tank_init(&scene->tanks[n], obj, def, NULL, model)) goto fail;
         tv_weapon_target_bounds(&scene->targets[n], model, def->logic);
     }
@@ -341,6 +341,12 @@ int tv_check_surface_portal(SDL_Renderer *renderer, TvTerrain *terrain, const Tv
             || !tv_update_weapon_targets(&target, &boss, NULL, NULL, terrain, NULL, -1)
             || fabs(target.y - tv_terrain_height(terrain, 0, 0)) > 1e-9) {
             fprintf(stderr, "Cave boss render and target heights disagree\n"); goto done;
+        }
+        def.logic = 34;
+        pose = tv_world_object_pose(terrain, &boss, NULL, NULL, 0, 0, &scratch);
+        if (!pose || fabs(pose->y - tv_cave_ceiling(terrain, 0, 0)) > 1e-9
+            || fabs(pose->pitch + 3.141592653589793) > 1e-9) {
+            fprintf(stderr, "Cave logic 34 ceiling hitzone orientation mismatch\n"); goto done;
         }
     }
     if (gpu_terrain && !cached_checks) {

@@ -348,6 +348,14 @@ int main(int argc, char **argv)
         tv_fighter_step(&f, &ast_def, 0, flat, &high_player, 0.1);
         CHECK(f.y > 3.0 && fabs(f.pitch) > 0.1 && fabs(f.yaw) > 0.05 && fabs(f.roll) > 0.05);
 
+        /* Logic 25 (amissile.bin): stays seated on terrain even after radius setup. */
+        {
+            TvObjectDefinition mis_def = {.logic = 25, .radius = 1129000};
+            tv_fighter_init(&f, &obj, &mis_def, flat);
+            tv_fighter_set_radius(&f, flat, 1.08);
+            CHECK(f.enabled && f.grounded && fabs(f.y) < 1e-9);
+        }
+
         /* Logic 32: helicopter takes off, hovers and fires. */
         TvObjectDefinition heli_def = {.logic = 32, .radius = 131072,
             .motion_weapon = {.speed = 1048576, .turn = 65536, .fire_interval = 32768},

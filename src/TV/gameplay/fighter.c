@@ -27,9 +27,9 @@ static double fighter_ground(const TvTerrain *terrain, double x, double z, doubl
 void tv_fighter_set_radius(TvFighter *fighter, const TvTerrain *terrain, double radius)
 {
     fighter->clearance = fmax(fighter->clearance, fmax(.1, radius) + .1);
-    /* The ground units keep their seat on the surface; the walker step
-       re-glues them to it every frame. */
-    if (fighter->enabled && !fighter->walker && fighter->state != TV_FIGHTER_TAKEOFF)
+    /* Ground-seated units (logic 19 walkers and logic 25 missile pads) keep
+       their terrain seat and must not be lifted off the surface. */
+    if (fighter->enabled && !fighter->grounded && fighter->state != TV_FIGHTER_TAKEOFF)
         fighter->y = fmax(fighter->y, fighter_ground(terrain, fighter->x, fighter->z,
                                                    fighter->clearance - .1) + fighter->clearance);
 }
@@ -55,7 +55,8 @@ void tv_fighter_init(TvFighter *fighter, const TvObject *object,
     if (object->strength <= 0 || !fighter_moves(definition->logic)) return;
     fighter->enabled = 1;
     fighter->walker = definition->logic == 19;
-    grounded = fighter->walker || definition->logic == 18 || definition->logic == 25;
+    fighter->grounded = fighter->walker || definition->logic == 25;
+    grounded = fighter->grounded || definition->logic == 18;
     fighter->x = tv_world_offset_to_map(object->x, definition->offset_x);
     fighter->z = tv_world_offset_to_map(object->z, definition->offset_z);
     /* The original seats the flying defs half a model radius above the
@@ -74,36 +75,63 @@ void tv_fighter_init(TvFighter *fighter, const TvObject *object,
     tv_fighter_set_radius(fighter, terrain, definition->radius / tile);
 }
 
+static void snap_tunnel_center(TvFighter *fighter, const TvTunnel *tunnel)
+{
+    double cx, cy, dx, dy;
+    if (!tv_tunnel_center_at(tunnel, fighter->z, &cx, &cy, &dx, &dy)) return;
+    fighter->x = cx;
+    fighter->y = cy;
+    fighter->yaw = atan2(dx, -1.0);
+    fighter->pitch = atan2(dy, hypot(dx, 1.0));
+    fighter->roll = 0;
+}
+
 void tv_fighter_init_tunnel(TvFighter *fighter, const TvObject *object,
-                            const TvObjectDefinition *definition)
+                            const TvObjectDefinition *definition, const TvTunnel *tunnel)
 {
     *fighter = (TvFighter){0};
-    if (definition->logic != 16 || object->strength <= 0) return;
+    if ((definition->logic != 16 && definition->logic != 7) || object->strength <= 0) return;
     fighter->enabled = 1;
     fighter->x = (object->x + (double)definition->offset_x) / tile;
     fighter->y = (object->y + (double)definition->offset_y) / tile;
     fighter->z = (object->z + (double)definition->offset_z) / tile;
     fighter->yaw = object->yaw * (2 * pi / 65536.0);
     fighter->pitch = -object->pitch * (2 * pi / 65536.0);
+    /* GAME.EXE 0x26e60 snaps tunnel flyers onto the tunnel segment centerline;
+       some .DEF files (e.g. MINE-T1, LAVA-T5, ASTRO-T1) place raw coords outside
+       the tunnel walls until centerline tracking engages. */
+    if (tunnel && tunnel->count) snap_tunnel_center(fighter, tunnel);
 }
 
 int tv_fighter_step_tunnel(TvFighter *fighter, const TvObjectDefinition *definition,
-                           const TvFlightCamera *player, double dt)
+                           const TvTunnel *tunnel, const TvFlightCamera *player, double dt)
 {
-    double dx, dy, dz, horizontal, desired_yaw, desired_pitch, turn, speed;
+    double dx, dy, dz, horizontal, speed;
     if (!fighter->enabled || dt <= 0) return 0;
     dx = player->x - fighter->x; dy = player->y - fighter->y; dz = player->z - fighter->z;
     horizontal = hypot(dx, dz);
     if (hypot(horizontal, dy) > 5) return 0;
-    desired_yaw = atan2(dx, dz);
-    desired_pitch = atan2(dy, horizontal);
-    turn = fmin(1.0, fmax(0.0, definition->motion_weapon.turn / 65536.0 * dt));
-    fighter->yaw += remainder(desired_yaw - fighter->yaw, 2 * pi) * turn;
-    fighter->pitch += (desired_pitch - fighter->pitch) * turn;
     speed = definition->motion_weapon.speed / tile;
-    fighter->x += sin(fighter->yaw) * cos(fighter->pitch) * speed * dt;
-    fighter->y += sin(fighter->pitch) * speed * dt;
-    fighter->z += cos(fighter->yaw) * cos(fighter->pitch) * speed * dt;
+    if (tunnel && tunnel->count) {
+        /* GAME.EXE 0x26e60 / 0x34ee0: fly backward along the tunnel centerline
+           and deactivate once past segment 0. */
+        fighter->z -= speed * dt;
+        if (fighter->z <= 0) {
+            fighter->enabled = 0;
+            return 0;
+        }
+        snap_tunnel_center(fighter, tunnel);
+        horizontal = hypot(player->x - fighter->x, player->z - fighter->z);
+    } else {
+        double desired_yaw = atan2(dx, dz);
+        double desired_pitch = atan2(dy, horizontal);
+        double turn = fmin(1.0, fmax(0.0, definition->motion_weapon.turn / 65536.0 * dt));
+        fighter->yaw += remainder(desired_yaw - fighter->yaw, 2 * pi) * turn;
+        fighter->pitch += (desired_pitch - fighter->pitch) * turn;
+        fighter->x += sin(fighter->yaw) * cos(fighter->pitch) * speed * dt;
+        fighter->y += sin(fighter->pitch) * speed * dt;
+        fighter->z += cos(fighter->yaw) * cos(fighter->pitch) * speed * dt;
+    }
     if (definition->motion_weapon.fire_interval > 0) {
         double interval = definition->motion_weapon.fire_interval / 65536.0;
         fighter->fire_clock += dt;

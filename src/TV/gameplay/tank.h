@@ -14,6 +14,8 @@ typedef struct {
 
 int tv_tank_init(TvTank *tank, const TvObject *object, const TvObjectDefinition *definition,
                  const TvTerrain *terrain, const TvModel *model);
+void tv_tank_reseat(TvTank *tank, const TvObject *object, const TvObjectDefinition *definition,
+                    const TvTerrain *terrain, const TvModel *model);
 int tv_tank_step(TvTank *tank, const TvObjectDefinition *definition,
                  const TvFlightCamera *player, double player_speed, double dt);
 void tv_tank_shot_init(TvFighterShot *shot, TvTank *tank, const TvObjectDefinition *definition);

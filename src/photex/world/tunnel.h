@@ -32,5 +32,7 @@ int tv_tunnel_portals_load(const char *path, const char *level, TvTunnelPortals 
 void tv_tunnel_portals_free(TvTunnelPortals *portals);
 int tv_tunnel_load(const char *path, const char *level, TvTunnel *tunnel);
 void tv_tunnel_free(TvTunnel *tunnel);
+int tv_tunnel_center_at(const TvTunnel *tunnel, double z,
+                        double *x, double *y, double *dx, double *dy);
 
 #endif

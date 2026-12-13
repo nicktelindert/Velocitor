@@ -1,4 +1,5 @@
 #include "weapon.h"
+#include "cave.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -292,6 +293,34 @@ int main(void)
         for (int j = 0; j < 240 && homing.shots[0].active; ++j)
             tv_weapon_step(&homing, &group, NULL, NULL, &tgt, terrain, 1.0 / 60);
         CHECK(!homing.shots[0].active && boss.strength == 65536 - 8192 - 0x8000);
+    }
+    /* Regression: MCORE ceiling hitzones (logic 34, hitzo1.bin) hang upside
+       down at pitch = -pi from tv_cave_ceiling so player shots hit them cleanly
+       before tv_cave_projectile_hit rejects shots above the cave ceiling. */
+    {
+        TvModelVertex hitzo_verts[] = {{-2, 0, -2}, {2, 3, 2}};
+        TvModel hitzo_model = {.scale = 1, .vertices = hitzo_verts, .vertex_count = 2};
+        TvObject node = {.strength = 65536, .initial_strength = 65536};
+        TvObjectDefinition node_def = {.logic = 34};
+        TvObjects group = {.definitions = &node_def, .definition_count = 1,
+                           .objects = &node, .object_count = 1};
+        double ceiling = tv_cave_ceiling(terrain, 0, 2);
+        TvWeaponTarget tgt = {.x = 0, .y = ceiling, .z = 2, .pitch = -3.141592653589793};
+        tv_weapon_target_bounds(&tgt, &hitzo_model, node_def.logic);
+        weapon = (TvPlayerWeapon){0};
+        /* Direct shot upward from inside cave hits hanging [ceiling - 0.1875, ceiling] mesh. */
+        weapon.shots[0] = (TvPlayerShot){.x = 0, .y = ceiling - 1.0, .z = 2, .vy = 4, .active = 1};
+        CHECK(tv_weapon_step_collide(&weapon, &group, NULL, NULL, &tgt, terrain, 0.5,
+                                     tv_cave_projectile_hit, terrain) == 1);
+        CHECK(node.strength == 65536 - 4096);
+        /* Homing SAD missile aims below ceiling and hits the upside-down node. */
+        TvPlayerWeapon homing = {.sad_ammo = 1, .selected = TV_GUN_SAD};
+        TvFlightCamera shooter = {.x = 0, .y = ceiling - 1.5, .z = 0};
+        CHECK(tv_weapon_fire(&homing, &shooter, 0, 1, 1, 1.0 / 60));
+        for (int j = 0; j < 240 && homing.shots[0].active; ++j)
+            tv_weapon_step_collide(&homing, &group, NULL, NULL, &tgt, terrain, 1.0 / 60,
+                                   tv_cave_projectile_hit, terrain);
+        CHECK(!homing.shots[0].active && node.strength == 65536 - 4096 - 0x8000);
     }
     free(terrain);
     return 0;

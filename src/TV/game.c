@@ -129,6 +129,26 @@ typedef struct {
     int third_person;
 } TunnelDrawContext;
 
+static const TvFighter *tunnel_object_pose(const TvObjects *objects, const TvFighter *fighters,
+                                           const TvTank *tanks, size_t index, TvFighter *scratch)
+{
+    const TvObject *obj = &objects->objects[index];
+    const TvObjectDefinition *def = &objects->definitions[obj->definition];
+    if (obj->strength <= 0) return NULL;
+    if (tanks && tanks[index].pose.enabled) return &tanks[index].pose;
+    if (fighters && fighters[index].enabled) return &fighters[index];
+    if (def->logic == 16 || def->logic == 7) return NULL;
+    *scratch = (TvFighter){
+        .enabled = 1,
+        .x = (obj->x + (double)def->offset_x) / 1048576.0,
+        .y = (obj->y + (double)def->offset_y) / 1048576.0,
+        .z = (obj->z + (double)def->offset_z) / 1048576.0,
+        .yaw = obj->yaw * (6.28318530717958647692 / 65536.0),
+        .pitch = -obj->pitch * (6.28318530717958647692 / 65536.0)
+    };
+    return scratch;
+}
+
 static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvFlightCamera *slice)
 {
     const TunnelDrawContext *scene = context;
@@ -142,8 +162,9 @@ static int draw_tunnel_contents(void *context, SDL_Renderer *renderer, const TvF
                 scene->pickup_objects, (size_t)p->type, slice, &pose)) return 0;
     }
     for (n = 0; n < scene->enemies->object_count; ++n) {
-        const TvFighter *pose = scene->tanks[n].pose.enabled ? &scene->tanks[n].pose : &scene->fighters[n];
-        if (pose->enabled && fabs(pose->z - scene->player->z) < 5
+        TvFighter scratch;
+        const TvFighter *pose = tunnel_object_pose(scene->enemies, scene->fighters, scene->tanks, n, &scratch);
+        if (pose && fabs(pose->z - scene->player->z) < 5
             && !tv_model_scene_draw_flight_object(scene->enemy_models, renderer, scene->terrain,
                 scene->enemies, n, slice, pose)) return 0;
     }
@@ -1900,6 +1921,18 @@ run_loop:
                 terrain->smooth_enabled = smooth_terrain;
                 status_notice = smooth_terrain ? "TERRAIN: ROUNDED" : "TERRAIN: ORIGINAL";
                 status_notice_time = 2.5;
+                for (size_t n = 0; n < objects.object_count; ++n) {
+                    const TvObject *obj = &objects.objects[n];
+                    const TvObjectDefinition *def = &objects.definitions[obj->definition];
+                    if (tanks && tanks[n].pose.enabled)
+                        tv_tank_reseat(&tanks[n], obj, def, terrain,
+                                       models ? tv_model_scene_model(models, obj->definition) : NULL);
+                    if (fighters && fighters[n].enabled && fighters[n].grounded && fighters[n].substate == 0) {
+                        fighters[n].y = tv_terrain_height(terrain, fighters[n].x, fighters[n].z)
+                                      + def->offset_y / 1048576.0;
+                        fighters[n].home_y = fighters[n].y;
+                    }
+                }
                 if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
                 continue;
             }
@@ -2270,25 +2303,31 @@ run_loop:
                                     health.shields > 0, 1.0 / 60.0, audio);
                 for (n = 0; n < tunnel_objects.object_count; ++n) {
                     TvFighter *fighter = &tunnel_fighters[n];
-                    const TvObject *obj = &tunnel_objects.objects[n];
+                    TvObject *obj = &tunnel_objects.objects[n];
                     const TvObjectDefinition *def = &tunnel_objects.definitions[obj->definition];
                     TvTank *tank = &tunnel_tanks[n];
+                    TvFighter scratch;
+                    const TvFighter *pose;
                     if (obj->strength <= 0) continue;
-                    if (fighter->enabled && tv_fighter_step_tunnel(fighter, def, &camera, 1.0 / 60.0)
-                        && !tv_game_add_enemy_shot(&shots, fighter, NULL, def)) goto done;
                     if (fighter->enabled) {
-                        TvFlightCamera pose = {.x = fighter->x, .y = fighter->y, .z = fighter->z};
-                        tv_tunnel_constrain_position(&tunnel, &pose);
-                        fighter->x = pose.x; fighter->y = pose.y; fighter->z = pose.z;
+                        if (tv_fighter_step_tunnel(fighter, def, &tunnel.tunnel, &camera, 1.0 / 60.0)
+                            && !tv_game_add_enemy_shot(&shots, fighter, NULL, def)) goto done;
+                        if (!fighter->enabled) {
+                            /* Deactivated after exiting segment 0 (GAME.EXE 0x2701f). */
+                            obj->strength = 0;
+                            continue;
+                        }
                     }
                     if (tv_tank_step(tank, def, &camera, actual_speed, 1.0 / 60.0)
                         && !tv_game_add_enemy_shot(&shots, NULL, tank, def)) goto done;
-                    const TvFighter *pose = tank->pose.enabled ? &tank->pose : fighter;
-                    tunnel_targets[n].x = pose->x;
-                    tunnel_targets[n].y = pose->y;
-                    tunnel_targets[n].z = pose->z;
-                    tunnel_targets[n].yaw = pose->yaw;
-                    tunnel_targets[n].pitch = pose->pitch;
+                    pose = tunnel_object_pose(&tunnel_objects, tunnel_fighters, tunnel_tanks, n, &scratch);
+                    if (pose) {
+                        tunnel_targets[n].x = pose->x;
+                        tunnel_targets[n].y = pose->y;
+                        tunnel_targets[n].z = pose->z;
+                        tunnel_targets[n].yaw = pose->yaw;
+                        tunnel_targets[n].pitch = pose->pitch;
+                    }
                 }
                 for (n = 0; n < shots.count; ++n) {
                     TvFighterShot *shot = &shots.shots[n];

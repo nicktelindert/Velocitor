@@ -208,6 +208,27 @@ int main(int argc, char **argv)
     def.logic = 10;
     def.firing_vertices[2] = 2;
     CHECK(!tv_tank_init(&tank, &object, &def, terrain, &model));
+    /* Regression: flat-based logic-3 turret (DESERT grndgun.bin) ignores bogus
+       positive offset_y so it sits on the terrain, while centered logic-1
+       radar.bin keeps its offset; tv_tank_reseat updates height on terrain change. */
+    {
+        TvModelVertex flat_verts[] = {{0, 0, 0}, {0, 16, 0}};
+        TvModel flat_model = {.scale = 1, .vertices = flat_verts, .vertex_count = 2};
+        TvModelVertex centered_verts[] = {{0, -16, 0}, {0, 16, 0}};
+        TvModel centered_model = {.scale = 1, .vertices = centered_verts, .vertex_count = 2};
+        TvObjectDefinition grnd_def = {.logic = 3, .offset_y = 51200};
+        TvObjectDefinition rad_def = {.logic = 1, .offset_y = 51200};
+        TvObject tobj = {.strength = 65535};
+        TvTank grnd, rad;
+        CHECK(tv_tank_init(&grnd, &tobj, &grnd_def, terrain, &flat_model));
+        CHECK(fabs(grnd.pose.y) < 1e-9);
+        CHECK(tv_tank_init(&rad, &tobj, &rad_def, terrain, &centered_model));
+        CHECK(fabs(rad.pose.y - 51200.0 / 1048576.0) < 1e-9);
+        terrain->heights[0] = 64;
+        tv_tank_reseat(&grnd, &tobj, &grnd_def, terrain, &flat_model);
+        CHECK(fabs(grnd.pose.y - 2.0) < 1e-9);
+        terrain->heights[0] = 0;
+    }
     free(terrain);
     return 0;
 }

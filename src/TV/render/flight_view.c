@@ -53,9 +53,13 @@ const TvFighter *tv_world_object_pose(const TvTerrain *terrain, const TvObjects 
     if ((index == (size_t)cave_boss && def->logic == 0x1f)
         || (cave_boss >= 0 && def->logic == 34)) {
         double x = tv_world_to_map(obj->x), z = tv_world_to_map(obj->z);
+        /* GAME.EXE 0x289f5 (logic 34, MCORE ceiling hitzones): hang upside down
+           from the cave ceiling (pitch = -0x8000 = -pi) so the [0, +0.143] mesh
+           protrudes downward into the room instead of sitting inside solid rock. */
         *scratch = (TvFighter){.enabled = 1, .x = tv_world_offset_to_map(obj->x, def->offset_x),
             .y = tv_cave_ceiling(terrain, x, z), .z = tv_world_offset_to_map(obj->z, def->offset_z),
-            .yaw = obj->yaw * (6.283185307179586 / 65536.0)};
+            .yaw = obj->yaw * (6.283185307179586 / 65536.0),
+            .pitch = def->logic == 34 ? -3.141592653589793 : 0.0};
         return scratch;
     }
     return NULL;

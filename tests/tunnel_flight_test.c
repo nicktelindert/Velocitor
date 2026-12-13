@@ -1295,8 +1295,12 @@ static int real_data(SDL_Renderer *renderer)
         CHECK(tv_objects_load("TV/CDROM.POD", tunnel.portals.portals[0].level, &enemies));
         CHECK(enemies.object_count == 7);
         tv_fighter_init_tunnel(&fighter, &enemies.objects[0],
-                               &enemies.definitions[enemies.objects[0].definition]);
-        CHECK(fighter.enabled && fabs(fighter.x - enemies.objects[0].x / 1048576.0) < 1e-10);
+                               &enemies.definitions[enemies.objects[0].definition], &tunnel.tunnel);
+        {
+            double cx, cy;
+            CHECK(tv_tunnel_center_at(&tunnel.tunnel, fighter.z, &cx, &cy, NULL, NULL));
+            CHECK(fighter.enabled && fabs(fighter.x - cx) < 1e-10 && fabs(fighter.y - cy) < 1e-10);
+        }
         player = (TvFlightCamera){.x = fighter.x, .y = fighter.y, .z = fighter.z - 1};
         scene = tv_model_scene_create("TV/CDROM.POD", renderer, terrain, &enemies);
         CHECK(scene != NULL);
@@ -1313,11 +1317,14 @@ static int real_data(SDL_Renderer *renderer)
             CHECK(visible > 5);
         }
         {
-            double old_z = fighter.z;
+            double old_z = fighter.z, cx, cy;
             for (n = 0; n < 60; ++n)
                 tv_fighter_step_tunnel(&fighter, &enemies.definitions[enemies.objects[0].definition],
-                                       &player, 1.0 / 60);
-            CHECK(fighter.z != old_z);
+                                       &tunnel.tunnel, &player, 1.0 / 60);
+            CHECK(fighter.z < old_z);
+            CHECK(tv_tunnel_center_at(&tunnel.tunnel, fighter.z, &cx, &cy, NULL, NULL));
+            CHECK(fabs(fighter.x - cx) < 1e-10 && fabs(fighter.y - cy) < 1e-10);
+            CHECK(tv_tunnel_contains(&tunnel, fighter.x, fighter.y, fighter.z));
         }
         targets = calloc(enemies.object_count, sizeof(*targets));
         CHECK(targets != NULL);
