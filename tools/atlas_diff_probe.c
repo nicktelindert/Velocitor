@@ -131,10 +131,19 @@ int main(int argc, char **argv)
     }
     CHECK(ai);
 
-    /* The session's cached atlas, if any. */
+    /* The session's cached tile or atlas, if any (.dds or .png). */
     if (cache) {
-        cached = tv_surface_from_png(cache);
-        if (!cached) printf("No cached atlas at %s\n", cache);
+        size_t clen = strlen(cache);
+        if (clen > 4 && !SDL_strcasecmp(cache + clen - 4, ".dds")) {
+            TvBc7Image img = {0};
+            if (tv_bc7_read_dds(cache, &img)) {
+                cached = tv_bc7_decode_surface(&img);
+                tv_bc7_free(&img);
+            }
+        } else {
+            cached = tv_surface_from_png(cache);
+        }
+        if (!cached) printf("No cached atlas/tile at %s\n", cache);
     }
 
     snprintf(path, sizeof(path), "%s-original.png", prefix);

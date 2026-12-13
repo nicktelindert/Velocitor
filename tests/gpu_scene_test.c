@@ -1,5 +1,8 @@
 #include <SDL3/SDL_main.h>
 #include "flight.h"
+#include "bc7_cache.h"
+#include "texture.h"
+#include "terrain_atlas.h"
 #include "render_readback.h"
 
 #include <math.h>
@@ -591,6 +594,162 @@ static int check_particles(SDL_Renderer *renderer, TvFlightCamera camera)
     return 1;
 }
 
+static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    if (!tv_gpu_supports_bc7(renderer)) {
+        puts("GPU BC7: skipped (device does not expose BC7_RGBA_UNORM)");
+        return 1;
+    }
+    SDL_Surface *left_tile = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *right_tile = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+    TvBc7Image bc7_left = {0}, bc7_right = {0};
+    SDL_Texture *atlas = NULL;
+    unsigned char rgba[4];
+    CHECK(left_tile && right_tile);
+    CHECK(SDL_FillSurfaceRect(left_tile, NULL, SDL_MapSurfaceRGBA(left_tile, 220, 40, 20, 255)));
+    CHECK(SDL_FillSurfaceRect(right_tile, NULL, SDL_MapSurfaceRGBA(right_tile, 20, 210, 40, 255)));
+    CHECK(tv_bc7_encode_surface(left_tile, &bc7_left));
+    CHECK(tv_bc7_encode_surface(right_tile, &bc7_right));
+    {
+        TvGpuBc7Region regions[2] = {
+            {.x = 0, .y = 0, .width = 64, .height = 64, .blocks = bc7_left.blocks, .size = bc7_left.size},
+            {.x = 64, .y = 0, .width = 64, .height = 64, .blocks = bc7_right.blocks, .size = bc7_right.size}
+        };
+        atlas = tv_gpu_texture_from_bc7_atlas(renderer, 128, 64, regions, 2);
+    }
+    SDL_DestroySurface(left_tile);
+    SDL_DestroySurface(right_tile);
+    tv_bc7_free(&bc7_left);
+    tv_bc7_free(&bc7_right);
+    CHECK(atlas != NULL);
+    CHECK(begin(renderer, &camera));
+    CHECK(quad(renderer, &camera, atlas, 1, 1, (SDL_Color){255, 255, 255, 255}));
+    CHECK(tv_gpu_scene_end(camera.gpu));
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){108, 96, 1, 1}, rgba, 4));
+    CHECK(abs((int)rgba[0] - 220) <= 6 && abs((int)rgba[1] - 40) <= 6 && abs((int)rgba[2] - 20) <= 6);
+    CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){148, 96, 1, 1}, rgba, 4));
+    CHECK(abs((int)rgba[0] - 20) <= 6 && abs((int)rgba[1] - 210) <= 6 && abs((int)rgba[2] - 40) <= 6);
+    SDL_DestroyTexture(atlas);
+    puts("GPU BC7: multi-tile BC7_RGBA_UNORM atlas uploads and samples accurately");
+
+    /* End-to-end terrain atlas test: single-tile orig_ and up_ BC7 .dds caching,
+       no 16x fog-row duplication on GPU, and menu-toggle switching between both. */
+    {
+        char tmpdir[256], path[1024];
+        TvTerrain *terrain = calloc(1, sizeof(*terrain));
+        unsigned char *textures = calloc(2 * TV_TILE_SIZE * TV_TILE_SIZE, 1);
+        TvTerrainAtlas *orig_atlas = NULL, *up_atlas = NULL;
+        SDL_PathInfo info;
+        snprintf(tmpdir, sizeof(tmpdir), "/tmp/velocitor-gpu-bc7-%llu",
+                 (unsigned long long)SDL_GetPerformanceCounter());
+        CHECK(SDL_CreateDirectory(tmpdir) && terrain && textures && tv_texture_init(tmpdir));
+        terrain->textures = textures;
+        terrain->texture_count = 2;
+        strcpy(terrain->texture_names[0], "ART\\TILEA.RAW");
+        strcpy(terrain->texture_names[1], "ART\\TILEB.RAW");
+        /* Palette index 1 = red, index 2 = green. */
+        terrain->palette[1 * 3 + 0] = 220; terrain->palette[1 * 3 + 1] = 30; terrain->palette[1 * 3 + 2] = 20;
+        terrain->palette[2 * 3 + 0] = 20;  terrain->palette[2 * 3 + 1] = 210; terrain->palette[2 * 3 + 2] = 40;
+        memset(textures, 1, TV_TILE_SIZE * TV_TILE_SIZE);
+        memset(textures + TV_TILE_SIZE * TV_TILE_SIZE, 2, TV_TILE_SIZE * TV_TILE_SIZE);
+
+        /* First load (orig_): encodes and caches single mipmapped 64x64 BC7 .dds tiles
+           into one 2D_ARRAY GPU texture. */
+        orig_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 0);
+        CHECK(orig_atlas && orig_atlas->array_texture && orig_atlas->array_layers == 2
+              && orig_atlas->array_mips == 7 && orig_atlas->fog_levels == 1
+              && orig_atlas->cell == TV_TILE_SIZE);
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEA.dds", tmpdir);
+        CHECK(SDL_GetPathInfo(path, &info)
+              && info.size == (Sint64)(148 + tv_bc7_total_size(64, 64, 7)));
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEB.dds", tmpdir);
+        CHECK(SDL_GetPathInfo(path, &info)
+              && info.size == (Sint64)(148 + tv_bc7_total_size(64, 64, 7)));
+
+        /* 1) Render tile 1 via TvFlightBatch (DRAW_POLYGON_ARRAY path, used by caves/F9-off). */
+        {
+            TvFlightBatch batch = {0};
+            TvFlightVertex tri[3] = {
+                {-1, -1, 1, 0, 0}, {1, -1, 1, 1, 0}, {0, 1, 1, .5f, 1}
+            };
+            CHECK(begin(renderer, &camera));
+            CHECK(tv_flight_batch_init_terrain(&batch, renderer, orig_atlas));
+            CHECK(tv_flight_fog_atlas_polygon(&batch, 1, &camera, tri));
+            CHECK(tv_flight_batch_flush(&batch));
+            CHECK(tv_gpu_scene_end(camera.gpu));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, rgba, 4));
+            CHECK(abs((int)rgba[0] - 20) <= 6 && abs((int)rgba[1] - 210) <= 6 && abs((int)rgba[2] - 40) <= 6);
+        }
+        /* 2) Render tile 0 via GPU terrain vertex buffer (DRAW_TERRAIN_ARRAY path). */
+        {
+            TvGpuTerrainVertex verts[3] = {
+                {{-1, -1, 1}, {0, 0, 0}, {255, 255, 255, 255}},
+                {{1, -1, 1}, {1, 0, 0}, {255, 255, 255, 255}},
+                {{0, 1, 1}, {.5f, 1, 0}, {255, 255, 255, 255}}
+            };
+            TvFlightProjection proj = tv_flight_projection(&camera);
+            TvGpuTerrainCamera gpu_cam = {
+                {0, 0, 0, .15f}, {0, 1, 0, 1}, {0, 1, (float)proj.focal, 0},
+                {(float)proj.width, (float)proj.height, 0, 0}
+            };
+            CHECK(tv_gpu_scene_terrain_upload(camera.gpu, verts, 3));
+            CHECK(begin(renderer, &camera));
+            CHECK(tv_gpu_scene_terrain_camera(camera.gpu, &gpu_cam));
+            CHECK(tv_gpu_scene_terrain_tile_array(camera.gpu, orig_atlas->array_texture, 0, 3));
+            CHECK(tv_gpu_scene_end(camera.gpu));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, rgba, 4));
+            CHECK(abs((int)rgba[0] - 220) <= 6 && abs((int)rgba[1] - 30) <= 6 && abs((int)rgba[2] - 20) <= 6);
+            tv_gpu_scene_terrain_clear(camera.gpu);
+        }
+        tv_terrain_atlas_free(orig_atlas);
+
+        /* Pre-populate mipmapped 256x256 up_ BC7 cache tiles (distinct blue colour) and verify
+           ai_textures=1 loads them directly as a 9-mip 2D_ARRAY without ncnn inference. */
+        {
+            SDL_Surface *up_surf = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
+            TvBc7Image up_img = {0};
+            CHECK(up_surf && SDL_FillSurfaceRect(up_surf, NULL, SDL_MapSurfaceRGBA(up_surf, 30, 80, 230, 255)));
+            CHECK(tv_bc7_encode_surface_mips(up_surf, &up_img));
+            CHECK(up_img.mip_levels == 9);
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_", "ART\\TILEA.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_", "ART\\TILEB.RAW", &up_img));
+            SDL_DestroySurface(up_surf);
+            tv_bc7_free(&up_img);
+        }
+        up_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 1);
+        CHECK(up_atlas && up_atlas->array_texture && up_atlas->array_layers == 2
+              && up_atlas->array_mips == 9 && up_atlas->fog_levels == 1
+              && up_atlas->cell == TV_TILE_SIZE * 4);
+        {
+            TvFlightBatch batch = {0};
+            TvFlightVertex tri[3] = {
+                {-1, -1, 1, 0, 0}, {1, -1, 1, 1, 0}, {0, 1, 1, .5f, 1}
+            };
+            CHECK(begin(renderer, &camera));
+            CHECK(tv_flight_batch_init_terrain(&batch, renderer, up_atlas));
+            CHECK(tv_flight_fog_atlas_polygon(&batch, 1, &camera, tri));
+            CHECK(tv_flight_batch_flush(&batch));
+            CHECK(tv_gpu_scene_end(camera.gpu));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, rgba, 4));
+            CHECK(abs((int)rgba[0] - 30) <= 6 && abs((int)rgba[1] - 80) <= 6 && abs((int)rgba[2] - 230) <= 6);
+        }
+        tv_terrain_atlas_free(up_atlas);
+
+        tv_texture_shutdown();
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEA.dds", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEB.dds", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST/up_TILEA.dds", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST/up_TILEB.dds", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/texture-cache/TEST", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/texture-cache", tmpdir); SDL_RemovePath(path);
+        SDL_RemovePath(tmpdir);
+        free(textures);
+        free(terrain);
+        puts("GPU BC7 2D_ARRAY terrain: orig_ (64x64, 7 mips) and up_ (256x256, 9 mips) render via both terrain and polygon array pipelines");
+    }
+    return 1;
+}
+
 int main(void)
 {
     SDL_Window *window = NULL;
@@ -617,7 +776,7 @@ int main(void)
         && check_clipping(renderer, camera) && check_composition(renderer, camera)
         && check_depth(renderer, rotated) && check_ao(renderer, camera)
         && check_ao_corner(renderer, camera) && check_fog(renderer, camera, masked)
-        && check_particles(renderer, camera);
+        && check_particles(renderer, camera) && check_bc7_atlas(renderer, camera);
 done:
     if (!ok) fprintf(stderr, "GPU scene test failed: %s\n", SDL_GetError());
     SDL_DestroyTexture(strip); SDL_DestroyTexture(masked);

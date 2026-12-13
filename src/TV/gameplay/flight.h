@@ -62,15 +62,20 @@ enum { TV_FLIGHT_BATCH_VERTICES = 3072 };
 #define TV_TILE_UV_INSET 0.5f
 
 typedef struct {
+    /* Mipmapped BC7 2D texture array (one layer per level tile) on the GPU
+       path; NULL on software/fallback or hand-built 2D test atlases. */
+    SDL_GPUTexture *array_texture;
+    SDL_GPUDevice *array_device;
+    int array_layers, array_mips;
     /* The split textures: [split_y * split_count_x + split_x], row-major
-       over the virtual atlas grid. */
+       over the virtual atlas grid (used when array_texture is NULL). */
     SDL_Texture **splits;
     int split_count_x, split_count_y;
     /* The cell counts of a full split; the edge splits may be smaller. */
     int cells_per_split_x, cells_per_split_y;
-    /* The virtual atlas extent in cells: the tile-texture columns and
-       their fog rows (texture rows x TV_FOG_LEVELS). */
-    int columns, fog_rows;
+    /* The virtual atlas extent in cells: the tile-texture columns, total
+       rows, and fog rows per texture row (1 on GPU, TV_FOG_LEVELS on CPU). */
+    int columns, fog_rows, fog_levels;
     /* The cell size in texels: the AI texture mode quadruples it. */
     float cell;
 } TvTerrainAtlas;

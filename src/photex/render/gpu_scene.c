@@ -10,6 +10,7 @@
 
 #include "flight_vert.h"
 #include "flight_frag.h"
+#include "flight_array_frag.h"
 #include "ao_vert.h"
 #include "ao_frag.h"
 #include "ao_composite_frag.h"
@@ -17,6 +18,7 @@
 #include "particle_frag.h"
 #include "terrain_vert.h"
 #include "terrain_frag.h"
+#include "terrain_array_frag.h"
 #include "cloud_vert.h"
 #include "cloud_frag.h"
 
@@ -32,6 +34,7 @@ typedef struct {
 
 typedef struct {
     SDL_Texture *texture;
+    SDL_GPUTexture *gpu_texture;
     Uint32 first, count;
     int kind;
 } Draw;
@@ -39,9 +42,9 @@ typedef struct {
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
-    SDL_GPUGraphicsPipeline *pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
-    SDL_GPUGraphicsPipeline *terrain_pipeline, *particle_pipeline, *cloud_pipeline;
-    SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler;
+    SDL_GPUGraphicsPipeline *pipeline, *flight_array_pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
+    SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *particle_pipeline, *cloud_pipeline;
+    SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler, *nearest_mip_sampler;
     SDL_GPUTexture *depth, *normal, *ao;
     SDL_Texture *color, *composite, *fogged, *white;
     /* MSAA: the scene renders into multisample targets that resolve into
@@ -381,6 +384,242 @@ done:
     return texture;
 }
 
+int tv_gpu_supports_bc7(SDL_Renderer *renderer)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    if (!scene || !scene->device) return 0;
+    return SDL_GPUTextureSupportsFormat(scene->device,
+                                        SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
+                                        SDL_GPU_TEXTURETYPE_2D,
+                                        SDL_GPU_TEXTUREUSAGE_SAMPLER) ? 1 : 0;
+}
+
+SDL_Texture *tv_gpu_texture_from_bc7_atlas(SDL_Renderer *renderer, int width, int height,
+                                           const TvGpuBc7Region *regions, size_t region_count)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_GPUTexture *gpu = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    SDL_Texture *texture = NULL;
+    size_t blocks_x, blocks_y, row_bytes, total_bytes;
+    if (!scene || !scene->device || width <= 0 || height <= 0
+        || (width & 3) != 0 || (height & 3) != 0) {
+        SDL_SetError("Invalid BC7 atlas parameters");
+        return NULL;
+    }
+    if (!tv_gpu_supports_bc7(renderer)) {
+        SDL_SetError("GPU device does not support BC7 textures");
+        return NULL;
+    }
+    blocks_x = (size_t)(width / 4);
+    blocks_y = (size_t)(height / 4);
+    row_bytes = blocks_x * 16u;
+    total_bytes = blocks_y * row_bytes;
+    if (total_bytes == 0 || total_bytes > UINT32_MAX) {
+        SDL_SetError("BC7 atlas exceeds GPU transfer limit");
+        return NULL;
+    }
+    {
+        SDL_GPUTextureCreateInfo info = {
+            .type = SDL_GPU_TEXTURETYPE_2D,
+            .format = SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
+            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            .width = (Uint32)width,
+            .height = (Uint32)height,
+            .layer_count_or_depth = 1,
+            .num_levels = 1,
+            .sample_count = SDL_GPU_SAMPLECOUNT_1
+        };
+        gpu = SDL_CreateGPUTexture(scene->device, &info);
+    }
+    {
+        SDL_GPUTransferBufferCreateInfo upload = {
+            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            .size = (Uint32)total_bytes
+        };
+        transfer = SDL_CreateGPUTransferBuffer(scene->device, &upload);
+    }
+    if (!gpu || !transfer) goto done;
+    {
+        unsigned char *mapped = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+        if (!mapped) goto done;
+        memset(mapped, 0, total_bytes);
+        for (size_t i = 0; i < region_count; ++i) {
+            const TvGpuBc7Region *r = &regions[i];
+            size_t r_bx, r_by, r_row_bytes, expected;
+            if (!r->blocks || r->width <= 0 || r->height <= 0
+                || (r->x & 3) != 0 || (r->y & 3) != 0
+                || (r->width & 3) != 0 || (r->height & 3) != 0
+                || r->x < 0 || r->y < 0
+                || r->x + r->width > width || r->y + r->height > height) {
+                SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+                SDL_SetError("Invalid BC7 atlas tile region");
+                goto done;
+            }
+            r_bx = (size_t)(r->width / 4);
+            r_by = (size_t)(r->height / 4);
+            r_row_bytes = r_bx * 16u;
+            expected = r_by * r_row_bytes;
+            if (r->size != expected) {
+                SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+                SDL_SetError("Mismatched BC7 tile payload size");
+                goto done;
+            }
+            for (size_t ty = 0; ty < r_by; ++ty) {
+                unsigned char *dst = mapped
+                    + ((size_t)(r->y / 4) + ty) * row_bytes
+                    + (size_t)(r->x / 4) * 16u;
+                memcpy(dst, r->blocks + ty * r_row_bytes, r_row_bytes);
+            }
+        }
+        SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    {
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        SDL_GPUTextureTransferInfo source = {
+            .transfer_buffer = transfer,
+            .pixels_per_row = (Uint32)width,
+            .rows_per_layer = (Uint32)height
+        };
+        SDL_GPUTextureRegion destination = {
+            .texture = gpu,
+            .w = (Uint32)width,
+            .h = (Uint32)height,
+            .d = 1
+        };
+        if (!copy) goto done;
+        SDL_UploadToGPUTexture(copy, &source, &destination, false);
+        SDL_EndGPUCopyPass(copy);
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) { commands = NULL; goto done; }
+    commands = NULL;
+    texture = wrap_texture(renderer, scene->device, gpu, width, height);
+    if (texture) gpu = NULL;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (gpu) SDL_ReleaseGPUTexture(scene->device, gpu);
+    if (!texture) gpu_error("Cannot upload BC7 grid atlas");
+    return texture;
+}
+
+static size_t bc7_mip_bytes(int width, int height, int level)
+{
+    int mw = level < 30 ? (width >> level) : 0;
+    int mh = level < 30 ? (height >> level) : 0;
+    if (mw < 1) mw = 1;
+    if (mh < 1) mh = 1;
+    return (size_t)((mw + 3) / 4) * (size_t)((mh + 3) / 4) * 16u;
+}
+
+SDL_GPUTexture *tv_gpu_texture_from_bc7_array(SDL_Renderer *renderer, int width, int height,
+                                              int mip_levels,
+                                              const TvGpuBc7Layer *layers, size_t layer_count,
+                                              SDL_GPUDevice **out_device)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_GPUTexture *gpu = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    size_t mip_offsets[16] = {0}, layer_bytes = 0, total_bytes = 0;
+    if (out_device) *out_device = NULL;
+    if (!scene || !scene->device || !layers || layer_count == 0
+        || width <= 0 || height <= 0 || (width & 3) != 0 || (height & 3) != 0
+        || mip_levels < 1 || mip_levels > 16) {
+        SDL_SetError("Invalid BC7 2D array parameters");
+        return NULL;
+    }
+    if (!tv_gpu_supports_bc7(renderer)) {
+        SDL_SetError("GPU device does not support BC7 textures");
+        return NULL;
+    }
+    for (int m = 0; m < mip_levels; ++m) {
+        mip_offsets[m] = layer_bytes;
+        layer_bytes += bc7_mip_bytes(width, height, m);
+    }
+    if (layer_bytes == 0 || layer_count > UINT32_MAX / layer_bytes) {
+        SDL_SetError("BC7 2D array exceeds GPU transfer limit");
+        return NULL;
+    }
+    total_bytes = layer_bytes * layer_count;
+    for (size_t l = 0; l < layer_count; ++l) {
+        if (!layers[l].blocks || layers[l].size != layer_bytes) {
+            SDL_SetError("Mismatched BC7 2D array layer payload size");
+            return NULL;
+        }
+    }
+    {
+        SDL_GPUTextureCreateInfo info = {
+            .type = SDL_GPU_TEXTURETYPE_2D_ARRAY,
+            .format = SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
+            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            .width = (Uint32)width,
+            .height = (Uint32)height,
+            .layer_count_or_depth = (Uint32)layer_count,
+            .num_levels = (Uint32)mip_levels,
+            .sample_count = SDL_GPU_SAMPLECOUNT_1
+        };
+        gpu = SDL_CreateGPUTexture(scene->device, &info);
+    }
+    {
+        SDL_GPUTransferBufferCreateInfo upload = {
+            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            .size = (Uint32)total_bytes
+        };
+        transfer = SDL_CreateGPUTransferBuffer(scene->device, &upload);
+    }
+    if (!gpu || !transfer) goto done;
+    {
+        unsigned char *mapped = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+        if (!mapped) goto done;
+        for (size_t l = 0; l < layer_count; ++l)
+            memcpy(mapped + l * layer_bytes, layers[l].blocks, layer_bytes);
+        SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto done;
+    {
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        if (!copy) goto done;
+        for (size_t l = 0; l < layer_count; ++l) {
+            for (int m = 0; m < mip_levels; ++m) {
+                int mw = width >> m;
+                int mh = height >> m;
+                if (mw < 1) mw = 1;
+                if (mh < 1) mh = 1;
+                SDL_GPUTextureTransferInfo source = {
+                    .transfer_buffer = transfer,
+                    .offset = (Uint32)(l * layer_bytes + mip_offsets[m])
+                };
+                SDL_GPUTextureRegion destination = {
+                    .texture = gpu,
+                    .mip_level = (Uint32)m,
+                    .layer = (Uint32)l,
+                    .w = (Uint32)mw,
+                    .h = (Uint32)mh,
+                    .d = 1
+                };
+                SDL_UploadToGPUTexture(copy, &source, &destination, false);
+            }
+        }
+        SDL_EndGPUCopyPass(copy);
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) { commands = NULL; goto done; }
+    commands = NULL;
+    if (out_device) *out_device = scene->device;
+    SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    return gpu;
+done:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (gpu) SDL_ReleaseGPUTexture(scene->device, gpu);
+    gpu_error("Cannot upload BC7 2D texture array");
+    return NULL;
+}
+
 SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface)
 {
     TvGpuScene *scene = tv_gpu_scene_get(renderer);
@@ -574,6 +813,16 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         .target_info = {colors, SDL_arraysize(colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
     };
     scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    {
+        SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
+            tv_flight_array_frag_shader, sizeof(tv_flight_array_frag_shader),
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+        if (!array_fragment) goto fail;
+        SDL_GPUGraphicsPipelineCreateInfo array_info = pipeline;
+        array_info.fragment_shader = array_fragment;
+        scene->flight_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
+        SDL_ReleaseGPUShader(scene->device, array_fragment);
+    }
     /* Particles always draw after AO and fog into the 1x target, sampling
        depth_color so both native and MSAA presets produce identical shots. */
     {
@@ -599,13 +848,23 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     };
     SDL_GPUVertexAttribute terrain_attributes[] = {
         {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuTerrainVertex, position)},
-        {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = offsetof(TvGpuTerrainVertex, uv)},
+        {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuTerrainVertex, uv)},
         {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = offsetof(TvGpuTerrainVertex, color)}
     };
     pipeline.vertex_shader = vertex;
     pipeline.fragment_shader = fragment;
     pipeline.vertex_input_state = (SDL_GPUVertexInputState){&terrain_buffer, 1, terrain_attributes, SDL_arraysize(terrain_attributes)};
     scene->terrain_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    {
+        SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
+            tv_terrain_array_frag_shader, sizeof(tv_terrain_array_frag_shader),
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+        if (!array_fragment) goto fail;
+        SDL_GPUGraphicsPipelineCreateInfo array_info = pipeline;
+        array_info.fragment_shader = array_fragment;
+        scene->terrain_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
+        SDL_ReleaseGPUShader(scene->device, array_fragment);
+    }
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
     /* Cloud deck pipeline: draws inside the scene pass before fog with write
@@ -652,31 +911,41 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     linear_info.min_filter = SDL_GPU_FILTER_LINEAR;
     linear_info.mag_filter = SDL_GPU_FILTER_LINEAR;
     scene->linear_sampler = SDL_CreateGPUSampler(scene->device, &linear_info);
-    /* The surface sampler for the 3D geometry textures: bilinear with
-       mipmaps and anisotropic filtering, per the render preset. */
+    /* The surface sampler for the 3D geometry textures: trilinear with
+       full mipmap range and anisotropic filtering, per the render preset. */
     SDL_GPUSamplerCreateInfo surface_info = sampler;
     surface_info.min_filter = SDL_GPU_FILTER_LINEAR;
     surface_info.mag_filter = SDL_GPU_FILTER_LINEAR;
     surface_info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    surface_info.min_lod = 0.0f;
+    surface_info.max_lod = 1000.0f;
     surface_info.enable_anisotropy = anisotropy > 0;
     surface_info.max_anisotropy = (float)anisotropy;
     scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
     if (!scene->surface_sampler) {
-        /* The device may not expose the anisotropy feature; bilinear alone
+        /* The device may not expose the anisotropy feature; trilinear alone
            still beats nearest for the 3D surfaces. */
         fprintf(stderr, "anisotropic filtering %dx failed: %s\n", anisotropy, SDL_GetError());
         surface_info.enable_anisotropy = false;
         scene->surface_sampler = SDL_CreateGPUSampler(scene->device, &surface_info);
     }
+    /* Nearest sampler with full mip range for crisp retro terrain without
+       distant texture-cache thrashing. */
+    SDL_GPUSamplerCreateInfo nearest_mip = sampler;
+    nearest_mip.min_lod = 0.0f;
+    nearest_mip.max_lod = 1000.0f;
+    scene->nearest_mip_sampler = SDL_CreateGPUSampler(scene->device, &nearest_mip);
     scene->ao_pipeline = postprocess_pipeline(scene->device, tv_ao_frag_shader,
         sizeof(tv_ao_frag_shader), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
     scene->composite_pipeline = postprocess_pipeline(scene->device, tv_ao_composite_frag_shader,
         sizeof(tv_ao_composite_frag_shader), 4, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
         sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    if (!scene->pipeline || !scene->particle_pipeline || !scene->terrain_pipeline
+    if (!scene->pipeline || !scene->flight_array_pipeline || !scene->particle_pipeline
+        || !scene->terrain_pipeline || !scene->terrain_array_pipeline
         || !scene->cloud_pipeline || !scene->sampler || !scene->linear_sampler
-        || !scene->surface_sampler || !scene->ao_pipeline || !scene->composite_pipeline
+        || !scene->surface_sampler || !scene->nearest_mip_sampler
+        || !scene->ao_pipeline || !scene->composite_pipeline
         || !scene->fog_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
@@ -728,9 +997,12 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->sampler) SDL_ReleaseGPUSampler(scene->device, scene->sampler);
     if (scene->linear_sampler) SDL_ReleaseGPUSampler(scene->device, scene->linear_sampler);
     if (scene->surface_sampler) SDL_ReleaseGPUSampler(scene->device, scene->surface_sampler);
+    if (scene->nearest_mip_sampler) SDL_ReleaseGPUSampler(scene->device, scene->nearest_mip_sampler);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
+    if (scene->flight_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->flight_array_pipeline);
     if (scene->particle_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->particle_pipeline);
     if (scene->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_pipeline);
+    if (scene->terrain_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_array_pipeline);
     if (scene->cloud_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->cloud_pipeline);
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
@@ -908,9 +1180,9 @@ static int queue_polygon(TvGpuScene *scene, SDL_Texture *texture,
         scene->draws = grown; scene->draw_capacity = capacity;
     }
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
-    if (!draw || draw->kind != kind || draw->texture != texture) {
+    if (!draw || draw->kind != kind || draw->texture != texture || draw->gpu_texture != NULL) {
         draw = &scene->draws[scene->draw_count++];
-        *draw = (Draw){texture, (Uint32)scene->vertex_count, 0, kind};
+        *draw = (Draw){texture, NULL, (Uint32)scene->vertex_count, 0, kind};
     }
     for (size_t i = 1; i + 1 < count; ++i) {
         scene->vertices[scene->vertex_count++] = vertices[0];
@@ -925,6 +1197,41 @@ int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count)
 {
     return queue_polygon(scene, texture, vertices, count, DRAW_POLYGON);
+}
+
+int tv_gpu_scene_polygon_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
+                               const TvGpuVertex *vertices, size_t count)
+{
+    size_t needed = count >= 3 ? (count - 2) * 3 : 0;
+    if (!scene || !scene->active || !array_texture || !needed || count > 32
+        || scene->vertex_count > UINT32_MAX / sizeof(TvGpuVertex) - needed) {
+        SDL_SetError("Invalid or oversized 3D array polygon");
+        return gpu_error("Cannot queue 3D array polygon");
+    }
+    if (scene->vertex_count + needed > scene->vertex_capacity) {
+        size_t capacity = (scene->vertex_count + needed) * 1.5;
+        TvGpuVertex *grown = realloc(scene->vertices, capacity * sizeof(*grown));
+        if (!grown) { SDL_SetError("Out of 3D vertex memory"); return gpu_error("Cannot grow 3D scene"); }
+        scene->vertices = grown; scene->vertex_capacity = capacity;
+    }
+    if (scene->draw_count == scene->draw_capacity) {
+        size_t capacity = scene->draw_capacity ? scene->draw_capacity * 2 : 128;
+        Draw *grown = realloc(scene->draws, capacity * sizeof(*grown));
+        if (!grown) { SDL_SetError("Out of 3D draw memory"); return gpu_error("Cannot grow 3D scene"); }
+        scene->draws = grown; scene->draw_capacity = capacity;
+    }
+    Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
+    if (!draw || draw->kind != DRAW_POLYGON_ARRAY || draw->gpu_texture != array_texture) {
+        draw = &scene->draws[scene->draw_count++];
+        *draw = (Draw){NULL, array_texture, (Uint32)scene->vertex_count, 0, DRAW_POLYGON_ARRAY};
+    }
+    for (size_t i = 1; i + 1 < count; ++i) {
+        scene->vertices[scene->vertex_count++] = vertices[0];
+        scene->vertices[scene->vertex_count++] = vertices[i];
+        scene->vertices[scene->vertex_count++] = vertices[i + 1];
+    }
+    draw->count += (Uint32)needed;
+    return 1;
 }
 
 int tv_gpu_scene_particle(TvGpuScene *scene, SDL_Texture *texture,
@@ -1075,15 +1382,16 @@ int tv_gpu_scene_clouds(TvGpuScene *scene, SDL_Texture *texture, const TvGpuTerr
     }
     scene->cloud_camera = *camera;
     scene->cloud_camera_set = 1;
-    scene->draws[scene->draw_count++] = (Draw){texture, 0, scene->cloud_vertex_count, DRAW_CLOUD};
+    scene->draws[scene->draw_count++] = (Draw){texture, NULL, 0, scene->cloud_vertex_count, DRAW_CLOUD};
     return 1;
 }
 
-int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile)
+static int queue_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, SDL_GPUTexture *gpu_texture,
+                              unsigned tile, unsigned vertices_per_tile, int kind)
 {
     size_t first = (size_t)tile * vertices_per_tile;
-    if (!scene || !scene->active || !scene->terrain_camera_set || !texture
-        || !native_texture(texture) || !vertices_per_tile
+    if (!scene || !scene->active || !scene->terrain_camera_set || !vertices_per_tile
+        || (kind == DRAW_TERRAIN ? (!texture || !native_texture(texture)) : !gpu_texture)
         || first + vertices_per_tile > scene->terrain_vertex_count) {
         SDL_SetError("Invalid terrain tile draw");
         return gpu_error("Cannot queue terrain");
@@ -1104,17 +1412,28 @@ int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned 
         scene->draw_capacity = capacity;
     }
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
-    if (draw && draw->kind == DRAW_TERRAIN && draw->texture == texture) {
+    if (draw && draw->kind == kind && draw->texture == texture && draw->gpu_texture == gpu_texture) {
         draw->count += vertices_per_tile;
     } else {
         scene->draws[scene->draw_count++] = (Draw){
-            texture, (Uint32)scene->terrain_index_count, vertices_per_tile, DRAW_TERRAIN
+            texture, gpu_texture, (Uint32)scene->terrain_index_count, vertices_per_tile, kind
         };
     }
     for (unsigned v = 0; v < vertices_per_tile; ++v)
         scene->terrain_indices[scene->terrain_index_count++] = (Uint32)(first + v);
     scene->terrain_drawn = 1;
     return 1;
+}
+
+int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile)
+{
+    return queue_terrain_tile(scene, texture, NULL, tile, vertices_per_tile, DRAW_TERRAIN);
+}
+
+int tv_gpu_scene_terrain_tile_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
+                                    unsigned tile, unsigned vertices_per_tile)
+{
+    return queue_terrain_tile(scene, NULL, array_texture, tile, vertices_per_tile, DRAW_TERRAIN_ARRAY);
 }
 
 int tv_gpu_scene_end(TvGpuScene *scene)
@@ -1218,15 +1537,19 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         const Draw *draw = &scene->draws[i];
         if (draw->kind == DRAW_PARTICLE) continue;
         if (bound_kind != draw->kind) {
+            int is_terrain = draw->kind == DRAW_TERRAIN || draw->kind == DRAW_TERRAIN_ARRAY;
             SDL_GPUBufferBinding binding = {
-                .buffer = draw->kind == DRAW_TERRAIN ? scene->terrain_buffer
+                .buffer = is_terrain ? scene->terrain_buffer
                         : draw->kind == DRAW_CLOUD ? scene->cloud_buffer : scene->buffer
             };
-            SDL_BindGPUGraphicsPipeline(pass,
-                draw->kind == DRAW_TERRAIN ? scene->terrain_pipeline
-              : draw->kind == DRAW_CLOUD ? scene->cloud_pipeline : scene->pipeline);
+            SDL_GPUGraphicsPipeline *pipe = scene->pipeline;
+            if (draw->kind == DRAW_TERRAIN) pipe = scene->terrain_pipeline;
+            else if (draw->kind == DRAW_TERRAIN_ARRAY) pipe = scene->terrain_array_pipeline;
+            else if (draw->kind == DRAW_POLYGON_ARRAY) pipe = scene->flight_array_pipeline;
+            else if (draw->kind == DRAW_CLOUD) pipe = scene->cloud_pipeline;
+            SDL_BindGPUGraphicsPipeline(pass, pipe);
             SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-            if (draw->kind == DRAW_TERRAIN) {
+            if (is_terrain) {
                 SDL_GPUBufferBinding ib = {.buffer = scene->terrain_index_buffer};
                 SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
                 if (scene->terrain_camera_set)
@@ -1238,22 +1561,23 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             }
             bound_kind = draw->kind;
         }
-        /* The anisotropic surface sampler is the quality setting, at every
-           render mode: with the grid atlas uploaded without a mip chain,
-           bilinear + anisotropy resolves the AI 2x texture detail into
-           smoother, sharper surfaces and beats nearest aliasing on the
-           originals. ANISOTROPY 0 keeps the pixel-exact nearest sampler.
-           The cloud density map uses linear filtering when requested. */
-        SDL_GPUSampler *draw_sampler = scene->anisotropy > 0 ? scene->surface_sampler : scene->sampler;
+        /* The anisotropic surface sampler is the quality setting; ANISOTROPY 0
+           uses nearest filtering (with mipmaps on 2D array terrain to prevent
+           distant texture-cache thrashing). */
+        int is_array = draw->kind == DRAW_TERRAIN_ARRAY || draw->kind == DRAW_POLYGON_ARRAY;
+        SDL_GPUSampler *draw_sampler = scene->anisotropy > 0
+            ? scene->surface_sampler
+            : (is_array ? scene->nearest_mip_sampler : scene->sampler);
         if (draw->kind == DRAW_CLOUD) {
             SDL_ScaleMode mode = SDL_SCALEMODE_NEAREST;
             SDL_GetTextureScaleMode(draw->texture, &mode);
             draw_sampler = mode == SDL_SCALEMODE_NEAREST && scene->msaa <= 1
                          ? scene->sampler : scene->linear_sampler;
         }
-        SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), draw_sampler};
+        SDL_GPUTexture *bound_tex = is_array ? draw->gpu_texture : native_texture(draw->texture);
+        SDL_GPUTextureSamplerBinding sample = {bound_tex, draw_sampler};
         SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
-        if (draw->kind == DRAW_TERRAIN)
+        if (draw->kind == DRAW_TERRAIN || draw->kind == DRAW_TERRAIN_ARRAY)
             SDL_DrawGPUIndexedPrimitives(pass, draw->count, 1, draw->first, 0, 0);
         else
             SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);

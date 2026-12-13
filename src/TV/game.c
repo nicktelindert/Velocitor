@@ -1896,13 +1896,6 @@ run_loop:
                 if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
                 continue;
             }
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F8) {
-                tv_flight_view_toggle_uv_correction();
-                status_notice = tv_flight_view_uv_correction() ? "SLOPE UV: ON" : "SLOPE UV: OFF";
-                status_notice_time = 2.5;
-                if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
-                continue;
-            }
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F9) {
                 gpu_terrain_enabled = !gpu_terrain_enabled;
                 status_notice = gpu_terrain_enabled ? "TERRAIN RENDER: GPU" : "TERRAIN RENDER: CPU";

@@ -6,22 +6,17 @@
 #include "terrain.h"
 
 /* The terrain atlas and sky loader: the level textures assembled into the
-   split GPU atlas, with the optional AI 4x upscaling and the per-split PNG
-   cache, plus the sky archive parser. Split from game.c per the bug list's
-   clean-code pass: building the atlas is one behaviour with its own state
-   (the cell size and the split plan).
+   split GPU atlas from single cached BC7 (.dds) tiles (`orig_` 64x64 or
+   `up_` 256x256 via the 4x AI upscaler), plus the sky archive parser.
 
-   The atlas (the bug list's texture extension) is a virtual grid of
-   TV_ATLAS_COLUMNS tile-texture columns, each cell carrying its
-   TV_FOG_LEVELS fog rows, chopped into split GPU textures whose sides stay
-   inside the renderer's texture limit — a budget, not a fixed layout: the
-   4x AI cells (256 texels) exceed any single-texture budget at 16 columns,
-   so the atlas splits by total size and any renderer limit works; a
-   smaller limit only produces more splits. */
+   The atlas is a virtual grid of TV_ATLAS_COLUMNS tile-texture columns
+   (1 row per texture row on the GPU path, or TV_FOG_LEVELS fog rows on the
+   legacy software path), chopped into split GPU textures capped at 8192x8192
+   and the renderer's texture limit. */
 
-/* Builds the level terrain atlas. `ai_textures` quadruples the cells
-   through the level AI model (two 2x passes, cached per level and split);
-   the result samples nearest. Returns NULL only on a fatal allocation. */
+/* Builds the level terrain atlas. `ai_textures` selects 4x upscaled 256x256
+   BC7 tiles (`up_*.dds`) instead of original 64x64 BC7 tiles (`orig_*.dds`),
+   converting and caching missing tiles on first level load. */
 TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
                                   int fog_enabled, const char *level_name, int ai_textures);
 /* Releases the atlas and every split texture. NULL is allowed. */

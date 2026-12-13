@@ -14,7 +14,7 @@ typedef struct {
 } TvGpuVertex;
 
 typedef struct {
-    float position[3], uv[2];
+    float position[3], uv[3];
     Uint8 color[4];
 } TvGpuTerrainVertex;
 
@@ -38,6 +38,8 @@ typedef struct {
 #define DRAW_TERRAIN 1
 #define DRAW_PARTICLE 2
 #define DRAW_CLOUD 3
+#define DRAW_TERRAIN_ARRAY 4
+#define DRAW_POLYGON_ARRAY 5
 
 /* The render preset for the next tv_gpu_scene_create: the MSAA sample count
    and the anisotropy level of the surface sampler (0 = pixel-exact nearest).
@@ -54,6 +56,8 @@ int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal);
 int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *fog);
 int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
+int tv_gpu_scene_polygon_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
+                               const TvGpuVertex *vertices, size_t count);
 int tv_gpu_scene_particle(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
 /* Queue the static GPU cloud deck for this view, drawn inside the scene pass
@@ -65,6 +69,8 @@ int tv_gpu_scene_has_terrain(const TvGpuScene *scene);
 int tv_gpu_scene_terrain_was_drawn(const TvGpuScene *scene);
 int tv_gpu_scene_terrain_camera(TvGpuScene *scene, const TvGpuTerrainCamera *camera);
 int tv_gpu_scene_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, unsigned tile, unsigned vertices_per_tile);
+int tv_gpu_scene_terrain_tile_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
+                                    unsigned tile, unsigned vertices_per_tile);
 int tv_gpu_scene_end(TvGpuScene *scene);
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface);
 /* The same upload with a CPU Kaiser-windowed sinc mip chain, for the 3D
@@ -75,6 +81,34 @@ SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surfac
 /* The base-level upload for the tile-cell grid atlas: no mip chain, so the
    filtered surface sampling cannot bleed across the cells. */
 SDL_Texture *tv_gpu_texture_from_surface_flat(SDL_Renderer *renderer, SDL_Surface *surface);
+
+typedef struct {
+    int x, y;
+    int width, height;
+    const unsigned char *blocks;
+    size_t size;
+} TvGpuBc7Region;
+
+/* Returns 1 if the active GPU renderer supports sampling BC7_RGBA_UNORM textures. */
+int tv_gpu_supports_bc7(SDL_Renderer *renderer);
+
+/* Creates a single-mip BC7_RGBA_UNORM GPU texture atlas (width x height, both
+   multiples of 4) and packs the given BC7 block regions directly into it. */
+SDL_Texture *tv_gpu_texture_from_bc7_atlas(SDL_Renderer *renderer, int width, int height,
+                                           const TvGpuBc7Region *regions, size_t region_count);
+
+typedef struct {
+    const unsigned char *blocks;
+    size_t size;
+} TvGpuBc7Layer;
+
+/* Creates a mipmapped BC7_RGBA_UNORM 2D texture array (width x height,
+   layer_count slices, mip_levels mips per slice). Caller owns the returned
+   SDL_GPUTexture and releases it via SDL_ReleaseGPUTexture(device, tex). */
+SDL_GPUTexture *tv_gpu_texture_from_bc7_array(SDL_Renderer *renderer, int width, int height,
+                                              int mip_levels,
+                                              const TvGpuBc7Layer *layers, size_t layer_count,
+                                              SDL_GPUDevice **out_device);
 
 #endif
 

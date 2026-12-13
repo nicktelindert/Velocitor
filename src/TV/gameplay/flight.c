@@ -101,10 +101,20 @@ SDL_Color tv_flight_light_color(const TvOutdoorLight *light, const TvFlightVerte
     return color;
 }
 
+static int flight_polygon_impl(SDL_Renderer *renderer, SDL_Texture *texture,
+                               SDL_GPUTexture *array_texture, int array_layer,
+                               const TvFlightCamera *camera, const TvFlightVertex *points,
+                               size_t count, SDL_Color color, int perspective, double near_plane,
+                               TvFlightBatch *shared_batch, int particle);
+
 static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                           const TvFlightCamera *camera, const TvFlightVertex *points,
                           size_t count, SDL_Color color, int perspective, double near_plane,
-                          TvFlightBatch *batch, int particle);
+                          TvFlightBatch *batch, int particle)
+{
+    return flight_polygon_impl(renderer, texture, NULL, 0, camera, points, count,
+                               color, perspective, near_plane, batch, particle);
+}
 
 static int compare_items(const void *a, const void *b)
 {
@@ -255,8 +265,11 @@ static SDL_Texture *atlas_polygon_split(const TvTerrainAtlas *atlas, unsigned te
                                         int level, int *local_column, int *local_row,
                                         float *width, float *height)
 {
+    int fog_levels = atlas->fog_levels > 0 ? atlas->fog_levels : TV_FOG_LEVELS;
+    int clamped_level = fog_levels == 1 ? 0 : level;
     int column = (int)(texture_index % (unsigned)atlas->columns);
-    int fog_row = (int)((texture_index / (unsigned)atlas->columns) * TV_FOG_LEVELS + (unsigned)level);
+    int fog_row = (int)((texture_index / (unsigned)atlas->columns) * (unsigned)fog_levels
+                        + (unsigned)clamped_level);
     return tv_flight_atlas_split(atlas, column, fog_row, local_column, local_row, width, height);
 }
 
@@ -290,6 +303,19 @@ static int fog_polygon(SDL_Renderer *renderer, SDL_Texture *const textures[TV_FO
             n = clip_depth(camera, a, n, b, 64.0 / (31 - level), 0);
         else
             for (i = 0; (size_t)i < n; ++i) b[i] = a[i];
+        if (batch && batch->atlas && batch->atlas->array_texture && camera->gpu) {
+            /* Mipmapped BC7 2D_ARRAY path: UVs stay in plain [0, 1] and
+               texture_index selects the array slice directly. */
+            if (texture_index >= (unsigned)batch->atlas->array_layers) return 0;
+            TvFlightVertex normal[3] = {points[0], points[2], points[1]};
+            SDL_Color color = tv_flight_light_color(camera->light, normal,
+                                                    (SDL_Color){255, 255, 255, 255},
+                                                    level / (double)(TV_FOG_LEVELS - 1));
+            if (n >= 3 && !flight_polygon_impl(renderer, NULL, batch->atlas->array_texture,
+                                               (int)texture_index, camera, b, n, color,
+                                               1, near_clip(camera), batch, 0)) return 0;
+            continue;
+        }
         if (batch) {
             if (batch->atlas) {
                 /* The cell's split: every corner of this polygon maps into
@@ -508,6 +534,7 @@ void tv_flight_atlas_from_texture(TvTerrainAtlas *atlas, SDL_Texture *texture,
     atlas->cells_per_split_y = fog_rows;
     atlas->columns = columns;
     atlas->fog_rows = fog_rows;
+    atlas->fog_levels = fog_rows >= TV_FOG_LEVELS ? TV_FOG_LEVELS : 1;
     atlas->cell = cell;
 }
 
@@ -542,7 +569,7 @@ int tv_flight_batch_init_terrain(TvFlightBatch *batch, SDL_Renderer *renderer,
     batch->texture_scale = 1;
     batch->projection = (TvFlightProjection){0};
     batch->atlas = atlas;
-    return atlas && atlas->splits ? 1 : 0;
+    return atlas && (atlas->array_texture || atlas->splits) ? 1 : 0;
 }
 
 int tv_flight_batch_flush(TvFlightBatch *batch)
@@ -649,10 +676,11 @@ static size_t clip_viewport(const CameraVertex *in, size_t count, CameraVertex *
     return n;
 }
 
-static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
-                          const TvFlightCamera *camera, const TvFlightVertex *points,
-                          size_t count, SDL_Color color, int perspective, double near_plane,
-                          TvFlightBatch *shared_batch, int particle)
+static int flight_polygon_impl(SDL_Renderer *renderer, SDL_Texture *texture,
+                               SDL_GPUTexture *array_texture, int array_layer,
+                               const TvFlightCamera *camera, const TvFlightVertex *points,
+                               size_t count, SDL_Color color, int perspective, double near_plane,
+                               TvFlightBatch *shared_batch, int particle)
 {
     CameraVertex input[32], clipped[32], viewport[32];
     TvFlightVertex slice[2][16];
@@ -665,11 +693,12 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
     double sr = sin(camera->roll), cr = cos(camera->roll);
     if (count < 3 || count > 8) return 0;
     /* Keep the original triangle planes when clipping non-planar quads. */
-    if (perspective && texture && count > 3) {
+    if (perspective && (texture || array_texture) && count > 3) {
         for (i = 1; i + 1 < count; ++i) {
             TvFlightVertex triangle[3] = {points[0], points[i], points[i + 1]};
-            if (!flight_polygon(renderer, texture, camera, triangle, 3, color,
-                                perspective, near_plane, shared_batch, particle)) return 0;
+            if (!flight_polygon_impl(renderer, texture, array_texture, array_layer,
+                                     camera, triangle, 3, color,
+                                     perspective, near_plane, shared_batch, particle)) return 0;
         }
         return 1;
     }
@@ -760,7 +789,7 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
             vertices[i] = (TvGpuVertex){
                 {(float)(2 * focal * p.x / view.width), (float)(2 * focal * p.y / view.height),
                  .001f, (float)p.z},
-                {(float)p.u, (float)p.v, perspective ? 0.f : 1.f},
+                {(float)p.u, (float)p.v, array_texture ? (float)array_layer : (perspective ? 0.f : 1.f)},
                 {color.r / 255.f, color.g / 255.f, color.b / 255.f, color.a / 255.f},
                 {(float)(.001 * nx / (distance * focal)),
                  (float)(-.001 * ny / (distance * focal)),
@@ -771,6 +800,8 @@ static int flight_polygon(SDL_Renderer *renderer, SDL_Texture *texture,
                  camera->depth_plane ? 0.f : camera->light ? 1.f : 2.f}
             };
         }
+        if (array_texture)
+            return tv_gpu_scene_polygon_array(camera->gpu, array_texture, vertices, n);
         return particle ? tv_gpu_scene_particle(camera->gpu, tv_texture_resolve(texture), vertices, n)
                         : tv_gpu_scene_polygon(camera->gpu, tv_texture_resolve(texture), vertices, n);
     }

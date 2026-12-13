@@ -1,7 +1,7 @@
 #version 450
 
 layout(set = 2, binding = 0) uniform sampler2D image;
-layout(location = 0) in vec2 uv;
+layout(location = 0) in vec3 uv;
 layout(location = 1) in vec4 tint;
 layout(location = 2) in vec3 view;
 layout(location = 0) out vec4 color;
@@ -16,7 +16,7 @@ void main()
     n = magnitude > 1e-20 ? n / magnitude : vec3(0.0, 0.0, -1.0);
     if (dot(n, view) > 0.0) n = -n;
     normal = vec4(n, 1.0);
-    color = texture(image, uv) * tint;
+    color = texture(image, uv.xy) * tint;
     if (color.a == 0.0) discard;
     float depth = 0.001 / view.z;
     gl_FragDepth = depth;

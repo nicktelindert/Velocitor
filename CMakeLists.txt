@@ -16,6 +16,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3>=3.4.0)
 pkg_check_modules(OPENMPT REQUIRED IMPORTED_TARGET libopenmpt)
 find_package(PNG REQUIRED)
+find_package(Threads REQUIRED)
 # The AI UI upscaler: ncnn (BSD-3-Clause, Tencent) runs the Real-ESRGAN
 # animevideov3 x2 model once at load time, on Vulkan when available and on
 # the CPU otherwise. Built statically so the release archives stay
@@ -32,6 +33,29 @@ set(NCNN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(NCNN_BENCHMARK OFF CACHE BOOL "" FORCE)
 set(NCNN_SHARED OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(ncnn)
+# Runtime BC7 texture compressor/decompressor (MIT / Public Domain, Richard
+# Geldreich, Jr.): encodes level terrain tiles directly from RGBA32 surfaces
+# in memory into cached single-tile .dds files on first level load.
+if(NOT EXISTS "${CMAKE_BINARY_DIR}/_deps/bc7enc-src/bc7enc.c")
+    FetchContent_Populate(bc7enc
+        QUIET
+        GIT_REPOSITORY https://github.com/richgel999/bc7enc.git
+        GIT_TAG f66c2e489b07138f2673a2fb3d27c1aa1d565c48
+        GIT_SHALLOW TRUE
+        SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/bc7enc-src"
+        BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/bc7enc-build")
+endif()
+set(BC7ENC_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/bc7enc-src")
+add_library(bc7enc STATIC
+    "${BC7ENC_SOURCE_DIR}/bc7enc.c"
+    "${BC7ENC_SOURCE_DIR}/bc7decomp.cpp")
+target_include_directories(bc7enc PUBLIC "${BC7ENC_SOURCE_DIR}")
+if(NOT MSVC)
+    target_compile_options(bc7enc PRIVATE -fno-strict-aliasing)
+endif()
+if(NOT WIN32)
+    target_link_libraries(bc7enc PUBLIC m)
+endif()
 find_program(GLSLANG_VALIDATOR glslangValidator)
 if(NOT GLSLANG_VALIDATOR)
     message(FATAL_ERROR "glslangValidator is required to build the Vulkan 3D shaders")
@@ -46,8 +70,8 @@ endif()
 
 # Every GLSL shader compiles into a C-string header via glslangValidator (the
 # flight pair keeps its historical symbol names).
-set(TV_SHADERS flight.vert flight.frag ao.vert ao.frag ao_composite.frag fog.frag
-    particle.frag terrain.vert terrain.frag cloud.vert cloud.frag)
+set(TV_SHADERS flight.vert flight.frag flight_array.frag ao.vert ao.frag ao_composite.frag fog.frag
+    particle.frag terrain.vert terrain.frag terrain_array.frag cloud.vert cloud.frag)
 foreach(shader IN LISTS TV_SHADERS)
     string(REPLACE "." "_" symbol "${shader}")
     if(shader STREQUAL "flight.vert")
@@ -74,9 +98,9 @@ target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
 # The AI 2x upscaler is the only scaling path; the xBRZ per-texture
 # enhancement and the FSR1 frame upscale both retired. (ncnn + the
 # Real-ESRGAN animevideov3 x2 model) runs once at load time.
-add_library(tvtexture src/photex/render/texture.c src/photex/render/ai_scale.cpp)
+add_library(tvtexture src/photex/render/texture.c src/photex/render/ai_scale.cpp src/photex/render/bc7_cache.cpp)
 target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
-target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn)
+target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn bc7enc Threads::Threads)
 add_library(photex_particles src/photex/particle/particle.c)
 target_include_directories(photex_particles PUBLIC src/photex/particle)
 

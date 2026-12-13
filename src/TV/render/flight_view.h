@@ -30,9 +30,7 @@ typedef int (*TvSurfaceTileOverlay)(void *context, SDL_Renderer *renderer,
 
 /* --- Session render settings ------------------------------------------- */
 
-/* The slope UV correction (F8) and the ambient occlusion pass. */
-void tv_flight_view_toggle_uv_correction(void);
-int tv_flight_view_uv_correction(void);
+/* The ambient occlusion pass toggle. */
 void tv_flight_view_set_ambient_occlusion(int enable);
 /* The anti-aliasing sample count (1/2/4/8) and the anisotropic texture
    filtering level (0 = the pixel-exact nearest sampler; 2..16 softens the

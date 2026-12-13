@@ -20,12 +20,7 @@ static int ambient_occlusion = 1;
    (0 = off). The filtering softens the textures and is opt-in: the default
    keeps the pixel-exact original look. */
 static int filter_msaa, filter_anisotropy;
-/* F8 turns the slope UV correction on or off. It is separate from the
-   terrain smoothing (F7) and from the GPU terrain buffer (F9). */
-static int terrain_uv_correction = 1;
 
-void tv_flight_view_toggle_uv_correction(void) { terrain_uv_correction = !terrain_uv_correction; }
-int tv_flight_view_uv_correction(void) { return terrain_uv_correction; }
 void tv_flight_view_set_ambient_occlusion(int enable) { ambient_occlusion = enable; }
 void tv_flight_view_set_filter(int msaa_samples, int anisotropy)
 {
@@ -106,27 +101,6 @@ int tv_flight_surface_item_add(TvFlightDrawItem **items, size_t *count, size_t *
 
 enum { TERRAIN_GPU_VERTICES_PER_TILE = TV_TERRAIN_SUBDIVISIONS * TV_TERRAIN_SUBDIVISIONS * 6 };
 
-/* Slope-corrected tile coordinate for one axis: a surface gradient g
-   stretches the rendered geometry by sqrt(1 + g*g) per map unit, so the
-   tile coordinate scales by the same factor about the cell centre to keep
-   the texel density constant, clamped to the tile. Flat ground keeps the
-   original mapping, while steep walls compress the texture instead of
-   stretching it. The stretch saturates at SLOPE_UV_STRETCH_MAX so the
-   clamped edge bands stay a minority of the tile on the steepest cliffs. */
-#define SLOPE_UV_STRETCH_MAX 2.0f
-
-static float slope_tile_coordinate(float t, double gradient, int natural)
-{
-    float stretch, scaled;
-    /* The correction only applies to natural ground: constructed tiles
-       such as walls keep their original texture mapping. */
-    if (!terrain_uv_correction || !natural) return t;
-    stretch = sqrtf(1.0f + (float)gradient * (float)gradient);
-    if (stretch > SLOPE_UV_STRETCH_MAX) stretch = SLOPE_UV_STRETCH_MAX;
-    scaled = 0.5f + (t - 0.5f) * stretch;
-    return scaled < 0 ? 0 : scaled > 1 ? 1 : scaled;
-}
-
 int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvTerrainAtlas *atlas)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
@@ -135,45 +109,48 @@ int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvT
     size_t index = 0;
     int ok = 0;
     if (!vertices) { fprintf(stderr, "Cannot allocate terrain vertex buffer\n"); return 0; }
-    if (!terrain->smooth_heights || !atlas || !atlas->splits || atlas->cell < TV_TILE_SIZE) {
-        fprintf(stderr, "Cannot prepare GPU terrain: no split atlas\n"); goto done;
+    if (!terrain->smooth_heights || !atlas
+        || (!atlas->array_texture && !atlas->splits) || atlas->cell < TV_TILE_SIZE) {
+        fprintf(stderr, "Cannot prepare GPU terrain: no terrain atlas\n"); goto done;
     }
+    const int use_array = atlas->array_texture != NULL;
     const int columns = atlas->columns;
+    const int fog_levels = atlas->fog_levels > 0 ? atlas->fog_levels : TV_FOG_LEVELS;
     const float cell = atlas->cell;
     for (unsigned z = 0; z < TV_MAP_SIZE; ++z) for (unsigned x = 0; x < TV_MAP_SIZE; ++x) {
         TvFlightVertex grid[TV_TERRAIN_SUBDIVISIONS + 1][TV_TERRAIN_SUBDIVISIONS + 1];
         const unsigned tex = terrain->tiles[z * TV_MAP_SIZE + x];
-        const int tex_column = (int)(tex % (unsigned)columns);
-        const int tex_fog_row = (int)(tex / (unsigned)columns) * TV_FOG_LEVELS;
         int local_column = 0, local_row = 0;
         float split_width = 0, split_height = 0;
-        int natural = tv_terrain_tile_natural(terrain, tex);
-        /* The tile's own split: every vertex of this tile maps inside it,
-           so the local cell position is resolved once per tile. */
-        if (!tv_flight_atlas_split(atlas, tex_column, tex_fog_row,
-                                    &local_column, &local_row,
-                                    &split_width, &split_height)) {
-            fprintf(stderr, "Cannot prepare GPU terrain: tile texture %u outside the atlas\n", tex);
-            goto done;
+        if (use_array) {
+            if (tex >= (unsigned)atlas->array_layers) {
+                fprintf(stderr, "Cannot prepare GPU terrain: tile texture %u outside the 2D array\n", tex);
+                goto done;
+            }
+        } else {
+            const int tex_column = (int)(tex % (unsigned)columns);
+            const int tex_fog_row = (int)(tex / (unsigned)columns) * fog_levels;
+            /* The tile's own split: every vertex of this tile maps inside it,
+               so the local cell position is resolved once per tile. */
+            if (!tv_flight_atlas_split(atlas, tex_column, tex_fog_row,
+                                        &local_column, &local_row,
+                                        &split_width, &split_height)) {
+                fprintf(stderr, "Cannot prepare GPU terrain: tile texture %u outside the atlas\n", tex);
+                goto done;
+            }
         }
         for (unsigned j = 0; j <= TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k <= TV_TERRAIN_SUBDIVISIONS; ++k) {
                 unsigned gx = (x * TV_TERRAIN_SUBDIVISIONS + k) % size;
                 unsigned gz = (z * TV_TERRAIN_SUBDIVISIONS + j) % size;
                 float u = j / (float)TV_TERRAIN_SUBDIVISIONS, v = k / (float)TV_TERRAIN_SUBDIVISIONS;
-                double dx, dz;
-                /* The u axis follows world z and the v axis world x; each
-                   stretches with the height gradient along its own axis. */
-                tv_terrain_gradient(terrain, x + v, z + u, &dx, &dz);
                 /* With the terrain smoothing off (F7) the buffer follows the
                    original surface instead of the smoothed heights. */
                 float ground = terrain->smooth_enabled ? terrain->smooth_heights[(size_t)gz * size + gx]
                     : (float)tv_terrain_height(terrain, x + v, z + u);
                 grid[j][k] = (TvFlightVertex){x + v, ground, z + u,
-                    tv_flight_atlas_uv(slope_tile_coordinate(u, dz, natural),
-                                       (float)local_column * cell, cell, split_width),
-                    tv_flight_atlas_uv(slope_tile_coordinate(v, dx, natural),
-                                       (float)local_row * cell, cell, split_height)};
+                    use_array ? u : tv_flight_atlas_uv(u, (float)local_column * cell, cell, split_width),
+                    use_array ? v : tv_flight_atlas_uv(v, (float)local_row * cell, cell, split_height)};
             }
         for (unsigned j = 0; j < TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k < TV_TERRAIN_SUBDIVISIONS; ++k) {
@@ -186,8 +163,10 @@ int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvT
                     SDL_Color color = tv_flight_light_color(&terrain->light, normal, (SDL_Color){255, 255, 255, 255}, 0);
                     for (unsigned v = 0; v < 3; ++v) {
                         const TvFlightVertex *p = &triangles[t][v];
-                        vertices[index++] = (TvGpuTerrainVertex){{p->x, p->y, p->z}, {p->u, p->v},
-                                                                 {color.r, color.g, color.b, color.a}};
+                        vertices[index++] = (TvGpuTerrainVertex){
+                            {p->x, p->y, p->z}, {p->u, p->v, use_array ? (float)tex : 0.f},
+                            {color.r, color.g, color.b, color.a}
+                        };
                     }
                 }
             }
@@ -288,17 +267,24 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     tz = (unsigned)(cz + dz) & 255;
                     if (tv_flight_sphere_visible(camera, cx + dx + .5, middle, cz + dz + .5,
                                                   hypot(middle, sqrt(.5)))) {
-                        /* The tile's texture resolves to its split before the
-                           bind: one texture index, one split per tile. */
-                        const unsigned tex = terrain->tiles[tz * TV_MAP_SIZE + tx];
-                        SDL_Texture *split = tv_flight_atlas_split(atlas,
-                            (int)(tex % (unsigned)atlas->columns),
-                            (int)((tex / (unsigned)atlas->columns) * TV_FOG_LEVELS),
-                            NULL, NULL, NULL, NULL);
-                        if (!split) { fprintf(stderr, "Cannot bind the GPU terrain split\n"); goto done; }
-                        if (!tv_gpu_scene_terrain_tile(view.gpu, split,
-                                                       tz * TV_MAP_SIZE + tx,
-                                                       TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                        if (atlas->array_texture) {
+                            if (!tv_gpu_scene_terrain_tile_array(view.gpu, atlas->array_texture,
+                                                                 tz * TV_MAP_SIZE + tx,
+                                                                 TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                        } else {
+                            /* The tile's texture resolves to its split before the
+                               bind: one texture index, one split per tile. */
+                            const unsigned tex = terrain->tiles[tz * TV_MAP_SIZE + tx];
+                            const int fog_levels = atlas->fog_levels > 0 ? atlas->fog_levels : TV_FOG_LEVELS;
+                            SDL_Texture *split = tv_flight_atlas_split(atlas,
+                                (int)(tex % (unsigned)atlas->columns),
+                                (int)((tex / (unsigned)atlas->columns) * (unsigned)fog_levels),
+                                NULL, NULL, NULL, NULL);
+                            if (!split) { fprintf(stderr, "Cannot bind the GPU terrain split\n"); goto done; }
+                            if (!tv_gpu_scene_terrain_tile(view.gpu, split,
+                                                           tz * TV_MAP_SIZE + tx,
+                                                           TERRAIN_GPU_VERTICES_PER_TILE)) goto done;
+                        }
                     }
                 }
     }
@@ -431,17 +417,14 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         TvFlightVertex c = {x0,h01,z0+1,1,0}, d = {x0+1,h11,z0+1,1,1};
         TvFlightVertex t1[3] = {a,b,c}, t2[3] = {b,d,c};
         unsigned tex = terrain->tiles[tz * 256 + tx];
-        int natural_tile = tv_terrain_tile_natural(terrain, tex);
         if (space != TV_SPACE_CAVE || !tv_cave_solid_tile(terrain, x0, z0)) {
             if (terrain->smooth_enabled) {
                 enum { N = TV_TERRAIN_SUBDIVISIONS };
                 TvFlightVertex grid[N + 1][N + 1];
                 for (int j = 0; j <= N; ++j) for (int k = 0; k <= N; ++k) {
-                    double x = x0 + k / (double)N, z = z0 + j / (double)N, dx, dz;
-                    tv_terrain_gradient(terrain, x, z, &dx, &dz);
+                    double x = x0 + k / (double)N, z = z0 + j / (double)N;
                     grid[j][k] = (TvFlightVertex){x, tv_terrain_height(terrain, x, z), z,
-                                                   slope_tile_coordinate(j / (float)N, dz, natural_tile),
-                                                   slope_tile_coordinate(k / (float)N, dx, natural_tile)};
+                                                  j / (float)N, k / (float)N};
                 }
                 for (int j = 0; j < N; ++j) for (int k = 0; k < N; ++k) {
                     TvFlightVertex p = grid[j][k], q = grid[j][k + 1];
