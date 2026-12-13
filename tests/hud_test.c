@@ -109,6 +109,37 @@ int main(int argc, char **argv)
             if (memcmp(a + 4 * i, b + 4 * i, 4)) ++changed;
         CHECK(changed > 5);
     }
+    /* Powerups appear on the radar while active, and active invincibility /
+       invisibility timers draw a bottom-right countdown readout. */
+    {
+        TvPickup item = {.x = 0, .y = 2, .z = 1.5, .radius = 0.2, .type = 6, .active = 1};
+        TvPickups pickup_list = {&item, 1};
+        TvHudState pstate = state;
+        size_t pickup_radar = 0, timer_pixels = 0;
+        pstate.player = &(TvFlightCamera){.y = 1};
+        pstate.pickups = &pickup_list;
+        pstate.time = 0.25;
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+        CHECK(tv_hud_draw(&hud, renderer, &pstate));
+        CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
+        item.active = 0;
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+        CHECK(tv_hud_draw(&hud, renderer, &pstate));
+        CHECK(tv_render_read_rgba(renderer, NULL, b, 320 * 4));
+        for (i = 0; i < 320 * 240; ++i)
+            if (memcmp(a + 4 * i, b + 4 * i, 4) && i % 320 >= 254 && i / 320 < 54)
+                ++pickup_radar;
+        CHECK(pickup_radar >= 5);
+        health.invincibility_time = 15 * TV_GAME_SECOND;
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer));
+        CHECK(tv_hud_draw(&hud, renderer, &pstate));
+        CHECK(tv_render_read_rgba(renderer, NULL, a, 320 * 4));
+        health.invincibility_time = 0;
+        for (i = 0; i < 320 * 240; ++i)
+            if (memcmp(a + 4 * i, b + 4 * i, 4) && i % 320 >= 240 && i / 320 >= 180)
+                ++timer_pixels;
+        CHECK(timer_pixels >= 20);
+    }
     /* The original boss gauge: the bar only drops once the parts are gone. */
     waypoint.type = 5;
     waypoint.boss_id = 0;

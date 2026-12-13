@@ -1,6 +1,7 @@
 #include "model.h"
 #include "text_resource.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +33,7 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
     unsigned char *slot_uv_set = NULL;
     unsigned char *slot_colors_set = NULL;
     unsigned char *commands = NULL;
-    int32_t first, color = 0;
+    int32_t first, color = 0, animation = 0;
     char texture[17] = {0};
     int ended = 0;
     if (!data || !model) return 0;
@@ -113,14 +114,36 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             memcpy(texture, data + pos - 16, 16);
             texture[16] = '\0';
             if (!texture[0]) goto invalid;
+            animation = 0;
         } else if (op == 0x1d) {
-            uint32_t count;
+            uint32_t count, delay;
+            size_t j;
+            TvModelAnimation *grown, *anim;
             if (!take(&pos, size, 24)) goto invalid;
             count = read32(data + pos - 20);
+            delay = read32(data + pos - 12);
             if (count == 0 || count > (size - pos) / 32) goto invalid;
-            memcpy(texture, data + pos, 16);
-            texture[16] = '\0';
-            if (!texture[0] || !take(&pos, size, (size_t)count * 32)) goto invalid;
+            grown = realloc(model->animations, (model->animation_count + 1) * sizeof(*grown));
+            if (!grown) {
+                fprintf(stderr, "Cannot allocate model texture animation\n");
+                goto fail;
+            }
+            model->animations = grown;
+            anim = &model->animations[model->animation_count++];
+            *anim = (TvModelAnimation){.frame_delay = delay / 65536.0, .frame_count = count};
+            anim->frames = calloc(count, sizeof(*anim->frames));
+            if (!anim->frames) {
+                fprintf(stderr, "Cannot allocate model texture animation frames\n");
+                goto fail;
+            }
+            for (j = 0; j < count; ++j) {
+                memcpy(anim->frames[j], data + pos + j * 32, 16);
+                anim->frames[j][16] = '\0';
+                if (!anim->frames[j][0]) goto invalid;
+            }
+            memcpy(texture, anim->frames[0], sizeof(texture));
+            animation = (int32_t)model->animation_count;
+            if (!take(&pos, size, (size_t)count * 32)) goto invalid;
         } else if (op == 0x0a) {
             if (!take(&pos, size, 4)) goto invalid;
             color = signed32(data + pos - 4);
@@ -151,6 +174,7 @@ int tv_model_parse(const unsigned char *data, size_t size, TvModel *model)
             face->unlit = op == 0x11;
             face->color = color;
             memcpy(face->texture, texture, sizeof(texture));
+            face->animation = face->textured ? animation : 0;
             for (i = 0; i < count; ++i) {
                 int64_t index = (int64_t)signed32(data + pos) - first;
                 if (index < 0 || (uint64_t)index >= model->vertex_count) goto invalid;
@@ -223,6 +247,22 @@ const TvModel *tv_model_morph_key(const TvModel *model, double time)
     key = (int)(time / (model->key_ticks / 65536.0)) % model->key_count;
     if (key < 0) key += model->key_count;
     return key ? &model->keys[key - 1] : model;
+}
+
+const char *tv_model_face_texture(const TvModel *model, const TvModelFace *face, double time)
+{
+    const TvModelAnimation *anim;
+    long long count, frame;
+    if (!face) return "";
+    if (!model || face->animation <= 0 || (size_t)face->animation > model->animation_count)
+        return face->texture;
+    anim = &model->animations[face->animation - 1];
+    if (!anim->frame_count) return face->texture;
+    if (anim->frame_delay <= 0) return anim->frames[0];
+    count = (long long)anim->frame_count;
+    frame = (long long)floor(time / anim->frame_delay) % count;
+    if (frame < 0) frame += count;
+    return anim->frames[frame];
 }
 
 int tv_model_load(const char *path, const TvPod *pod, const char *name, TvModel *model)
@@ -314,11 +354,14 @@ done:
 
 void tv_model_free(TvModel *model)
 {
-    size_t key;
+    size_t i;
     if (!model) return;
-    for (key = 0; model->key_count > 1 && key < (size_t)model->key_count - 1; ++key)
-        tv_model_free(&model->keys[key]);
+    for (i = 0; model->key_count > 1 && i < (size_t)model->key_count - 1; ++i)
+        tv_model_free(&model->keys[i]);
     free(model->keys);
+    for (i = 0; i < model->animation_count; ++i)
+        free(model->animations[i].frames);
+    free(model->animations);
     free(model->vertices);
     free(model->faces);
     memset(model, 0, sizeof(*model));

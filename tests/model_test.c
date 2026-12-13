@@ -1,5 +1,6 @@
 #include "model.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -132,11 +133,47 @@ int main(int argc, char **argv)
         u32(sprite + 64, 2);
         CHECK(!tv_model_parse(sprite, sizeof(sprite), &model));
     }
+    /* Opcode 0x1d animated textures preserve native frame list and 16.16 delay,
+       while a subsequent 0x0d reverts later faces to static textures. */
+    {
+        unsigned char anim[360] = {0};
+        size_t p = 56;
+        u32(anim, 0x14); u32(anim + 4, 4456); u32(anim + 8, 2);
+        u32(anim + 12, 0); u32(anim + 16, 3);
+        /* 0x1d: count=4, delay=16384 (0.25s = 4 fps) */
+        u32(anim + p, 0x1d); p += 4;
+        u32(anim + p + 4, 4); u32(anim + p + 12, 16384); p += 24;
+        memcpy(anim + p, "f0.raw", 6); p += 32;
+        memcpy(anim + p, "f1.raw", 6); p += 32;
+        memcpy(anim + p, "f2.raw", 6); p += 32;
+        memcpy(anim + p, "f3.raw", 6); p += 32;
+        /* face 0 (animated) */
+        u32(anim + p, 0x18); u32(anim + p + 4, 3); p += 24;
+        u32(anim + p, 0); u32(anim + p + 12, 1); u32(anim + p + 24, 2); p += 36;
+        /* static 0x0d overrides 0x1d for face 1 */
+        u32(anim + p, 0x0d); memcpy(anim + p + 8, "static.raw", 10); p += 24;
+        u32(anim + p, 0x18); u32(anim + p + 4, 3); p += 24;
+        u32(anim + p, 0); u32(anim + p + 12, 1); u32(anim + p + 24, 2); p += 36;
+        /* trailing 0x00 terminator (4 bytes) -> total 356 */
+        CHECK(p + 4 == sizeof(anim));
+        CHECK(tv_model_parse(anim, sizeof(anim), &model));
+        CHECK(model.animation_count == 1 && model.animations[0].frame_count == 4);
+        CHECK(fabs(model.animations[0].frame_delay - 0.25) < 1e-10);
+        CHECK(model.face_count == 2 && model.faces[0].animation == 1 && model.faces[1].animation == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[0], 0.00), "f0.raw") == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[0], 0.24), "f0.raw") == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[0], 0.26), "f1.raw") == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[0], 0.51), "f2.raw") == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[0], 0.76), "f3.raw") == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[0], 1.01), "f0.raw") == 0);
+        CHECK(strcmp(tv_model_face_texture(&model, &model.faces[1], 0.51), "static.raw") == 0);
+        tv_model_free(&model);
+    }
     if (argc > 1 && !strcmp(argv[1], "--real-data")) {
-        TvPod pod = {0};
+        TvPod pod = {0}, startup = {0};
         CHECK(tv_pod_read("TV/CDROM.POD", &pod));
         CHECK(tv_model_load("TV/CDROM.POD", &pod, "HELICOPT.BIN", &model));
-        CHECK(model.face_count == 147);
+        CHECK(model.face_count == 147 && model.animation_count == 1);
         size_t masked = 0;
         for (size_t i = 0; i < model.face_count; ++i) masked += model.faces[i].masked;
         CHECK(masked == 4);
@@ -145,6 +182,16 @@ int main(int argc, char **argv)
         CHECK(model.face_count > 0);
         tv_model_free(&model);
         tv_pod_free(&pod);
+        CHECK(tv_pod_read("TV/STARTUP.POD", &startup));
+        CHECK(tv_model_load("TV/STARTUP.POD", &startup, "POWERLAS.BIN", &model));
+        CHECK(model.animation_count == 1 && model.animations[0].frame_count == 4);
+        CHECK(fabs(model.animations[0].frame_delay - 16384.0 / 65536.0) < 1e-10);
+        tv_model_free(&model);
+        CHECK(tv_model_load("TV/STARTUP.POD", &startup, "POWERPLA.BIN", &model));
+        CHECK(model.animation_count == 1 && model.animations[0].frame_count == 4);
+        CHECK(fabs(model.animations[0].frame_delay - 4096.0 / 65536.0) < 1e-10);
+        tv_model_free(&model);
+        tv_pod_free(&startup);
     }
     return 0;
 }

@@ -407,7 +407,7 @@ int tv_game_run(int argc, char **argv)
     int sight_enabled = 1;
     double sight_time = 0;
     TvHudState hud_state = {.health = &health, .afterburner = &afterburner, .player = &camera, .mission = &mission,
-                            .objects = &objects, .weapon = &weapon};
+                            .objects = &objects, .pickups = &surface_pickups, .weapon = &weapon};
     size_t check_fighter = SIZE_MAX;
     size_t check_tank = SIZE_MAX;
     size_t check_bunker = SIZE_MAX;
@@ -816,8 +816,13 @@ load_level:
                 fprintf(stderr, "Pickup model has no bounding radius\n"); goto done;
             }
         }
-        for (n = 0; n < surface_pickups.count; ++n)
-            surface_pickups.items[n].radius = pickup_radii[surface_pickups.items[n].type];
+        for (n = 0; n < surface_pickups.count; ++n) {
+            TvPickup *p = &surface_pickups.items[n];
+            p->radius = pickup_radii[p->type];
+            /* Match GAME.EXE (0x3fc46): non-tunnel .PUP pickups sit 2*radius
+               above the terrain so level-editor floor coords don't bury them. */
+            p->y = tv_terrain_height(terrain, p->x, p->z) + 2.0 * p->radius;
+        }
     }
     {
         TvTunnelScene initial = {0};
@@ -2245,10 +2250,10 @@ run_loop:
         bomb_flash = fmax(0, bomb_flash - dt);
         pickup_anim += dt;
         tv_model_scene_set_time(pickup_models, pickup_anim);
-        /* The object morph animations (the C-Nome walk cycle and friends)
-           run on the same clock. */
+        /* The object morph and 0x1d texture animations run on the same clock. */
         model_anim += dt;
         tv_model_scene_set_time(models, model_anim);
+        tv_model_scene_set_time(tunnel_models, model_anim);
         accumulator += dt;
         while (health.shields > 0 && accumulator >= 1.0 / 60.0) {
             if (tunnel.active) {
@@ -2465,6 +2470,7 @@ run_loop:
         }
         hud_state.waypoint = route.waypoint;
         hud_state.speed = actual_speed;
+        hud_state.time = pickup_anim;
         {
             size_t n;
             for (n = 0; n < tunnel.impact_count; ++n) {

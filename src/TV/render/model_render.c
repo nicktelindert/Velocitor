@@ -10,52 +10,6 @@
 
 enum { WIDTH = 1024, HEIGHT = 768 };
 
-/* The pickup billboards animate by cycling four 64x64 texture frames; the
-   model files reference frame 0 and the original game stepped the sequence
-   every eighth of a second. The frames join the enhanced texture mechanism
-   through the regular model texture loading. */
-enum { TV_ANIMATION_FRAMES = 4, TV_ANIMATION_FPS = 8,
-       TV_ANIMATION_COUNT = 12 };
-
-static const struct {
-    const char *base;
-    const char *frames[TV_ANIMATION_FRAMES];
-} model_animations[TV_ANIMATION_COUNT] = {
-    {"ANT0000.RAW", {"ANT0000.RAW", "ANT0004.RAW", "ANT0008.RAW", "ANT0012.RAW"}},
-    {"ENCA0000.RAW", {"ENCA0000.RAW", "ENCA0001.RAW", "ENCA0002.RAW", "ENCA0003.RAW"}},
-    {"FIREB00.RAW", {"FIREB00.RAW", "FIREB04.RAW", "FIREB08.RAW", "FIREB12.RAW"}},
-    {"GMIS00.RAW", {"GMIS00.RAW", "GMIS04.RAW", "GMIS08.RAW", "GMIS12.RAW"}},
-    {"INVI0000.RAW", {"INVI0000.RAW", "INVI0004.RAW", "INVI0008.RAW", "INVI0012.RAW"}},
-    {"INVIN00.RAW", {"INVIN00.RAW", "INVIN04.RAW", "INVIN08.RAW", "INVIN12.RAW"}},
-    {"LASER00.RAW", {"LASER00.RAW", "LASER04.RAW", "LASER08.RAW", "LASER12.RAW"}},
-    {"MISS0000.RAW", {"MISS0000.RAW", "MISS0002.RAW", "MISS0004.RAW", "MISS0006.RAW"}},
-    {"PLASMA00.RAW", {"PLASMA00.RAW", "PLASMA04.RAW", "PLASMA08.RAW", "PLASMA12.RAW"}},
-    {"SHEI0000.RAW", {"SHEI0000.RAW", "SHEI0004.RAW", "SHEI0008.RAW", "SHEI0012.RAW"}},
-    {"SPRMIS00.RAW", {"SPRMIS00.RAW", "SPRMIS04.RAW", "SPRMIS08.RAW", "SPRMIS12.RAW"}},
-    {"ZAP00.RAW", {"ZAP00.RAW", "ZAP04.RAW", "ZAP08.RAW", "ZAP12.RAW"}}
-};
-
-/* Returns the animation family of an "ART\\..." resource, or -1 when the
-   texture is not part of a pickup animation sequence. */
-static int animation_family(const char *resource)
-{
-    size_t i;
-    for (i = 0; i < TV_ANIMATION_COUNT; ++i)
-        if (strcmp(resource + 4, model_animations[i].base) == 0) return (int)i;
-    return -1;
-}
-
-/* Writes the full resource of the frame showing at the scene's animation
-   time; returns 0 when the texture is not animated, leaving out untouched. */
-static int animation_resource(const char *resource, double time, char out[33])
-{
-    int family = animation_family(resource), frame;
-    if (family < 0) return 0;
-    frame = (int)(time * TV_ANIMATION_FPS) % TV_ANIMATION_FRAMES;
-    if (frame < 0) frame += TV_ANIMATION_FRAMES;
-    return tv_resource_name(out, "ART\\", model_animations[family].frames[frame]);
-}
-
 typedef struct {
     char name[33];
     SDL_Texture *texture;
@@ -335,10 +289,7 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     ModelTexture *new_textures;
     size_t i;
     int side;
-    char animated[33];
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
-    if (animation_resource(resource, scene->animation_time, animated))
-        memcpy(resource, animated, sizeof(animated));
     for (i = 0; i < scene->texture_count; ++i)
         if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
             return scene->textures[i].texture;
@@ -374,6 +325,31 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
     return texture;
 }
 
+static int preload_model_textures(TvModelScene *scene, const char *path, const TvPod *pod,
+                                  SDL_Renderer *renderer, const TvTerrain *terrain,
+                                  const TvModel *model)
+{
+    int key, count = model->key_count ? model->key_count : 1;
+    for (key = 0; key < count; ++key) {
+        const TvModel *part = key ? &model->keys[key - 1] : model;
+        size_t j;
+        for (j = 0; j < part->face_count; ++j) {
+            const TvModelFace *face = &part->faces[j];
+            if (!face->textured) continue;
+            if (face->animation > 0 && (size_t)face->animation <= part->animation_count) {
+                const TvModelAnimation *anim = &part->animations[face->animation - 1];
+                size_t f;
+                for (f = 0; f < anim->frame_count; ++f)
+                    if (!get_texture(scene, path, pod, renderer, terrain, anim->frames[f], face->masked))
+                        return 0;
+            } else if (!get_texture(scene, path, pod, renderer, terrain, face->texture, face->masked)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 void tv_model_scene_set_time(TvModelScene *scene, double time)
 {
     if (scene) scene->animation_time = time;
@@ -384,7 +360,7 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
 {
     TvPod pod = {0};
     TvModelScene *scene = calloc(1, sizeof(*scene));
-    size_t i, j;
+    size_t i;
     if (!scene) { fprintf(stderr, "Cannot allocate model scene\n"); return NULL; }
     if (!tv_pod_read(path, &pod)) {
         fprintf(stderr, "Cannot open model archive: %s\n", path);
@@ -402,45 +378,18 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     for (i = 0; i < scene->model_count; ++i) {
         TvModel *model = &scene->models[i];
         size_t used;
-        int key;
         for (used = 0; used < objects->object_count; ++used)
             if ((size_t)objects->objects[used].definition == i) break;
         if (used == objects->object_count) continue;
         if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
         scene->radii[i] = model_radius(model);
         model->object_logic = objects->definitions[i].logic;
-        /* Every morph key draws with its own faces, so their textures load
-           along with the base model's (plain models have exactly one part). */
-        for (key = 0; key < (model->key_count ? model->key_count : 1); ++key) {
-            const TvModel *part = key ? &model->keys[key - 1] : model;
-            for (j = 0; j < part->face_count; ++j) {
-                char resource[33];
-                int family, frame;
-                if (!part->faces[j].textured) continue;
-                if (!tv_resource_name(resource, "ART\\", part->faces[j].texture)) goto fail;
-                family = animation_family(resource);
-                if (family < 0) {
-                    if (!get_texture(scene, path, &pod, renderer, terrain,
-                                     part->faces[j].texture, part->faces[j].masked))
-                        goto fail;
-                    continue;
-                }
-                /* Animated pickups need every frame preloaded for the draw-time
-                   lookup; each frame is cached and AI-upscaled on its own. */
-                for (frame = 0; frame < TV_ANIMATION_FRAMES; ++frame)
-                    if (!get_texture(scene, path, &pod, renderer, terrain,
-                                     model_animations[family].frames[frame], part->faces[j].masked))
-                        goto fail;
-            }
-        }
+        if (!preload_model_textures(scene, path, &pod, renderer, terrain, model)) goto fail;
         if (objects->definitions[i].logic == 9) {
             TvModel *wreck = &scene->wrecks[i];
             if (!tv_model_load(path, &pod, objects->definitions[i].destroyed_model, wreck)) goto fail;
             scene->wreck_radii[i] = model_radius(wreck);
-            for (j = 0; j < wreck->face_count; ++j)
-                if (wreck->faces[j].textured
-                    && !get_texture(scene, path, &pod, renderer, terrain,
-                                    wreck->faces[j].texture, wreck->faces[j].masked)) goto fail;
+            if (!preload_model_textures(scene, path, &pod, renderer, terrain, wreck)) goto fail;
         }
     }
     printf("Loaded %zu object models and %zu model textures\n", scene->model_count,
@@ -466,11 +415,9 @@ static int compare_depth(const void *a, const void *b)
 
 static SDL_Texture *lookup_texture(TvModelScene *scene, const char *name, int masked)
 {
-    char resource[33], animated[33];
+    char resource[33];
     size_t i;
     if (!tv_resource_name(resource, "ART\\", name)) return NULL;
-    if (animation_resource(resource, scene->animation_time, animated))
-        memcpy(resource, animated, sizeof(animated));
     for (i = 0; i < scene->texture_count; ++i)
         if (strcmp(scene->textures[i].name, resource) == 0 && scene->textures[i].masked == masked)
             return scene->textures[i].texture;
@@ -487,7 +434,6 @@ static int load_flight_model(TvModelScene *scene, const char *path, SDL_Renderer
                              const TvTerrain *terrain, const char *name, TvModel *model, int *loaded)
 {
     TvPod pod = {0};
-    size_t i;
     int ok = 0;
     if (*loaded) return 1;
     if (!tv_pod_read(path, &pod)) {
@@ -495,11 +441,7 @@ static int load_flight_model(TvModelScene *scene, const char *path, SDL_Renderer
         return 0;
     }
     if (!tv_model_load(path, &pod, name, model)) goto done;
-    for (i = 0; i < model->face_count; ++i) {
-        const TvModelFace *face = &model->faces[i];
-        if (face->textured && !get_texture(scene, path, &pod, renderer, terrain, face->texture, face->masked))
-            goto done;
-    }
+    if (!preload_model_textures(scene, path, &pod, renderer, terrain, model)) goto done;
     *loaded = 1;
     ok = 1;
 done:
@@ -537,7 +479,8 @@ static int draw_bsp(const BspNode *node, ModelDraw *draw)
         SDL_Texture *texture = NULL;
         SDL_Color color = {255, 255, 255, 255};
         if (face->textured) {
-            texture = lookup_texture(draw->scene, face->texture, face->masked);
+            const char *tex = tv_model_face_texture(draw->model, face, draw->scene->animation_time);
+            texture = lookup_texture(draw->scene, tex, face->masked);
             if (!texture) return 0;
         } else {
             int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
@@ -610,6 +553,17 @@ int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const ch
     for (i = 0; i < scene->briefing.face_count; ++i) {
         TvModelFace *face = &scene->briefing.faces[i];
         if (!face->textured) continue;
+        if (face->animation > 0 && (size_t)face->animation <= scene->briefing.animation_count) {
+            const TvModelAnimation *anim = &scene->briefing.animations[face->animation - 1];
+            for (size_t f = 0; f < anim->frame_count; ++f) {
+                if (!tv_resource_name(resource, "ART\\", anim->frames[f])) goto done;
+                const TvPod *source = tv_pod_find(&texture_pod, resource) ? &texture_pod : &pod;
+                const char *source_path = source == &texture_pod ? texture_path : path;
+                if (!get_texture(scene, source_path, source, renderer, terrain, anim->frames[f], face->masked))
+                    goto done;
+            }
+            continue;
+        }
         if (!face->texture[0]) {
             if (strlen(texture) >= sizeof(face->texture)) {
                 fprintf(stderr, "Briefing texture name is too long\n"); goto done;
@@ -684,7 +638,7 @@ int tv_model_scene_load_projectiles(TvModelScene *scene, const char *path, SDL_R
                                     const TvTerrain *terrain, const char *const *names, size_t count)
 {
     TvPod pod = {0};
-    size_t i, j;
+    size_t i;
     int ok = 0;
     if (!names || !count || scene->projectiles) {
         fprintf(stderr, "Invalid or duplicate projectile model load\n");
@@ -706,11 +660,7 @@ int tv_model_scene_load_projectiles(TvModelScene *scene, const char *path, SDL_R
             goto done;
         }
         if (!tv_model_load(path, &pod, names[i], model)) goto done;
-        for (j = 0; j < model->face_count; ++j) {
-            const TvModelFace *face = &model->faces[j];
-            if (face->textured && !get_texture(scene, path, &pod, renderer, terrain,
-                                               face->texture, face->masked)) goto done;
-        }
+        if (!preload_model_textures(scene, path, &pod, renderer, terrain, model)) goto done;
     }
     scene->projectile_count = count;
     ok = 1;
@@ -822,7 +772,8 @@ int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
             SDL_Color color = {255, 255, 255, 255};
             int n = 0;
             if (face->textured) {
-                texture = lookup_texture(scene, face->texture, face->masked);
+                const char *tex = tv_model_face_texture(model, face, scene->animation_time);
+                texture = lookup_texture(scene, tex, face->masked);
                 if (!texture) { free(order); return 0; }
             } else {
                 int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;

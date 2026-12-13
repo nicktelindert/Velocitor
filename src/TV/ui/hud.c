@@ -356,6 +356,82 @@ static int nav_marker(const TvHud *hud, SDL_Renderer *renderer, const BarView *v
    displays. The layout constants are the artwork's pixel coordinates. */
 enum { TV_WIDE_W = 2688, TV_WIDE_H = 1512 };
 
+static int text(SDL_Renderer *renderer, float x, float y, float scale, const char *label, SDL_Color c);
+
+/* Draws active surface/cave powerups on the radar as pulsing blips matching
+   GAME.EXE (0x2a3a7..0x2a43f: palette indices 0x60..0x7f ping-ponging). */
+static int draw_radar_pickups(const TvHud *hud, SDL_Renderer *renderer,
+                              const BarView *radar, const TvHudState *state)
+{
+    int phase;
+    unsigned pulse;
+    size_t i;
+    if (state->tunnel_active || !state->pickups) return 1;
+    phase = (int)floor(state->time * 60.0) % 62;
+    if (phase < 0) phase += 62;
+    pulse = (unsigned)(phase <= 31 ? 0x60 + phase : 0x7f - (phase - 31));
+    for (i = 0; i < state->pickups->count; ++i) {
+        const TvPickup *p = &state->pickups->items[i];
+        double dx, dz, right, forward;
+        int bx, by, j, above;
+        if (!p->active) continue;
+        dx = wrap_delta(p->x - state->player->x);
+        dz = wrap_delta(p->z - state->player->z);
+        right = dx * cos(state->player->yaw) - dz * sin(state->player->yaw);
+        forward = dx * sin(state->player->yaw) + dz * cos(state->player->yaw);
+        bx = (int)lround(282 + right * 57 / 8);
+        by = (int)lround(30 - forward * 47 / 8);
+        if (fabs(right) >= 3.5 || fabs(forward) >= 3.5
+            || pow((bx - 282) / 24.0, 2) + pow((by - 30) / 19.0, 2) > 0.85) continue;
+        above = p->y >= state->player->y;
+        if (!color(hud, renderer, 0)) return 0;
+        for (j = -2; j <= 2; ++j) if (!pixel(renderer, radar, bx + j, by)) return 0;
+        if (above)
+            for (j = -2; j <= 2; ++j) if (!pixel(renderer, radar, bx, by + j)) return 0;
+        if (!color(hud, renderer, pulse)) return 0;
+        for (j = -1; j <= 1; ++j) if (!pixel(renderer, radar, bx + j, by)) return 0;
+        if (above)
+            for (j = -1; j <= 1; ++j) if (!pixel(renderer, radar, bx, by + j)) return 0;
+    }
+    return 1;
+}
+
+/* Draws the active Invincibility / Invisibility countdown seconds in the
+   bottom-right corner of the viewport, matching GAME.EXE (0x300f8..0x3018c). */
+static int draw_powerup_timer(const TvHud *hud, SDL_Renderer *renderer,
+                              const TvHudState *state, int width, int height)
+{
+    int seconds = 0;
+    char buf[16];
+    float scale, pad, text_w, text_h, box_w, box_h, bx, by;
+    SDL_FRect box;
+    SDL_Color fg;
+    if (!state->health) return 1;
+    if (state->health->invincibility_time > 0)
+        seconds = (int)ceil(state->health->invincibility_time / TV_GAME_SECOND);
+    if (state->health->invisibility_time > 0)
+        seconds = (int)ceil(state->health->invisibility_time / TV_GAME_SECOND);
+    if (seconds <= 0) return 1;
+    snprintf(buf, sizeof(buf), "%d", seconds);
+    scale = (float)fmax(2.0, height / 240.0 * 1.5);
+    pad = scale * 2.0f;
+    text_w = ((float)strlen(buf) * 7.0f - 2.0f) * scale;
+    text_h = 5.0f * scale;
+    box_w = text_w + pad * 2.0f;
+    box_h = text_h + pad * 2.0f;
+    bx = (float)width - box_w - pad * 2.0f;
+    by = (float)height - box_h - pad * 3.5f;
+    box = (SDL_FRect){bx, by, box_w, box_h};
+    fg = (SDL_Color){hud->palette[63 * 3], hud->palette[63 * 3 + 1], hud->palette[63 * 3 + 2], 255};
+    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+        || !SDL_RenderFillRect(renderer, &box)
+        || !color(hud, renderer, 63)
+        || !SDL_RenderRect(renderer, &box)
+        || !text(renderer, bx + pad, by + pad, scale, buf, fg))
+        return 0;
+    return 1;
+}
+
 static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *state,
                      int width, int height)
 {
@@ -437,6 +513,7 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
                 for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx, by + j)) return 0;
         }
     }
+    if (!draw_radar_pickups(hud, renderer, &radar, state)) return 0;
     /* The gauge fills over the artwork's grooves. */
     length = state->health->shields * 73 / 65536;
     for (x = 0; x < length;) {
@@ -528,6 +605,7 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
                 return 0;
         }
     }
+    if (!draw_powerup_timer(hud, renderer, state, width, height)) return 0;
     return 1;
 }
 
@@ -617,6 +695,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         if (above)
             for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx, by + j)) goto error;
     }
+    if (!draw_radar_pickups(hud, renderer, &radar, state)) goto error;
     /* The whole original status bar goes over the radar content: the dial
        interior is transparent, so the radar shows through it alone. */
     {
@@ -698,6 +777,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
                     goto error;
         }
     }
+    if (!draw_powerup_timer(hud, renderer, state, width, height)) goto error;
     return 1;
 error:
     fprintf(stderr, "Cannot draw HUD at step %d: %s\n", step, SDL_GetError());
