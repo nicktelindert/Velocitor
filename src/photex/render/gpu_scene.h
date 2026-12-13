@@ -16,6 +16,9 @@ typedef struct {
 typedef struct {
     float position[3], uv[3];
     Uint8 color[4];
+    /* XYZ: smooth world-space normal (all zeros = fallback to flat geometric
+       normal); W: precomputed terrain sun visibility [0 = shadow, 1 = sunlit]. */
+    float normal_shadow[4];
 } TvGpuTerrainVertex;
 
 typedef struct {
@@ -32,6 +35,26 @@ typedef struct {
     float sky_variation[4];
     float sun[4];
 } TvGpuFog;
+
+typedef struct {
+    SDL_GPUTexture *normal_array;
+    SDL_GPUTexture *roughness_array;
+    SDL_GPUTexture *height_array;
+} TvGpuPbrMaps;
+
+typedef struct {
+    float sun_view[4];     /* XYZ: unit sun direction in view space; W: sunlight weight */
+    float up_view[4];      /* XYZ: unit world-up in view space; W: 1 outdoor, 0 cave */
+    float sky_color[4];    /* RGB: sky hemisphere tint; W: normal Y sign (+1 OpenGL, -1 DirectX) */
+    float ground_color[4]; /* RGB: ground hemisphere tint; W: active PBR map mask (1=N, 2=R, 4=H) */
+} TvGpuPbrLight;
+
+enum { TV_GPU_MAX_LIGHTS = 16 };
+
+typedef struct {
+    float pos_radius[4];      /* XYZ: view-space position; W: falloff radius in tiles */
+    float color_intensity[4]; /* RGB: linear light color; W: intensity */
+} TvGpuPointLight;
 
 // gpu_scene_constants.h
 #define DRAW_POLYGON 0
@@ -54,6 +77,12 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height);
 int tv_gpu_scene_ambient_occlusion(TvGpuScene *scene, float focal);
 /* Outdoor volume only; begin resets this together with AO. */
 int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *fog);
+/* Optional PBR 2D texture arrays and lighting for terrain/tunnel array draws;
+   begin resets this together with AO and fog. */
+int tv_gpu_scene_pbr(TvGpuScene *scene, const TvGpuPbrMaps *maps, const TvGpuPbrLight *light);
+/* Dynamic point lights (explosions, projectiles, ship glow) evaluated on
+   terrain, tunnels, and 3D models; begin resets this to zero lights. */
+int tv_gpu_scene_lights(TvGpuScene *scene, const TvGpuPointLight *lights, size_t count);
 int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
 int tv_gpu_scene_polygon_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
@@ -109,6 +138,24 @@ SDL_GPUTexture *tv_gpu_texture_from_bc7_array(SDL_Renderer *renderer, int width,
                                               int mip_levels,
                                               const TvGpuBc7Layer *layers, size_t layer_count,
                                               SDL_GPUDevice **out_device);
+
+/* Creates a single mipmapped BC7_RGBA_UNORM 2D GPU texture (for 3D model PBR maps). */
+SDL_GPUTexture *tv_gpu_texture_from_bc7_2d(SDL_Renderer *renderer, int width, int height,
+                                           int mip_levels,
+                                           const unsigned char *blocks, size_t size,
+                                           SDL_GPUDevice **out_device);
+
+/* Creates an SDL_Texture backed by a mipmapped BC7_RGBA_UNORM 2D GPU texture. */
+SDL_Texture *tv_gpu_sdl_texture_from_bc7(SDL_Renderer *renderer, int width, int height,
+                                         int mip_levels,
+                                         const unsigned char *blocks, size_t size);
+
+/* Attaches optional 2D PBR GPU textures (normal, roughness, height) to an
+   SDL_Texture; ownership transfers to the SDL_Texture and releases on destroy. */
+void tv_gpu_texture_attach_pbr(SDL_Texture *texture, SDL_GPUDevice *device,
+                               SDL_GPUTexture *normal_tex,
+                               SDL_GPUTexture *roughness_tex,
+                               SDL_GPUTexture *height_tex);
 
 #endif
 

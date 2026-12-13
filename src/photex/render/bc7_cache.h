@@ -34,9 +34,21 @@ int tv_bc7_encode_surface(const SDL_Surface *surface, TvBc7Image *out);
    BC7 mip chain (mip 0 down to 1x1). */
 int tv_bc7_encode_surface_mips(const SDL_Surface *surface, TvBc7Image *out);
 
+/* Encodes linear scalar/material data (roughness, height) to a full BC7 mip
+   chain using linear (non-perceptual) BC7 channel weights. */
+int tv_bc7_encode_surface_linear_mips(const SDL_Surface *surface, TvBc7Image *out);
+
+/* Encodes a tangent-space normal map to a full BC7 mip chain using linear
+   BC7 weights and unit-vector re-normalization at every mip level. */
+int tv_bc7_encode_surface_normal_mips(const SDL_Surface *surface, TvBc7Image *out);
+
 /* Decodes mip 0 of a BC7 image back into a newly allocated RGBA32 SDL_Surface
    (used for software/non-BC7 fallbacks and round-trip tests). */
 SDL_Surface *tv_bc7_decode_surface(const TvBc7Image *image);
+
+/* Decodes a specific mip level of a BC7 image into a newly allocated RGBA32
+   SDL_Surface. */
+SDL_Surface *tv_bc7_decode_mip_surface(const TvBc7Image *image, int level);
 
 /* Releases the block buffer inside `image` and zeroes the struct. */
 void tv_bc7_free(TvBc7Image *image);

@@ -1,4 +1,7 @@
 #include "model_render.h"
+#include "ai_scale.h"
+#include "bc7_cache.h"
+#include "gpu_scene.h"
 #include "texture.h"
 #include "model.h"
 #include "text_resource.h"
@@ -9,6 +12,18 @@
 #include <string.h>
 
 enum { WIDTH = 1024, HEIGHT = 768 };
+
+static char model_cache_level[64];
+static int model_cache_ai;
+
+void tv_model_scene_set_cache_context(const char *level_name, int ai_textures)
+{
+    if (level_name && *level_name)
+        SDL_strlcpy(model_cache_level, level_name, sizeof(model_cache_level));
+    else
+        model_cache_level[0] = '\0';
+    model_cache_ai = ai_textures ? 1 : 0;
+}
 
 typedef struct {
     char name[33];
@@ -283,6 +298,229 @@ const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index)
     return &scene->wrecks[index];
 }
 
+/* Clamp-pads a square RGBA32 surface by `pad` texels on each side, optionally
+   dilating RGB into transparent cutout pixels so SPAN sees clean edges. */
+static SDL_Surface *pad_model_surface(const SDL_Surface *src, int pad, int dilate_alpha)
+{
+    int w = src->w, h = src->h;
+    SDL_Surface *base = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *padded = SDL_CreateSurface(w + pad * 2, h + pad * 2, SDL_PIXELFORMAT_RGBA32);
+    if (!base || !padded) {
+        SDL_DestroySurface(base);
+        SDL_DestroySurface(padded);
+        return NULL;
+    }
+    for (int y = 0; y < h; ++y)
+        memcpy((unsigned char *)base->pixels + (size_t)y * base->pitch,
+               (const unsigned char *)src->pixels + (size_t)y * src->pitch, (size_t)w * 4u);
+    if (dilate_alpha) {
+        /* 3 passes of neighbour RGB bleed into alpha==0 cutout texels. */
+        for (int pass = 0; pass < 3; ++pass) {
+            unsigned char *buf = malloc((size_t)w * h * 4u);
+            if (!buf) break;
+            for (int y = 0; y < h; ++y) {
+                const unsigned char *srow = (const unsigned char *)base->pixels + (size_t)y * base->pitch;
+                unsigned char *drow = buf + (size_t)y * w * 4u;
+                for (int x = 0; x < w; ++x) {
+                    const unsigned char *p = srow + x * 4;
+                    if (p[3] > 0) {
+                        memcpy(drow + x * 4, p, 4);
+                        continue;
+                    }
+                    int r = 0, g = 0, b = 0, n = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        int ny = y + dy;
+                        if (ny < 0 || ny >= h) continue;
+                        const unsigned char *nr = (const unsigned char *)base->pixels + (size_t)ny * base->pitch;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            int nx = x + dx;
+                            if (nx < 0 || nx >= w) continue;
+                            const unsigned char *np = nr + nx * 4;
+                            if (np[3] > 0) { r += np[0]; g += np[1]; b += np[2]; ++n; }
+                        }
+                    }
+                    if (n > 0) {
+                        drow[x * 4 + 0] = (unsigned char)(r / n);
+                        drow[x * 4 + 1] = (unsigned char)(g / n);
+                        drow[x * 4 + 2] = (unsigned char)(b / n);
+                        drow[x * 4 + 3] = 255;
+                    } else {
+                        memcpy(drow + x * 4, p, 4);
+                    }
+                }
+            }
+            for (int y = 0; y < h; ++y)
+                memcpy((unsigned char *)base->pixels + (size_t)y * base->pitch,
+                       buf + (size_t)y * w * 4u, (size_t)w * 4u);
+            free(buf);
+        }
+    }
+    for (int y = 0; y < h + pad * 2; ++y) {
+        int sy = y - pad;
+        if (sy < 0) sy = 0;
+        if (sy >= h) sy = h - 1;
+        const unsigned char *srow = (const unsigned char *)base->pixels + (size_t)sy * base->pitch;
+        unsigned char *drow = (unsigned char *)padded->pixels + (size_t)y * padded->pitch;
+        for (int x = 0; x < w + pad * 2; ++x) {
+            int sx = x - pad;
+            if (sx < 0) sx = 0;
+            if (sx >= w) sx = w - 1;
+            memcpy(drow + x * 4, srow + sx * 4, 4);
+        }
+    }
+    SDL_DestroySurface(base);
+    return padded;
+}
+
+static SDL_GPUTexture *load_or_gen_model_pbr(SDL_Renderer *renderer, const char *resource,
+                                             int ai_mode, int cell, int masked,
+                                             const SDL_Surface *albedo_surf,
+                                             TvAiPbrMap map, SDL_GPUDevice **out_device)
+{
+    static const char *const orig_pfx[TV_AI_PBR_COUNT] = {
+        "orig_norm_", "orig_rough_", "orig_height_"
+    };
+    static const char *const up_pfx[TV_AI_PBR_COUNT] = {
+        "up_norm_", "up_rough_", "up_height_"
+    };
+    const char *pbr_env = getenv("TV_AI_PBR");
+    if (pbr_env && !strcmp(pbr_env, "0")) return NULL;
+    const char *prefix = ai_mode ? up_pfx[map] : orig_pfx[map];
+    const int mips = tv_bc7_mip_count(cell, cell);
+    TvBc7Image img = {0};
+    int have = model_cache_level[0]
+        && tv_texture_cache_load_bc7(model_cache_level, prefix, resource, &img)
+        && img.width == cell && img.height == cell && img.mip_levels == mips;
+    if (!have) {
+        tv_bc7_free(&img);
+        if (!tv_ai_pbr_available(map) || !albedo_surf) return NULL;
+        const int pad = 32;
+        SDL_Surface *padded = pad_model_surface(albedo_surf, pad, masked);
+        SDL_Surface *gen = padded ? tv_ai_pbr_generate(padded, map) : NULL;
+        SDL_Surface *cropped = gen ? SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32) : NULL;
+        int ok = 0;
+        if (gen && cropped) {
+            int scale = gen->w / padded->w;
+            SDL_Rect src = {pad * scale, pad * scale, cell * scale, cell * scale};
+            SDL_Rect dst = {0, 0, cell, cell};
+            ok = scale == 1
+                ? (SDL_BlitSurface(gen, &src, cropped, &dst) ? 1 : 0)
+                : (SDL_BlitSurfaceScaled(gen, &src, cropped, &dst, SDL_SCALEMODE_LINEAR) ? 1 : 0);
+            if (ok) {
+                ok = (map == TV_AI_PBR_NORMAL)
+                    ? tv_bc7_encode_surface_normal_mips(cropped, &img)
+                    : tv_bc7_encode_surface_linear_mips(cropped, &img);
+            }
+            if (ok && model_cache_level[0])
+                tv_texture_cache_store_bc7(model_cache_level, prefix, resource, &img);
+        }
+        SDL_DestroySurface(cropped);
+        SDL_DestroySurface(gen);
+        SDL_DestroySurface(padded);
+        if (!ok) { tv_bc7_free(&img); return NULL; }
+    }
+    SDL_GPUTexture *gpu = tv_gpu_texture_from_bc7_2d(renderer, cell, cell, mips,
+                                                     img.blocks, img.size, out_device);
+    tv_bc7_free(&img);
+    return gpu;
+}
+
+static SDL_Texture *build_model_texture_gpu(SDL_Renderer *renderer, const char *resource,
+                                            const unsigned char *pixels, int side,
+                                            const unsigned char palette[768], int masked)
+{
+    int ai_mode = model_cache_ai && side == 64 && tv_ai_scale_level_4x_available();
+    int cell = ai_mode ? 256 : side;
+    int mips = tv_bc7_mip_count(cell, cell);
+    const char *albedo_prefix = ai_mode
+        ? (masked ? "up_m_" : "up_")
+        : (masked ? "orig_m_" : "orig_");
+    TvBc7Image albedo_bc7 = {0};
+    SDL_Surface *albedo_surf = NULL;
+    int cached = model_cache_level[0]
+        && tv_texture_cache_load_bc7(model_cache_level, albedo_prefix, resource, &albedo_bc7)
+        && albedo_bc7.width == cell && albedo_bc7.height == cell && albedo_bc7.mip_levels == mips;
+    if (!cached) {
+        tv_bc7_free(&albedo_bc7);
+        SDL_Surface *raw = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32);
+        if (!raw) return NULL;
+        for (int y = 0; y < side; ++y) {
+            unsigned char *row = (unsigned char *)raw->pixels + (size_t)y * raw->pitch;
+            for (int x = 0; x < side; ++x) {
+                unsigned index = pixels[y * side + x];
+                memcpy(row + x * 4, palette + index * 3, 3);
+                row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
+            }
+        }
+        if (ai_mode) {
+            const int pad = 32;
+            SDL_Surface *padded = pad_model_surface(raw, pad, 0);
+            SDL_Surface *up = padded ? tv_ai_scale_level_4x(padded) : NULL;
+            SDL_DestroySurface(padded);
+            if (up) {
+                albedo_surf = SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32);
+                SDL_Rect src = {pad * 4, pad * 4, cell, cell};
+                SDL_Rect dst = {0, 0, cell, cell};
+                if (albedo_surf && !SDL_BlitSurface(up, &src, albedo_surf, &dst)) {
+                    SDL_DestroySurface(albedo_surf);
+                    albedo_surf = NULL;
+                }
+                SDL_DestroySurface(up);
+            }
+            if (!albedo_surf) {
+                ai_mode = 0;
+                cell = side;
+                mips = tv_bc7_mip_count(cell, cell);
+                albedo_prefix = masked ? "orig_m_" : "orig_";
+                albedo_surf = raw;
+                raw = NULL;
+            }
+        } else {
+            albedo_surf = raw;
+            raw = NULL;
+        }
+        SDL_DestroySurface(raw);
+        if (!tv_bc7_encode_surface_mips(albedo_surf, &albedo_bc7)) {
+            SDL_DestroySurface(albedo_surf);
+            return NULL;
+        }
+        if (model_cache_level[0])
+            tv_texture_cache_store_bc7(model_cache_level, albedo_prefix, resource, &albedo_bc7);
+    }
+
+    SDL_Texture *texture = tv_gpu_sdl_texture_from_bc7(renderer, cell, cell, mips,
+                                                       albedo_bc7.blocks, albedo_bc7.size);
+    if (texture) {
+        if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)
+            || (masked && !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
+            SDL_DestroyTexture(texture);
+            texture = NULL;
+        }
+    }
+    if (texture) {
+        const char *pbr_env = getenv("TV_AI_PBR");
+        if (!(pbr_env && !strcmp(pbr_env, "0"))) {
+            /* Decode albedo only if a PBR map actually misses cache. */
+            SDL_GPUDevice *dev = NULL, *tmp_dev = NULL;
+            if (!albedo_surf) albedo_surf = tv_bc7_decode_surface(&albedo_bc7);
+            SDL_GPUTexture *n_tex = load_or_gen_model_pbr(renderer, resource, ai_mode, cell, masked,
+                                                          albedo_surf, TV_AI_PBR_NORMAL, &tmp_dev);
+            if (tmp_dev) dev = tmp_dev;
+            SDL_GPUTexture *r_tex = load_or_gen_model_pbr(renderer, resource, ai_mode, cell, masked,
+                                                          albedo_surf, TV_AI_PBR_ROUGHNESS, &tmp_dev);
+            if (tmp_dev) dev = tmp_dev;
+            SDL_GPUTexture *h_tex = load_or_gen_model_pbr(renderer, resource, ai_mode, cell, masked,
+                                                          albedo_surf, TV_AI_PBR_HEIGHT, &tmp_dev);
+            if (tmp_dev) dev = tmp_dev;
+            if (dev && (n_tex || r_tex || h_tex))
+                tv_gpu_texture_attach_pbr(texture, dev, n_tex, r_tex, h_tex);
+        }
+    }
+    SDL_DestroySurface(albedo_surf);
+    tv_bc7_free(&albedo_bc7);
+    return texture;
+}
+
 static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvPod *pod,
                                 SDL_Renderer *renderer, const TvTerrain *terrain,
                                 const char *name, int masked)
@@ -311,7 +549,11 @@ static SDL_Texture *get_texture(TvModelScene *scene, const char *path, const TvP
         return NULL;
     }
     side = entry->size == 4096 ? 64 : 256;
-    texture = tv_texture_indexed(renderer, pixels, side, side, terrain->palette, masked, 1);
+    texture = (tv_gpu_scene_get(renderer) && tv_gpu_supports_bc7(renderer))
+        ? build_model_texture_gpu(renderer, resource, pixels, side, terrain->palette, masked)
+        : NULL;
+    if (!texture)
+        texture = tv_texture_indexed(renderer, pixels, side, side, terrain->palette, masked, 1);
     free(pixels);
     if (!texture) {
         fprintf(stderr, "Cannot create model texture: %s\n", SDL_GetError());

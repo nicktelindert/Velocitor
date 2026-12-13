@@ -703,6 +703,129 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         }
         tv_terrain_atlas_free(orig_atlas);
 
+        /* Pre-populate cached 64x64 orig_ PBR maps (normal, roughness, height)
+           and verify tv_terrain_atlas loads all 3 2D_ARRAYs and shades with them. */
+        {
+            SDL_Surface *nsurf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+            SDL_Surface *rsurf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+            SDL_Surface *hsurf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+            TvBc7Image nimg = {0}, rimg = {0}, himg = {0};
+            unsigned char base_rgba[4], pbr_rgba[4];
+            CHECK(nsurf && rsurf && hsurf);
+            /* Normal tilted toward camera/sun, glossy roughness (0.15), mid height. */
+            CHECK(SDL_FillSurfaceRect(nsurf, NULL, SDL_MapSurfaceRGBA(nsurf, 128, 128, 255, 255)));
+            CHECK(SDL_FillSurfaceRect(rsurf, NULL, SDL_MapSurfaceRGBA(rsurf, 38, 38, 38, 255)));
+            CHECK(SDL_FillSurfaceRect(hsurf, NULL, SDL_MapSurfaceRGBA(hsurf, 192, 192, 192, 255)));
+            CHECK(tv_bc7_encode_surface_normal_mips(nsurf, &nimg));
+            CHECK(tv_bc7_encode_surface_linear_mips(rsurf, &rimg));
+            CHECK(tv_bc7_encode_surface_linear_mips(hsurf, &himg));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_norm_", "ART\\TILEA.RAW", &nimg));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_norm_", "ART\\TILEB.RAW", &nimg));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_rough_", "ART\\TILEA.RAW", &rimg));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_rough_", "ART\\TILEB.RAW", &rimg));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_height_", "ART\\TILEA.RAW", &himg));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_height_", "ART\\TILEB.RAW", &himg));
+            SDL_DestroySurface(nsurf); SDL_DestroySurface(rsurf); SDL_DestroySurface(hsurf);
+            tv_bc7_free(&nimg); tv_bc7_free(&rimg); tv_bc7_free(&himg);
+
+            orig_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 0);
+            CHECK(orig_atlas && orig_atlas->array_texture
+                  && orig_atlas->normal_array && orig_atlas->roughness_array
+                  && orig_atlas->height_array);
+
+            TvGpuTerrainVertex verts[3] = {
+                {{-1, -1, 1}, {0, 0, 0}, {160, 160, 160, 255}},
+                {{1, -1, 1}, {1, 0, 0}, {160, 160, 160, 255}},
+                {{0, 1, 1}, {.5f, 1, 0}, {160, 160, 160, 255}}
+            };
+            TvFlightProjection proj = tv_flight_projection(&camera);
+            TvGpuTerrainCamera gpu_cam = {
+                {0, 0, 0, .15f}, {0, 1, 0, 1}, {0, 1, (float)proj.focal, 0},
+                {(float)proj.width, (float)proj.height, 0, 0}
+            };
+            CHECK(tv_gpu_scene_terrain_upload(camera.gpu, verts, 3));
+            /* Baseline without PBR */
+            CHECK(begin(renderer, &camera));
+            CHECK(tv_gpu_scene_terrain_camera(camera.gpu, &gpu_cam));
+            CHECK(tv_gpu_scene_terrain_tile_array(camera.gpu, orig_atlas->array_texture, 0, 3));
+            CHECK(tv_gpu_scene_end(camera.gpu));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, base_rgba, 4));
+            /* With PBR maps + sun aligned along -Z (direct specular highlight) */
+            {
+                TvGpuPbrMaps maps = {
+                    orig_atlas->normal_array,
+                    orig_atlas->roughness_array,
+                    orig_atlas->height_array
+                };
+                TvGpuPbrLight pbr_light = {
+                    .sun_view = {0.f, 0.f, -1.f, 0.6f},
+                    .up_view = {0.f, 1.f, 0.f, 1.f},
+                    .sky_color = {0.8f, 0.85f, 1.f, 1.f},
+                    .ground_color = {0.3f, 0.3f, 0.3f, 0.f}
+                };
+                CHECK(begin(renderer, &camera));
+                CHECK(tv_gpu_scene_terrain_camera(camera.gpu, &gpu_cam));
+                CHECK(tv_gpu_scene_pbr(camera.gpu, &maps, &pbr_light));
+                CHECK(tv_gpu_scene_terrain_tile_array(camera.gpu, orig_atlas->array_texture, 0, 3));
+                CHECK(tv_gpu_scene_end(camera.gpu));
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, pbr_rgba, 4));
+            }
+            /* Direct specular highlight from low roughness must visibly brighten green/blue. */
+            CHECK(pbr_rgba[1] > base_rgba[1] + 20 && pbr_rgba[2] > base_rgba[2] + 20);
+
+            /* Smooth terrain normal + mountain shadow (sun_vis=0 vs sun_vis=1) + dynamic point light. */
+            {
+                TvGpuTerrainVertex lit_verts[3] = {
+                    {{-1, -1, 1}, {0, 0, 0}, {255, 255, 255, 255}, {0, 0, -1, 1.0f}},
+                    {{1, -1, 1}, {1, 0, 0}, {255, 255, 255, 255}, {0, 0, -1, 1.0f}},
+                    {{0, 1, 1}, {.5f, 1, 0}, {255, 255, 255, 255}, {0, 0, -1, 1.0f}}
+                };
+                TvGpuTerrainVertex sh_verts[3] = {
+                    {{-1, -1, 1}, {0, 0, 0}, {255, 255, 255, 255}, {0, 0, -1, 0.0f}},
+                    {{1, -1, 1}, {1, 0, 0}, {255, 255, 255, 255}, {0, 0, -1, 0.0f}},
+                    {{0, 1, 1}, {.5f, 1, 0}, {255, 255, 255, 255}, {0, 0, -1, 0.0f}}
+                };
+                TvGpuPbrMaps no_maps = {NULL, NULL, NULL};
+                TvGpuPbrLight sun_light = {
+                    .sun_view = {0.f, 0.f, -1.f, 0.35f},
+                    .up_view = {0.f, 1.f, 0.f, 1.f},
+                    .sky_color = {0.9f, 0.92f, 1.f, 1.f},
+                    .ground_color = {0.55f, 0.55f, 0.55f, 0.f}
+                };
+                unsigned char sunlit_px[4], shadow_px[4], dyn_px[4];
+                CHECK(tv_gpu_scene_terrain_upload(camera.gpu, lit_verts, 3));
+                CHECK(begin(renderer, &camera));
+                CHECK(tv_gpu_scene_terrain_camera(camera.gpu, &gpu_cam));
+                CHECK(tv_gpu_scene_pbr(camera.gpu, &no_maps, &sun_light));
+                CHECK(tv_gpu_scene_terrain_tile_array(camera.gpu, orig_atlas->array_texture, 0, 3));
+                CHECK(tv_gpu_scene_end(camera.gpu));
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, sunlit_px, 4));
+
+                CHECK(tv_gpu_scene_terrain_upload(camera.gpu, sh_verts, 3));
+                CHECK(begin(renderer, &camera));
+                CHECK(tv_gpu_scene_terrain_camera(camera.gpu, &gpu_cam));
+                CHECK(tv_gpu_scene_pbr(camera.gpu, &no_maps, &sun_light));
+                CHECK(tv_gpu_scene_terrain_tile_array(camera.gpu, orig_atlas->array_texture, 0, 3));
+                CHECK(tv_gpu_scene_end(camera.gpu));
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, shadow_px, 4));
+                /* Mountain shadow visibly darkens sunlit tile while keeping sky ambient. */
+                CHECK(shadow_px[0] + 30 < sunlit_px[0] && shadow_px[0] > 40);
+
+                /* Dynamic warm explosion light in front of shadowed red tile visibly brightens it. */
+                TvGpuPointLight dyn = {{0.f, 0.f, 0.5f, 4.f}, {1.0f, 0.55f, 0.2f, 2.5f}};
+                CHECK(begin(renderer, &camera));
+                CHECK(tv_gpu_scene_terrain_camera(camera.gpu, &gpu_cam));
+                CHECK(tv_gpu_scene_pbr(camera.gpu, &no_maps, &sun_light));
+                CHECK(tv_gpu_scene_lights(camera.gpu, &dyn, 1));
+                CHECK(tv_gpu_scene_terrain_tile_array(camera.gpu, orig_atlas->array_texture, 0, 3));
+                CHECK(tv_gpu_scene_end(camera.gpu));
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, dyn_px, 4));
+                CHECK(dyn_px[0] > shadow_px[0] + 40);
+            }
+            tv_gpu_scene_terrain_clear(camera.gpu);
+            tv_terrain_atlas_free(orig_atlas);
+        }
+
         /* Pre-populate mipmapped 256x256 up_ BC7 cache tiles (distinct blue colour) and verify
            ai_textures=1 loads them directly as a 9-mip 2D_ARRAY without ncnn inference. */
         {
@@ -713,13 +836,21 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
             CHECK(up_img.mip_levels == 9);
             CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_", "ART\\TILEA.RAW", &up_img));
             CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_", "ART\\TILEB.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_norm_", "ART\\TILEA.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_norm_", "ART\\TILEB.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_rough_", "ART\\TILEA.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_rough_", "ART\\TILEB.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_height_", "ART\\TILEA.RAW", &up_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_height_", "ART\\TILEB.RAW", &up_img));
             SDL_DestroySurface(up_surf);
             tv_bc7_free(&up_img);
         }
         up_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 1);
         CHECK(up_atlas && up_atlas->array_texture && up_atlas->array_layers == 2
               && up_atlas->array_mips == 9 && up_atlas->fog_levels == 1
-              && up_atlas->cell == TV_TILE_SIZE * 4);
+              && up_atlas->cell == TV_TILE_SIZE * 4
+              && up_atlas->normal_array && up_atlas->roughness_array
+              && up_atlas->height_array);
         {
             TvFlightBatch batch = {0};
             TvFlightVertex tri[3] = {
@@ -736,16 +867,28 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         tv_terrain_atlas_free(up_atlas);
 
         tv_texture_shutdown();
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEA.dds", tmpdir); SDL_RemovePath(path);
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEB.dds", tmpdir); SDL_RemovePath(path);
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST/up_TILEA.dds", tmpdir); SDL_RemovePath(path);
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST/up_TILEB.dds", tmpdir); SDL_RemovePath(path);
+        {
+            static const char *const files[] = {
+                "orig_TILEA.dds", "orig_TILEB.dds",
+                "orig_norm_TILEA.dds", "orig_norm_TILEB.dds",
+                "orig_rough_TILEA.dds", "orig_rough_TILEB.dds",
+                "orig_height_TILEA.dds", "orig_height_TILEB.dds",
+                "up_TILEA.dds", "up_TILEB.dds",
+                "up_norm_TILEA.dds", "up_norm_TILEB.dds",
+                "up_rough_TILEA.dds", "up_rough_TILEB.dds",
+                "up_height_TILEA.dds", "up_height_TILEB.dds"
+            };
+            for (size_t k = 0; k < sizeof(files) / sizeof(files[0]); ++k) {
+                snprintf(path, sizeof(path), "%s/texture-cache/TEST/%s", tmpdir, files[k]);
+                SDL_RemovePath(path);
+            }
+        }
         snprintf(path, sizeof(path), "%s/texture-cache/TEST", tmpdir); SDL_RemovePath(path);
         snprintf(path, sizeof(path), "%s/texture-cache", tmpdir); SDL_RemovePath(path);
         SDL_RemovePath(tmpdir);
         free(textures);
         free(terrain);
-        puts("GPU BC7 2D_ARRAY terrain: orig_ (64x64, 7 mips) and up_ (256x256, 9 mips) render via both terrain and polygon array pipelines");
+        puts("GPU BC7 2D_ARRAY terrain & PBR: orig_ (64x64, 7 mips) and up_ (256x256, 9 mips) render with PBR maps");
     }
     return 1;
 }

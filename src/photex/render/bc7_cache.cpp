@@ -171,6 +171,61 @@ bool downsample_kaiser_rgba(const unsigned char *src, int sw, int sh,
     return true;
 }
 
+/* Downsamples a tangent-space normal map by averaging decoded [-1, 1] unit
+   vectors over each 2x2 footprint and re-normalizing the result. */
+void downsample_normal_rgba(const unsigned char *src, int sw, int sh,
+                            unsigned char *dst, int dw, int dh)
+{
+    for (int y = 0; y < dh; ++y) {
+        int y0 = y * 2;
+        int y1 = (y0 + 1 < sh) ? (y0 + 1) : (sh - 1);
+        const unsigned char *row0 = src + (size_t)y0 * (size_t)sw * 4u;
+        const unsigned char *row1 = src + (size_t)y1 * (size_t)sw * 4u;
+        unsigned char *drow = dst + (size_t)y * (size_t)dw * 4u;
+        for (int x = 0; x < dw; ++x) {
+            int x0 = x * 2;
+            int x1 = (x0 + 1 < sw) ? (x0 + 1) : (sw - 1);
+            const unsigned char *p[4] = {
+                row0 + (size_t)x0 * 4u, row0 + (size_t)x1 * 4u,
+                row1 + (size_t)x0 * 4u, row1 + (size_t)x1 * 4u
+            };
+            float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                nx += p[k][0] * (2.0f / 255.0f) - 1.0f;
+                ny += p[k][1] * (2.0f / 255.0f) - 1.0f;
+                nz += p[k][2] * (2.0f / 255.0f) - 1.0f;
+            }
+            float len = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (len > 1e-5f) {
+                nx /= len;
+                ny /= len;
+                nz /= len;
+            } else {
+                nx = 0.0f;
+                ny = 0.0f;
+                nz = 1.0f;
+            }
+            if (nz < 0.05f) {
+                nz = 0.05f;
+                len = sqrtf(nx * nx + ny * ny + nz * nz);
+                nx /= len;
+                ny /= len;
+                nz /= len;
+            }
+            drow[x * 4 + 0] = (unsigned char)fminf(255.0f, fmaxf(0.0f, (nx * 0.5f + 0.5f) * 255.0f + 0.5f));
+            drow[x * 4 + 1] = (unsigned char)fminf(255.0f, fmaxf(0.0f, (ny * 0.5f + 0.5f) * 255.0f + 0.5f));
+            drow[x * 4 + 2] = (unsigned char)fminf(255.0f, fmaxf(0.0f, (nz * 0.5f + 0.5f) * 255.0f + 0.5f));
+            drow[x * 4 + 3] = 255;
+        }
+    }
+}
+
+enum Bc7EncodeMode {
+    BC7_ENCODE_COLOR = 0,
+    BC7_ENCODE_LINEAR = 1,
+    BC7_ENCODE_NORMAL = 2
+};
+
 void encode_block_rows(const unsigned char *pixels, int width, int height, int pitch,
                        int blocks_x, int row_begin, int row_end,
                        unsigned char *out_blocks,
@@ -230,7 +285,8 @@ void encode_level_rgba(const unsigned char *pixels, int width, int height, int p
     for (auto &w : workers) w.join();
 }
 
-int encode_surface_impl(const SDL_Surface *surface, int mip_levels, TvBc7Image *out)
+int encode_surface_impl(const SDL_Surface *surface, int mip_levels,
+                        Bc7EncodeMode mode, TvBc7Image *out)
 {
     if (!surface || !out || !surface->pixels
         || surface->format != SDL_PIXELFORMAT_RGBA32
@@ -252,6 +308,8 @@ int encode_surface_impl(const SDL_Surface *surface, int mip_levels, TvBc7Image *
 
     bc7enc_compress_block_params params;
     bc7enc_compress_block_params_init(&params);
+    if (mode != BC7_ENCODE_COLOR)
+        bc7enc_compress_block_params_init_linear_weights(&params);
     /* 16 mode-1 partitions with filterbank + least-squares gives high visual
        quality on game terrain tiles while keeping first-load compression fast. */
     params.m_max_partitions_mode = 16;
@@ -275,7 +333,10 @@ int encode_surface_impl(const SDL_Surface *surface, int mip_levels, TvBc7Image *
             int mw = prev_w > 1 ? prev_w / 2 : 1;
             int mh = prev_h > 1 ? prev_h / 2 : 1;
             std::vector<unsigned char> curr((size_t)mw * (size_t)mh * 4u);
-            downsample_kaiser_rgba(prev.data(), prev_w, prev_h, curr.data(), mw, mh);
+            if (mode == BC7_ENCODE_NORMAL)
+                downsample_normal_rgba(prev.data(), prev_w, prev_h, curr.data(), mw, mh);
+            else
+                downsample_kaiser_rgba(prev.data(), prev_w, prev_h, curr.data(), mw, mh);
             encode_level_rgba(curr.data(), mw, mh, mw * 4, blocks + offset, &params);
             offset += tv_bc7_mip_size(surface->w, surface->h, level);
             prev.swap(curr);
@@ -336,46 +397,76 @@ void tv_bc7_free(TvBc7Image *image)
 
 int tv_bc7_encode_surface(const SDL_Surface *surface, TvBc7Image *out)
 {
-    return encode_surface_impl(surface, 1, out);
+    return encode_surface_impl(surface, 1, BC7_ENCODE_COLOR, out);
 }
 
 int tv_bc7_encode_surface_mips(const SDL_Surface *surface, TvBc7Image *out)
 {
     if (!surface) return 0;
-    return encode_surface_impl(surface, tv_bc7_mip_count(surface->w, surface->h), out);
+    return encode_surface_impl(surface, tv_bc7_mip_count(surface->w, surface->h),
+                               BC7_ENCODE_COLOR, out);
 }
 
-SDL_Surface *tv_bc7_decode_surface(const TvBc7Image *image)
+int tv_bc7_encode_surface_linear_mips(const SDL_Surface *surface, TvBc7Image *out)
+{
+    if (!surface) return 0;
+    return encode_surface_impl(surface, tv_bc7_mip_count(surface->w, surface->h),
+                               BC7_ENCODE_LINEAR, out);
+}
+
+int tv_bc7_encode_surface_normal_mips(const SDL_Surface *surface, TvBc7Image *out)
+{
+    if (!surface) return 0;
+    return encode_surface_impl(surface, tv_bc7_mip_count(surface->w, surface->h),
+                               BC7_ENCODE_NORMAL, out);
+}
+
+SDL_Surface *tv_bc7_decode_mip_surface(const TvBc7Image *image, int level)
 {
     if (!image || !image->blocks || image->width <= 0 || image->height <= 0
-        || (image->width & 3) != 0 || (image->height & 3) != 0) {
+        || (image->width & 3) != 0 || (image->height & 3) != 0
+        || level < 0 || level >= (image->mip_levels > 0 ? image->mip_levels : 1)) {
         return NULL;
     }
-    const int blocks_x = image->width / 4;
-    const int blocks_y = image->height / 4;
-    const size_t mip0_bytes = (size_t)blocks_x * (size_t)blocks_y * BC7ENC_BLOCK_SIZE;
-    if (image->size < mip0_bytes) return NULL;
+    int mw = level < 30 ? (image->width >> level) : 0;
+    int mh = level < 30 ? (image->height >> level) : 0;
+    if (mw < 1) mw = 1;
+    if (mh < 1) mh = 1;
+    size_t offset = 0;
+    for (int l = 0; l < level; ++l)
+        offset += tv_bc7_mip_size(image->width, image->height, l);
+    const size_t level_bytes = tv_bc7_mip_size(image->width, image->height, level);
+    if (image->size < offset + level_bytes) return NULL;
 
-    SDL_Surface *surface = SDL_CreateSurface(image->width, image->height, SDL_PIXELFORMAT_RGBA32);
+    const int blocks_x = (mw + 3) / 4;
+    const int blocks_y = (mh + 3) / 4;
+    SDL_Surface *surface = SDL_CreateSurface(mw, mh, SDL_PIXELFORMAT_RGBA32);
     if (!surface) return NULL;
 
     bc7decomp::color_rgba unpacked[16];
     for (int by = 0; by < blocks_y; ++by) {
         for (int bx = 0; bx < blocks_x; ++bx) {
-            const unsigned char *block = image->blocks
+            const unsigned char *block = image->blocks + offset
                 + ((size_t)by * (size_t)blocks_x + (size_t)bx) * BC7ENC_BLOCK_SIZE;
             if (!bc7decomp::unpack_bc7(block, unpacked)) {
                 memset(unpacked, 0, sizeof(unpacked));
             }
-            for (int py = 0; py < 4; ++py) {
+            for (int py = 0; py < 4 && by * 4 + py < mh; ++py) {
+                int copy_w = mw - bx * 4;
+                if (copy_w > 4) copy_w = 4;
                 unsigned char *dst = (unsigned char *)surface->pixels
                     + (size_t)(by * 4 + py) * (size_t)surface->pitch
                     + (size_t)(bx * 4) * 4u;
-                memcpy(dst, &unpacked[py * 4], 16u);
+                memcpy(dst, &unpacked[py * 4], (size_t)copy_w * 4u);
             }
         }
     }
     return surface;
+}
+
+SDL_Surface *tv_bc7_decode_surface(const TvBc7Image *image)
+{
+    return tv_bc7_decode_mip_surface(image, 0);
 }
 
 int tv_bc7_write_dds(const char *path, const TvBc7Image *image)

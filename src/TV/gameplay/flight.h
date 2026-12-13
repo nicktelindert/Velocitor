@@ -65,6 +65,11 @@ typedef struct {
     /* Mipmapped BC7 2D texture array (one layer per level tile) on the GPU
        path; NULL on software/fallback or hand-built 2D test atlases. */
     SDL_GPUTexture *array_texture;
+    /* Optional SPAN-generated PBR 2D texture arrays (normal, roughness,
+       height), cached per tile with `orig_` or `up_` prefixes. */
+    SDL_GPUTexture *normal_array;
+    SDL_GPUTexture *roughness_array;
+    SDL_GPUTexture *height_array;
     SDL_GPUDevice *array_device;
     int array_layers, array_mips;
     /* The split textures: [split_y * split_count_x + split_x], row-major

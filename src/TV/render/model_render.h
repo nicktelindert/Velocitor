@@ -10,6 +10,10 @@
 
 typedef struct TvModelScene TvModelScene;
 
+/* Sets the active level name and AI texture mode for BC7 + SPAN PBR caching
+   of 3D model textures loaded by subsequent tv_model_scene_* calls. */
+void tv_model_scene_set_cache_context(const char *level_name, int ai_textures);
+
 TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
                                     const TvTerrain *terrain, const TvObjects *objects);
 int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,

@@ -799,6 +799,7 @@ load_level:
         pickup_objects[i].definition = i;
         pickup_objects[i].strength = 1;
     }
+    tv_model_scene_set_cache_context(level_name, front.texture_mode);
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;
     PROFILE_STEP("level: pickup models loaded");
@@ -1867,6 +1868,7 @@ run_loop:
                                 "Could not switch the level textures. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
+                        tv_model_scene_set_cache_context(level_name, front.texture_mode);
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if (front.fullscreen != was_fullscreen

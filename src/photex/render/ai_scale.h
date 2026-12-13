@@ -36,6 +36,23 @@ int tv_ai_scale_level_4x_available(void);
    the 2x path. */
 SDL_Surface *tv_ai_scale_level_4x(SDL_Surface *surface);
 
+/* Optional SPAN-based PBR map generators (assets/ai/pbr-*.{param,bin}).
+   Each model is independent and optional; missing models gracefully leave
+   that map disabled so the renderer falls back to flat/neutral defaults. */
+typedef enum {
+    TV_AI_PBR_NORMAL = 0,
+    TV_AI_PBR_ROUGHNESS = 1,
+    TV_AI_PBR_HEIGHT = 2,
+    TV_AI_PBR_COUNT = 3
+} TvAiPbrMap;
+
+/* Whether the optional SPAN PBR model for `map` is present and loadable. */
+int tv_ai_pbr_available(TvAiPbrMap map);
+/* Runs the SPAN PBR model for `map` on an RGBA32 surface and returns a new
+   RGBA32 surface (1x by default, or the model's native integer scale), or
+   NULL when the model is absent or inference fails. */
+SDL_Surface *tv_ai_pbr_generate(SDL_Surface *surface, TvAiPbrMap map);
+
 /* Release the models and the GPU context; called at shutdown. */
 void tv_ai_shutdown(void);
 

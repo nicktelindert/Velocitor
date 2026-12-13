@@ -31,8 +31,16 @@ void tv_terrain_atlas_free(TvTerrainAtlas *atlas)
 {
     int i, count;
     if (!atlas) return;
-    if (atlas->array_texture && atlas->array_device)
-        SDL_ReleaseGPUTexture(atlas->array_device, atlas->array_texture);
+    if (atlas->array_device) {
+        if (atlas->normal_array)
+            SDL_ReleaseGPUTexture(atlas->array_device, atlas->normal_array);
+        if (atlas->roughness_array)
+            SDL_ReleaseGPUTexture(atlas->array_device, atlas->roughness_array);
+        if (atlas->height_array)
+            SDL_ReleaseGPUTexture(atlas->array_device, atlas->height_array);
+        if (atlas->array_texture)
+            SDL_ReleaseGPUTexture(atlas->array_device, atlas->array_texture);
+    }
     count = atlas->split_count_x * atlas->split_count_y;
     if (atlas->splits) {
         for (i = 0; i < count; ++i)
@@ -309,6 +317,185 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
     return tiles;
 }
 
+static const char *pbr_cache_prefix(int ai_textures, TvAiPbrMap map)
+{
+    static const char *const kOrigPrefixes[TV_AI_PBR_COUNT] = {
+        "orig_norm_", "orig_rough_", "orig_height_"
+    };
+    static const char *const kUpPrefixes[TV_AI_PBR_COUNT] = {
+        "up_norm_", "up_rough_", "up_height_"
+    };
+    if (map < 0 || map >= TV_AI_PBR_COUNT) return NULL;
+    return ai_textures ? kUpPrefixes[map] : kOrigPrefixes[map];
+}
+
+/* Copies one decoded RGBA32 tile into a clamp-to-edge padded strip cell so
+   SPAN's convolutional receptive field never sees neighbour tiles. */
+static void fill_pbr_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
+                                unsigned cell_idx, int cell, int pad)
+{
+    const int stride = cell + pad * 2;
+    const int origin_x = (int)cell_idx * stride;
+    for (int y = 0; y < stride; ++y) {
+        int sy = y - pad;
+        if (sy < 0) sy = 0;
+        if (sy >= cell) sy = cell - 1;
+        const unsigned char *srow = (const unsigned char *)tile->pixels
+            + (size_t)sy * (size_t)tile->pitch;
+        unsigned char *drow = (unsigned char *)strip->pixels
+            + (size_t)y * (size_t)strip->pitch + (size_t)origin_x * 4u;
+        for (int x = 0; x < stride; ++x) {
+            int sx = x - pad;
+            if (sx < 0) sx = 0;
+            if (sx >= cell) sx = cell - 1;
+            memcpy(drow + (size_t)x * 4u, srow + (size_t)sx * 4u, 4u);
+        }
+    }
+}
+
+/* Loads or generates one optional PBR 2D texture array (normal, roughness, or
+   height) for the active tile set (`orig_` or `up_`). Returns NULL cleanly if
+   cache misses exist and the corresponding SPAN model is absent. */
+static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                         const char *level_name, int ai_textures, int cell,
+                                         const TvBc7Image *albedo_tiles,
+                                         SDL_Surface **decoded_albedo, TvAiPbrMap map)
+{
+    const char *pbr_env = getenv("TV_AI_PBR");
+    const char *prefix = pbr_cache_prefix(ai_textures, map);
+    const size_t count = terrain->texture_count;
+    const int mips = tv_bc7_mip_count(cell, cell);
+    TvBc7Image *pbr_tiles = NULL;
+    size_t *missing = NULL;
+    size_t missing_count = 0;
+    SDL_GPUTexture *gpu_array = NULL;
+
+    if ((pbr_env && !strcmp(pbr_env, "0")) || !prefix || count == 0) return NULL;
+
+    pbr_tiles = (TvBc7Image *)calloc(count, sizeof(*pbr_tiles));
+    missing = (size_t *)malloc(count * sizeof(*missing));
+    if (!pbr_tiles || !missing) {
+        free(missing);
+        free_bc7_tiles(pbr_tiles, count);
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        char name[48];
+        tile_cache_name(terrain, i, name);
+        if (!tv_texture_cache_load_bc7(level_name, prefix, name, &pbr_tiles[i])
+            || pbr_tiles[i].width != cell || pbr_tiles[i].height != cell
+            || pbr_tiles[i].mip_levels != mips) {
+            tv_bc7_free(&pbr_tiles[i]);
+            missing[missing_count++] = i;
+        }
+    }
+
+    if (missing_count > 0) {
+        if (!tv_ai_pbr_available(map)) {
+            free(missing);
+            free_bc7_tiles(pbr_tiles, count);
+            return NULL;
+        }
+        /* 32-texel clamp pad exceeds SPAN's ~20px receptive-field radius. */
+        const int pad = 32;
+        const int stride = cell + pad * 2;
+        unsigned batch_cells = (unsigned)(TV_AI_MAX_INPUT_SIDE / stride);
+        size_t offset = 0;
+        if (batch_cells < 1) batch_cells = 1;
+        while (offset < missing_count) {
+            unsigned in_batch = batch_cells;
+            if ((size_t)in_batch > missing_count - offset)
+                in_batch = (unsigned)(missing_count - offset);
+            SDL_Surface *strip = SDL_CreateSurface((int)in_batch * stride, stride,
+                                                   SDL_PIXELFORMAT_RGBA32);
+            if (!strip) {
+                free(missing);
+                free_bc7_tiles(pbr_tiles, count);
+                return NULL;
+            }
+            for (unsigned c = 0; c < in_batch; ++c) {
+                const size_t idx = missing[offset + c];
+                if (!decoded_albedo[idx])
+                    decoded_albedo[idx] = tv_bc7_decode_surface(&albedo_tiles[idx]);
+                if (!decoded_albedo[idx]) {
+                    SDL_DestroySurface(strip);
+                    free(missing);
+                    free_bc7_tiles(pbr_tiles, count);
+                    return NULL;
+                }
+                fill_pbr_strip_cell(strip, decoded_albedo[idx], c, cell, pad);
+            }
+            SDL_Surface *generated = tv_ai_pbr_generate(strip, map);
+            if (!generated) {
+                SDL_DestroySurface(strip);
+                free(missing);
+                free_bc7_tiles(pbr_tiles, count);
+                return NULL;
+            }
+            const int out_scale = generated->w / strip->w;
+            for (unsigned c = 0; c < in_batch; ++c) {
+                const size_t idx = missing[offset + c];
+                SDL_Surface *tile_surface = SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32);
+                if (!tile_surface) {
+                    SDL_DestroySurface(generated);
+                    SDL_DestroySurface(strip);
+                    free(missing);
+                    free_bc7_tiles(pbr_tiles, count);
+                    return NULL;
+                }
+                SDL_Rect src = {
+                    ((int)c * stride + pad) * out_scale,
+                    pad * out_scale,
+                    cell * out_scale,
+                    cell * out_scale
+                };
+                SDL_Rect dst = {0, 0, cell, cell};
+                int ok = out_scale == 1
+                    ? (SDL_BlitSurface(generated, &src, tile_surface, &dst) ? 1 : 0)
+                    : (SDL_BlitSurfaceScaled(generated, &src, tile_surface, &dst,
+                                             SDL_SCALEMODE_LINEAR) ? 1 : 0);
+                if (ok) {
+                    ok = (map == TV_AI_PBR_NORMAL)
+                        ? tv_bc7_encode_surface_normal_mips(tile_surface, &pbr_tiles[idx])
+                        : tv_bc7_encode_surface_linear_mips(tile_surface, &pbr_tiles[idx]);
+                }
+                if (ok && level_name && *level_name) {
+                    char name[48];
+                    tile_cache_name(terrain, idx, name);
+                    tv_texture_cache_store_bc7(level_name, prefix, name, &pbr_tiles[idx]);
+                }
+                SDL_DestroySurface(tile_surface);
+                if (!ok) {
+                    SDL_DestroySurface(generated);
+                    SDL_DestroySurface(strip);
+                    free(missing);
+                    free_bc7_tiles(pbr_tiles, count);
+                    return NULL;
+                }
+            }
+            SDL_DestroySurface(generated);
+            SDL_DestroySurface(strip);
+            offset += in_batch;
+        }
+    }
+    free(missing);
+
+    TvGpuBc7Layer *layers = (TvGpuBc7Layer *)malloc(count * sizeof(*layers));
+    if (layers) {
+        SDL_GPUDevice *unused_device = NULL;
+        for (size_t i = 0; i < count; ++i) {
+            layers[i].blocks = pbr_tiles[i].blocks;
+            layers[i].size = pbr_tiles[i].size;
+        }
+        gpu_array = tv_gpu_texture_from_bc7_array(renderer, cell, cell, mips,
+                                                  layers, count, &unused_device);
+        free(layers);
+    }
+    free_bc7_tiles(pbr_tiles, count);
+    return gpu_array;
+}
+
 /* --- The split plan -------------------------------------------------------
    The virtual atlas (columns x fog_rows cells of `cell` texels) chops into
    splits of at most `budget` texels per side (capped at 8192x8192). */
@@ -392,13 +579,32 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
                                                              layers, terrain->texture_count,
                                                              &atlas->array_device);
         free(layers);
-        free_bc7_tiles(tiles, terrain->texture_count);
         if (!atlas->array_texture) {
+            free_bc7_tiles(tiles, terrain->texture_count);
             free(atlas);
             return NULL;
         }
         atlas->array_layers = (int)terrain->texture_count;
         atlas->array_mips = mips;
+
+        /* Optional SPAN PBR 2D arrays (normal, roughness, height), cached per
+           tile under `orig_` or `up_` prefixes. Missing models leave their
+           array NULL so the shader falls back to neutral defaults. */
+        {
+            SDL_Surface **decoded = (SDL_Surface **)calloc(terrain->texture_count, sizeof(*decoded));
+            if (decoded) {
+                atlas->normal_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,
+                                                        cell, tiles, decoded, TV_AI_PBR_NORMAL);
+                atlas->roughness_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,
+                                                           cell, tiles, decoded, TV_AI_PBR_ROUGHNESS);
+                atlas->height_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,
+                                                        cell, tiles, decoded, TV_AI_PBR_HEIGHT);
+                for (size_t i = 0; i < terrain->texture_count; ++i)
+                    if (decoded[i]) SDL_DestroySurface(decoded[i]);
+                free(decoded);
+            }
+        }
+        free_bc7_tiles(tiles, terrain->texture_count);
         return atlas;
     }
 

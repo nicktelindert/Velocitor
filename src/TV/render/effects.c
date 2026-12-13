@@ -636,6 +636,40 @@ int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, cons
     return draw_particles(effects, renderer, camera, particles, SDL_arraysize(particles), NULL, 0);
 }
 
+size_t tv_effects_collect_lights(const TvEffects *effects, TvEffectLight *out, size_t max_count)
+{
+    size_t count = 0;
+    if (!effects || !out || max_count == 0) return 0;
+    for (int i = 0; i < EFFECT_LIMIT && count < max_count; ++i) {
+        const Explosion *e = &effects->explosions[i];
+        if (!e->active) continue;
+        int kind = impact_kind(e->type);
+        double duration = explosion_duration(kind, e->type);
+        if (duration <= 0.0 || e->age >= duration) continue;
+        double progress = e->age / duration;
+        double fade = pow(fmax(0.0, 1.0 - progress), 1.4)
+                    * (0.88 + 0.12 * sin(e->age * 42.0));
+        float r = 1.0f, g = 0.50f, b = 0.14f;
+        float base_i = 2.1f;
+        if (e->type == TV_IMPACT_BILLOW) {
+            r = 0.45f; g = 1.0f; b = 0.30f;
+            base_i = 2.0f;
+        } else if (e->type == TV_IMPACT_GROUND) {
+            base_i = 2.7f;
+        } else if (e->type == TV_IMPACT_HIT) {
+            r = 1.0f; g = 0.68f; b = 0.28f;
+            base_i = 1.35f;
+        }
+        float radius = (float)(e->size * 3.8 + 2.5);
+        if (radius < 3.5f) radius = 3.5f;
+        if (radius > 11.0f) radius = 11.0f;
+        out[count++] = (TvEffectLight){
+            e->x, e->y, e->z, radius, r, g, b, (float)(base_i * fade)
+        };
+    }
+    return count;
+}
+
 int tv_effects_has_clouds(const TvEffects *effects)
 {
     return effects && effects->cloud != NULL;

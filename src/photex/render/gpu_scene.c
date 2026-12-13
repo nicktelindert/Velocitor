@@ -27,6 +27,14 @@
 
 #define SCENE_PROPERTY "Velocitor.gpu.scene"
 #define TEXTURE_OWNER_PROPERTY "Velocitor.gpu.texture_owner"
+#define PBR2D_PROPERTY "Velocitor.gpu.pbr2d"
+
+typedef struct {
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *normal;
+    SDL_GPUTexture *roughness;
+    SDL_GPUTexture *height;
+} Pbr2dAttachment;
 
 typedef struct {
     float cell[2], corner[2];
@@ -39,6 +47,12 @@ typedef struct {
     int kind;
 } Draw;
 
+typedef struct {
+    TvGpuPbrLight pbr;
+    float light_meta[4]; /* X: active point light count; Y: smooth lighting enabled; Z,W: reserved */
+    TvGpuPointLight lights[TV_GPU_MAX_LIGHTS];
+} SceneLightingUniform;
+
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
@@ -46,6 +60,8 @@ struct TvGpuScene {
     SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *particle_pipeline, *cloud_pipeline;
     SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler, *nearest_mip_sampler;
     SDL_GPUTexture *depth, *normal, *ao;
+    SDL_GPUTexture *pbr_fallback_normal, *pbr_fallback_roughness, *pbr_fallback_height;
+    SDL_GPUTexture *pbr2d_fallback_normal, *pbr2d_fallback_roughness, *pbr2d_fallback_height;
     SDL_Texture *color, *composite, *fogged, *white;
     /* MSAA: the scene renders into multisample targets that resolve into
         the 1x textures; the depth also lands in an R32F colour target so the
@@ -77,6 +93,8 @@ struct TvGpuScene {
     float ao_focal;
     float fog_focal;
     TvGpuFog fog;
+    TvGpuPbrMaps pbr_maps;
+    SceneLightingUniform lighting;
 };
 
 static int gpu_error(const char *operation)
@@ -88,6 +106,19 @@ static int gpu_error(const char *operation)
 static void SDLCALL release_texture(void *userdata, void *value)
 {
     SDL_ReleaseGPUTexture(userdata, value);
+}
+
+static void SDLCALL release_pbr2d(void *userdata, void *value)
+{
+    Pbr2dAttachment *pbr = value;
+    (void)userdata;
+    if (!pbr) return;
+    if (pbr->device) {
+        if (pbr->normal) SDL_ReleaseGPUTexture(pbr->device, pbr->normal);
+        if (pbr->roughness) SDL_ReleaseGPUTexture(pbr->device, pbr->roughness);
+        if (pbr->height) SDL_ReleaseGPUTexture(pbr->device, pbr->height);
+    }
+    free(pbr);
 }
 
 static SDL_Texture *wrap_texture(SDL_Renderer *renderer, SDL_GPUDevice *device,
@@ -620,6 +651,123 @@ done:
     return NULL;
 }
 
+SDL_GPUTexture *tv_gpu_texture_from_bc7_2d(SDL_Renderer *renderer, int width, int height,
+                                           int mip_levels,
+                                           const unsigned char *blocks, size_t size,
+                                           SDL_GPUDevice **out_device)
+{
+    TvGpuScene *scene = tv_gpu_scene_get(renderer);
+    SDL_GPUTexture *gpu = NULL;
+    SDL_GPUTransferBuffer *transfer = NULL;
+    SDL_GPUCommandBuffer *commands = NULL;
+    size_t mip_offsets[16] = {0}, total_bytes = 0;
+    if (out_device) *out_device = NULL;
+    if (!scene || !scene->device || !blocks
+        || width <= 0 || height <= 0 || (width & 3) != 0 || (height & 3) != 0
+        || mip_levels < 1 || mip_levels > 16 || !tv_gpu_supports_bc7(renderer)) {
+        return NULL;
+    }
+    for (int m = 0; m < mip_levels; ++m) {
+        mip_offsets[m] = total_bytes;
+        total_bytes += bc7_mip_bytes(width, height, m);
+    }
+    if (total_bytes == 0 || size != total_bytes) return NULL;
+    {
+        SDL_GPUTextureCreateInfo info = {
+            .type = SDL_GPU_TEXTURETYPE_2D,
+            .format = SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
+            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            .width = (Uint32)width, .height = (Uint32)height,
+            .layer_count_or_depth = 1, .num_levels = (Uint32)mip_levels,
+            .sample_count = SDL_GPU_SAMPLECOUNT_1
+        };
+        gpu = SDL_CreateGPUTexture(scene->device, &info);
+    }
+    {
+        SDL_GPUTransferBufferCreateInfo upload = {
+            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (Uint32)total_bytes
+        };
+        transfer = SDL_CreateGPUTransferBuffer(scene->device, &upload);
+    }
+    if (!gpu || !transfer) goto fail;
+    {
+        void *mapped = SDL_MapGPUTransferBuffer(scene->device, transfer, false);
+        if (!mapped) goto fail;
+        memcpy(mapped, blocks, total_bytes);
+        SDL_UnmapGPUTransferBuffer(scene->device, transfer);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(scene->device);
+    if (!commands) goto fail;
+    {
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+        if (!copy) goto fail;
+        for (int m = 0; m < mip_levels; ++m) {
+            int mw = width >> m, mh = height >> m;
+            if (mw < 1) mw = 1;
+            if (mh < 1) mh = 1;
+            SDL_GPUTextureTransferInfo src = {
+                .transfer_buffer = transfer, .offset = (Uint32)mip_offsets[m]
+            };
+            SDL_GPUTextureRegion dst = {
+                .texture = gpu, .mip_level = (Uint32)m, .layer = 0,
+                .w = (Uint32)mw, .h = (Uint32)mh, .d = 1
+            };
+            SDL_UploadToGPUTexture(copy, &src, &dst, false);
+        }
+        SDL_EndGPUCopyPass(copy);
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) { commands = NULL; goto fail; }
+    SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (out_device) *out_device = scene->device;
+    return gpu;
+fail:
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(scene->device, transfer);
+    if (gpu) SDL_ReleaseGPUTexture(scene->device, gpu);
+    return NULL;
+}
+
+SDL_Texture *tv_gpu_sdl_texture_from_bc7(SDL_Renderer *renderer, int width, int height,
+                                         int mip_levels,
+                                         const unsigned char *blocks, size_t size)
+{
+    SDL_GPUDevice *device = NULL;
+    SDL_GPUTexture *gpu = tv_gpu_texture_from_bc7_2d(renderer, width, height, mip_levels,
+                                                     blocks, size, &device);
+    if (!gpu) return NULL;
+    return wrap_texture(renderer, device, gpu, width, height);
+}
+
+void tv_gpu_texture_attach_pbr(SDL_Texture *texture, SDL_GPUDevice *device,
+                               SDL_GPUTexture *normal_tex,
+                               SDL_GPUTexture *roughness_tex,
+                               SDL_GPUTexture *height_tex)
+{
+    if (!texture || !device || (!normal_tex && !roughness_tex && !height_tex)) {
+        if (device) {
+            if (normal_tex) SDL_ReleaseGPUTexture(device, normal_tex);
+            if (roughness_tex) SDL_ReleaseGPUTexture(device, roughness_tex);
+            if (height_tex) SDL_ReleaseGPUTexture(device, height_tex);
+        }
+        return;
+    }
+    Pbr2dAttachment *pbr = calloc(1, sizeof(*pbr));
+    if (!pbr) {
+        if (normal_tex) SDL_ReleaseGPUTexture(device, normal_tex);
+        if (roughness_tex) SDL_ReleaseGPUTexture(device, roughness_tex);
+        if (height_tex) SDL_ReleaseGPUTexture(device, height_tex);
+        return;
+    }
+    pbr->device = device;
+    pbr->normal = normal_tex;
+    pbr->roughness = roughness_tex;
+    pbr->height = height_tex;
+    if (!SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture), PBR2D_PROPERTY,
+                                           pbr, release_pbr2d, NULL)) {
+        release_pbr2d(NULL, pbr);
+    }
+}
+
 SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface)
 {
     TvGpuScene *scene = tv_gpu_scene_get(renderer);
@@ -756,7 +904,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     vertex = create_gpu_shader(scene->device, tv_flight_vertex_shader, sizeof(tv_flight_vertex_shader),
                                SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     fragment = create_gpu_shader(scene->device, tv_flight_fragment_shader, sizeof(tv_flight_fragment_shader),
-                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
     particle_fragment = create_gpu_shader(scene->device, tv_particle_frag_shader, sizeof(tv_particle_frag_shader),
                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
     if (!vertex || !fragment || !particle_fragment) goto fail;
@@ -816,7 +964,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     {
         SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
             tv_flight_array_frag_shader, sizeof(tv_flight_array_frag_shader),
-            SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
         if (!array_fragment) goto fail;
         SDL_GPUGraphicsPipelineCreateInfo array_info = pipeline;
         array_info.fragment_shader = array_fragment;
@@ -849,7 +997,8 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     SDL_GPUVertexAttribute terrain_attributes[] = {
         {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuTerrainVertex, position)},
         {.location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(TvGpuTerrainVertex, uv)},
-        {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = offsetof(TvGpuTerrainVertex, color)}
+        {.location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = offsetof(TvGpuTerrainVertex, color)},
+        {.location = 3, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(TvGpuTerrainVertex, normal_shadow)}
     };
     pipeline.vertex_shader = vertex;
     pipeline.fragment_shader = fragment;
@@ -858,7 +1007,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     {
         SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
             tv_terrain_array_frag_shader, sizeof(tv_terrain_array_frag_shader),
-            SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1);
         if (!array_fragment) goto fail;
         SDL_GPUGraphicsPipelineCreateInfo array_info = pipeline;
         array_info.fragment_shader = array_fragment;
@@ -954,6 +1103,82 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->white = tv_gpu_texture_from_surface(renderer, white);
     SDL_DestroySurface(white);
     if (!scene->white) goto fail;
+    /* 1x1x1 neutral fallback 2D arrays bound when optional PBR maps are absent. */
+    {
+        static const Uint8 fallback_pixels[3][4] = {
+            {128, 128, 255, 255}, /* flat normal (0, 0, 1) */
+            {217, 217, 217, 255}, /* default matte roughness ~0.85 */
+            {128, 128, 128, 255}  /* mid flat height 0.5 */
+        };
+        SDL_GPUTexture **targets[3] = {
+            &scene->pbr_fallback_normal,
+            &scene->pbr_fallback_roughness,
+            &scene->pbr_fallback_height
+        };
+        SDL_GPUTexture **targets2d[3] = {
+            &scene->pbr2d_fallback_normal,
+            &scene->pbr2d_fallback_roughness,
+            &scene->pbr2d_fallback_height
+        };
+        SDL_GPUTextureCreateInfo tex_info = {
+            .type = SDL_GPU_TEXTURETYPE_2D_ARRAY,
+            .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            .width = 1, .height = 1, .layer_count_or_depth = 1, .num_levels = 1,
+            .sample_count = SDL_GPU_SAMPLECOUNT_1
+        };
+        SDL_GPUTextureCreateInfo tex2d_info = tex_info;
+        tex2d_info.type = SDL_GPU_TEXTURETYPE_2D;
+        SDL_GPUTransferBufferCreateInfo tb_info = {
+            .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = sizeof(fallback_pixels)
+        };
+        SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(scene->device, &tb_info);
+        if (!tb) goto fail;
+        void *mapped = SDL_MapGPUTransferBuffer(scene->device, tb, false);
+        if (!mapped) {
+            SDL_ReleaseGPUTransferBuffer(scene->device, tb);
+            goto fail;
+        }
+        memcpy(mapped, fallback_pixels, sizeof(fallback_pixels));
+        SDL_UnmapGPUTransferBuffer(scene->device, tb);
+        for (int k = 0; k < 3; ++k) {
+            *targets[k] = SDL_CreateGPUTexture(scene->device, &tex_info);
+            *targets2d[k] = SDL_CreateGPUTexture(scene->device, &tex2d_info);
+            if (!*targets[k] || !*targets2d[k]) {
+                SDL_ReleaseGPUTransferBuffer(scene->device, tb);
+                goto fail;
+            }
+        }
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(scene->device);
+        if (!cmd) {
+            SDL_ReleaseGPUTransferBuffer(scene->device, tb);
+            goto fail;
+        }
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+        if (!copy) {
+            SDL_CancelGPUCommandBuffer(cmd);
+            SDL_ReleaseGPUTransferBuffer(scene->device, tb);
+            goto fail;
+        }
+        for (int k = 0; k < 3; ++k) {
+            SDL_GPUTextureTransferInfo src = {
+                .transfer_buffer = tb, .offset = (Uint32)(k * 4),
+                .pixels_per_row = 1, .rows_per_layer = 1
+            };
+            SDL_GPUTextureRegion dst = {
+                .texture = *targets[k], .mip_level = 0, .layer = 0, .w = 1, .h = 1, .d = 1
+            };
+            SDL_UploadToGPUTexture(copy, &src, &dst, false);
+            dst.texture = *targets2d[k];
+            SDL_UploadToGPUTexture(copy, &src, &dst, false);
+        }
+        SDL_EndGPUCopyPass(copy);
+        if (!SDL_SubmitGPUCommandBuffer(cmd)) {
+            SDL_ReleaseGPUTransferBuffer(scene->device, tb);
+            goto fail;
+        }
+        SDL_ReleaseGPUTransferBuffer(scene->device, tb);
+    }
     return scene;
 fail:
     gpu_error("Cannot create native 3D renderer");
@@ -983,6 +1208,12 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
     if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
     if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
+    if (scene->pbr_fallback_normal) SDL_ReleaseGPUTexture(scene->device, scene->pbr_fallback_normal);
+    if (scene->pbr_fallback_roughness) SDL_ReleaseGPUTexture(scene->device, scene->pbr_fallback_roughness);
+    if (scene->pbr_fallback_height) SDL_ReleaseGPUTexture(scene->device, scene->pbr_fallback_height);
+    if (scene->pbr2d_fallback_normal) SDL_ReleaseGPUTexture(scene->device, scene->pbr2d_fallback_normal);
+    if (scene->pbr2d_fallback_roughness) SDL_ReleaseGPUTexture(scene->device, scene->pbr2d_fallback_roughness);
+    if (scene->pbr2d_fallback_height) SDL_ReleaseGPUTexture(scene->device, scene->pbr2d_fallback_height);
     if (scene->depth_color) SDL_ReleaseGPUTexture(scene->device, scene->depth_color);
     if (scene->color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->color_msaa);
     if (scene->normal_msaa) SDL_ReleaseGPUTexture(scene->device, scene->normal_msaa);
@@ -1114,6 +1345,9 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
     scene->cloud_camera_set = 0;
     scene->ao_focal = 0;
     scene->fog_focal = 0;
+    memset(&scene->pbr_maps, 0, sizeof(scene->pbr_maps));
+    memset(&scene->lighting, 0, sizeof(scene->lighting));
+    scene->lighting.pbr.sky_color[3] = 1.0f;
     scene->active = 1;
     return 1;
 }
@@ -1150,6 +1384,44 @@ int tv_gpu_scene_volumetric_fog(TvGpuScene *scene, float focal, const TvGpuFog *
     }
     scene->fog_focal = focal;
     scene->fog = *fog;
+    return 1;
+}
+
+int tv_gpu_scene_pbr(TvGpuScene *scene, const TvGpuPbrMaps *maps, const TvGpuPbrLight *light)
+{
+    if (!scene || !scene->active) {
+        SDL_SetError("PBR configuration requires an active 3D scene");
+        return gpu_error("Cannot configure PBR");
+    }
+    if (maps) scene->pbr_maps = *maps;
+    else memset(&scene->pbr_maps, 0, sizeof(scene->pbr_maps));
+    if (light) {
+        scene->lighting.pbr = *light;
+    } else {
+        memset(&scene->lighting.pbr, 0, sizeof(scene->lighting.pbr));
+        scene->lighting.pbr.sky_color[3] = 1.0f;
+    }
+    unsigned mask = (scene->pbr_maps.normal_array ? 1u : 0u)
+                  | (scene->pbr_maps.roughness_array ? 2u : 0u)
+                  | (scene->pbr_maps.height_array ? 4u : 0u);
+    scene->lighting.pbr.ground_color[3] = (float)mask;
+    scene->lighting.light_meta[1] = 1.0f;
+    return 1;
+}
+
+int tv_gpu_scene_lights(TvGpuScene *scene, const TvGpuPointLight *lights, size_t count)
+{
+    if (!scene || !scene->active) {
+        SDL_SetError("Dynamic lights require an active 3D scene");
+        return gpu_error("Cannot configure dynamic lights");
+    }
+    if (!lights || count == 0) {
+        scene->lighting.light_meta[0] = 0.0f;
+        return 1;
+    }
+    if (count > TV_GPU_MAX_LIGHTS) count = TV_GPU_MAX_LIGHTS;
+    memcpy(scene->lighting.lights, lights, count * sizeof(*lights));
+    scene->lighting.light_meta[0] = (float)count;
     return 1;
 }
 
@@ -1559,6 +1831,11 @@ int tv_gpu_scene_end(TvGpuScene *scene)
                 SDL_PushGPUVertexUniformData(commands, 0, &scene->cloud_camera,
                                              sizeof(scene->cloud_camera));
             }
+            if (draw->kind == DRAW_TERRAIN_ARRAY || draw->kind == DRAW_POLYGON_ARRAY
+                || draw->kind == DRAW_POLYGON) {
+                SDL_PushGPUFragmentUniformData(commands, 0, &scene->lighting,
+                                               sizeof(scene->lighting));
+            }
             bound_kind = draw->kind;
         }
         /* The anisotropic surface sampler is the quality setting; ANISOTROPY 0
@@ -1574,9 +1851,39 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             draw_sampler = mode == SDL_SCALEMODE_NEAREST && scene->msaa <= 1
                          ? scene->sampler : scene->linear_sampler;
         }
-        SDL_GPUTexture *bound_tex = is_array ? draw->gpu_texture : native_texture(draw->texture);
-        SDL_GPUTextureSamplerBinding sample = {bound_tex, draw_sampler};
-        SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+        if (is_array) {
+            SDL_GPUTextureSamplerBinding samples[4] = {
+                {draw->gpu_texture, draw_sampler},
+                {scene->pbr_maps.normal_array ? scene->pbr_maps.normal_array : scene->pbr_fallback_normal,
+                 scene->surface_sampler},
+                {scene->pbr_maps.roughness_array ? scene->pbr_maps.roughness_array : scene->pbr_fallback_roughness,
+                 scene->surface_sampler},
+                {scene->pbr_maps.height_array ? scene->pbr_maps.height_array : scene->pbr_fallback_height,
+                 scene->surface_sampler}
+            };
+            SDL_BindGPUFragmentSamplers(pass, 0, samples, 4);
+        } else if (draw->kind == DRAW_POLYGON) {
+            const Pbr2dAttachment *pbr = draw->texture
+                ? SDL_GetPointerProperty(SDL_GetTextureProperties(draw->texture), PBR2D_PROPERTY, NULL)
+                : NULL;
+            unsigned mask = pbr
+                ? ((pbr->normal ? 1u : 0u) | (pbr->roughness ? 2u : 0u) | (pbr->height ? 4u : 0u))
+                : 0u;
+            if (scene->lighting.light_meta[2] != (float)mask) {
+                scene->lighting.light_meta[2] = (float)mask;
+                SDL_PushGPUFragmentUniformData(commands, 0, &scene->lighting, sizeof(scene->lighting));
+            }
+            SDL_GPUTextureSamplerBinding samples[4] = {
+                {native_texture(draw->texture), draw_sampler},
+                {(pbr && pbr->normal) ? pbr->normal : scene->pbr2d_fallback_normal, scene->surface_sampler},
+                {(pbr && pbr->roughness) ? pbr->roughness : scene->pbr2d_fallback_roughness, scene->surface_sampler},
+                {(pbr && pbr->height) ? pbr->height : scene->pbr2d_fallback_height, scene->surface_sampler}
+            };
+            SDL_BindGPUFragmentSamplers(pass, 0, samples, 4);
+        } else {
+            SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), draw_sampler};
+            SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
+        }
         if (draw->kind == DRAW_TERRAIN || draw->kind == DRAW_TERRAIN_ARRAY)
             SDL_DrawGPUIndexedPrimitives(pass, draw->count, 1, draw->first, 0, 0);
         else
