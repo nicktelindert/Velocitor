@@ -148,7 +148,12 @@ static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Rende
         } else
 #endif
         {
-            tv_movie_set_upscaler(front->texture_mode > 0 ? tv_ai_scale_2x : NULL);
+            TvMovieUpscaleFn up_fn = NULL;
+            if (front->texture_mode >= 2 && tv_ai_scale_level_4x_available())
+                up_fn = tv_ai_scale_level_4x;
+            else if (front->texture_mode > 0)
+                up_fn = tv_ai_scale_2x;
+            tv_movie_set_upscaler(up_fn);
             result = tv_movie_play(movie, renderer, sound, front->sound_volume);
         }
     }
