@@ -1514,6 +1514,7 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
     memset(&scene->pbr_maps, 0, sizeof(scene->pbr_maps));
     memset(&scene->lighting, 0, sizeof(scene->lighting));
     scene->lighting.pbr.sky_color[3] = 1.0f;
+    scene->lighting.light_meta[3] = (float)fmod((double)SDL_GetTicks() * 0.001, 3600.0);
     scene->active = 1;
     return 1;
 }

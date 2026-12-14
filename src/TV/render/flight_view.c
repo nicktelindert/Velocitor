@@ -266,6 +266,31 @@ static void upload_gpu_heightfield(TvGpuScene *scene, const TvTerrain *terrain,
     free(hf_albedo);
 }
 
+static int terrain_liquid_kind(const TvTerrain *terrain, unsigned tex)
+{
+    if (!terrain || tex >= (unsigned)terrain->texture_count || tex >= TV_MAX_TEXTURES)
+        return 0;
+    const char *name = terrain->texture_names[tex];
+    if (!name[0]) return 0;
+    const char *slash = SDL_strrchr(name, '\\');
+    if (slash) name = slash + 1;
+    slash = SDL_strrchr(name, '/');
+    if (slash) name = slash + 1;
+    /* BUGHUNT ocean, shoreline transition, and coastal base tiles
+       (per-pixel teal water mask in the shader separates water from sand/rock). */
+    if (SDL_strncasecmp(name, "TEXT", 4) == 0 && name[4] >= '0' && name[4] <= '9') {
+        int idx = SDL_atoi(name + 4);
+        if (idx >= 16 && idx <= 28) return 1;
+    }
+    if (SDL_strncasecmp(name, "BOSBASE", 7) == 0)
+        return 1;
+    /* LAVA volcanic terrain tiles (per-pixel hot-fissure mask in the shader
+       animates only glowing magma veins without tinting solid rock). */
+    if (SDL_strncasecmp(name, "LAVA", 4) == 0 && name[4] >= '0' && name[4] <= '9')
+        return 2;
+    return 0;
+}
+
 int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvTerrainAtlas *atlas)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
@@ -307,6 +332,8 @@ int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvT
         TvFlightVertex grid[TV_TERRAIN_SUBDIVISIONS + 1][TV_TERRAIN_SUBDIVISIONS + 1];
         float norm_shadow[TV_TERRAIN_SUBDIVISIONS + 1][TV_TERRAIN_SUBDIVISIONS + 1][4];
         const unsigned tex = terrain->tiles[z * TV_MAP_SIZE + x];
+        const int liquid = use_array ? terrain_liquid_kind(terrain, tex) : 0;
+        const float liquid_offset = liquid == 1 ? 2.0f : (liquid == 2 ? 4.0f : 0.0f);
         int local_column = 0, local_row = 0;
         float split_width = 0, split_height = 0;
         if (use_array) {
@@ -347,7 +374,7 @@ int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvT
                 norm_shadow[j][k][0] = nx * inv_len;
                 norm_shadow[j][k][1] = ny * inv_len;
                 norm_shadow[j][k][2] = nz * inv_len;
-                norm_shadow[j][k][3] = vis;
+                norm_shadow[j][k][3] = vis + liquid_offset;
             }
         for (unsigned j = 0; j < TV_TERRAIN_SUBDIVISIONS; ++j)
             for (unsigned k = 0; k < TV_TERRAIN_SUBDIVISIONS; ++k) {
