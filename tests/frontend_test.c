@@ -413,10 +413,14 @@ static int level_selection_tests(void)
     TvFrontend f;
     tv_frontend_init(&f, &objects);
     f.screen = TV_FRONT_PLAY;
+    /* Without game or test_campaign: 0=New Game, 1=Load Game, 2=Back. */
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     f.test_campaign = &campaign;
     key(&f, SDLK_RETURN);
+    /* With test_campaign, no game: 0=New Game, 1=Load Game, 2=Level Selection, 3=Back. */
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_LEVELS);
     key(&f, SDLK_LEFT);
@@ -439,11 +443,49 @@ static int level_selection_tests(void)
     CHECK(f.screen == TV_FRONT_STORY && f.has_game && f.selected_level == 1);
     f.held_mouse = 0;
     f.screen = TV_FRONT_PLAY;
-    f.selection = 2;
+    /* With game + test_campaign: 0=New, 1=Resume, 2=Save, 3=Load, 4=Level Selection, 5=Back. */
+    f.selection = 4;
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_LEVELS);
     key(&f, SDLK_ESCAPE);
     CHECK(f.screen == TV_FRONT_PLAY && f.has_game);
+    return 0;
+}
+
+static int save_load_frontend_tests(void)
+{
+    TvObjects objects = {0};
+    TvFrontend f;
+    char dir[] = "/tmp/tv_front_save_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    tv_frontend_init(&f, &objects);
+    tv_frontend_set_save_dirs(&f, dir, NULL);
+    f.has_game = 1;
+    f.screen = TV_FRONT_PLAY;
+    f.selection = 2; /* SAVE GAME */
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_SAVE && !f.save_editing);
+    key(&f, SDLK_DOWN);
+    CHECK(f.selection == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.save_editing);
+    text_input(&f, "Test Save");
+    CHECK(!strcmp(f.save_description, "Test Save"));
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SAVE_GAME && f.save_slot == 1 && !f.save_editing);
+    /* Write a real save file in slot 1, open LOAD, verify selection & delete prompt. */
+    TvSaveState state = {.info = {.occupied = 1, .pilot_name = "Ace", .description = "Test Save",
+                                  .vox_file = "share.vox", .planet = 1, .stage = 1},
+                         .shields = 65535};
+    char path[1024];
+    tv_savegame_slot_path(dir, 1, path, sizeof(path));
+    CHECK(tv_savegame_write_file(path, &state));
+    tv_frontend_open_load(&f, TV_FRONT_FLIGHT);
+    CHECK(f.screen == TV_FRONT_LOAD && f.selection == 1 && f.save_slots[1].occupied);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_LOAD_GAME && f.save_slot == 1);
+    key(&f, SDLK_DELETE);
+    CHECK(f.save_confirm_delete);
+    key(&f, SDLK_Y);
+    CHECK(!f.save_confirm_delete && !f.save_slots[1].occupied);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
+    rmdir(dir);
     return 0;
 }
 
@@ -668,6 +710,7 @@ int main(int argc, char **argv)
 #endif
     CHECK(!state_tests());
     CHECK(!level_selection_tests());
+    CHECK(!save_load_frontend_tests());
     if (argc > 1) {
         CHECK(SDL_Init(SDL_INIT_VIDEO));
         CHECK(!render_size(1024, 768, vulkan, NULL));

@@ -34,6 +34,7 @@
 #include "render_check.h"
 #include "install.h"
 #include "campaign.h"
+#include "savegame.h"
 #include "movie.h"
 
 #include <SDL3/SDL.h>
@@ -44,6 +45,28 @@
 #include <string.h>
 
 enum { WIDTH = 1024, HEIGHT = 768 };
+
+/* Reads the .MOD music filename from line 15 of a .LVL descriptor so saved
+   games populate DOS GAME.EXE's 0x836b0 music slot cleanly. */
+static void read_level_music(const char *pod_path, const char *level_name,
+                             char *out, size_t out_size)
+{
+    TvPod pod = {0};
+    TextFile text = {0};
+    char res_name[33], line[128];
+    int i;
+    out[0] = '\0';
+    if (!pod_path || !level_name || !tv_resource_name(res_name, "LEVELS\\", level_name)) return;
+    if (!tv_pod_read(pod_path, &pod)) return;
+    if (tv_read_text(pod_path, &pod, res_name, &text)) {
+        for (i = 0; i < 15; ++i) {
+            if (!tv_next_line(&text, line, sizeof(line))) { line[0] = '\0'; break; }
+        }
+        if (line[0]) SDL_strlcpy(out, line, out_size);
+        free(text.data);
+    }
+    tv_pod_free(&pod);
+}
 
 /* The last path separator of a string, for either separator style. */
 static const char *last_separator(const char *path)
@@ -339,6 +362,11 @@ int tv_game_run(int argc, char **argv)
     int saved_sound = 100, saved_music = 100, saved_fullscreen = 1;
     char previous_briefing[64] = "";
     char *startup_path = NULL;
+    char save_dir[512] = "";
+    char save_fallback_dir[512] = "";
+    int last_save_slot = -1;
+    TvSaveState pending_load = {0};
+    int has_pending_load = 0;
     int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
     int pilot_enabled = 0;
@@ -600,9 +628,24 @@ int tv_game_run(int argc, char **argv)
         slash = last_separator(directory);
         if (slash) slash[1] = 0;
         else directory[0] = 0;
+        SDL_strlcpy(save_fallback_dir, directory, sizeof(save_fallback_dir));
         i = tv_campaign_load(directory, &campaign);
         SDL_free(directory);
         if (!i) goto done;
+        {
+            const char *env_save = SDL_getenv("TV_SAVE_DIR");
+            if (env_save && *env_save) {
+                SDL_strlcpy(save_dir, env_save, sizeof(save_dir));
+            } else {
+                char *pref = SDL_GetPrefPath("Velocitor", "Velocitor");
+                if (pref) {
+                    SDL_strlcpy(save_dir, pref, sizeof(save_dir));
+                    SDL_free(pref);
+                } else {
+                    SDL_strlcpy(save_dir, save_fallback_dir, sizeof(save_dir));
+                }
+            }
+        }
 #ifdef TV_FLIGHT_CHECK
         if (pilot_level) {
             int found = 0;
@@ -674,6 +717,8 @@ load_level:
     front.music_volume = saved_music;
     front.fullscreen = saved_fullscreen;
     front.has_next = tv_campaign_has_next(&campaign);
+    tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
+    front.last_save_slot = last_save_slot;
     if (!tv_route_init(&route, &mission)) goto done;
     hud_state.waypoint = route.waypoint;
     if (!mission.waypoint_count || mission.waypoints[0].type != 6)
@@ -716,6 +761,8 @@ load_level:
         front.music_volume = saved_music;
         front.fullscreen = saved_fullscreen;
         front.has_next = tv_campaign_has_next(&campaign);
+        tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
+        front.last_save_slot = last_save_slot;
         loading_level = 0;
     }
     menu_started = 1;
@@ -1007,7 +1054,8 @@ load_level:
         && front.briefing_model[0] && !tv_model_scene_load_briefing(models, startup_path, path, renderer, terrain,
                                          front.briefing_model, front.briefing_texture)) goto done;
     if (frontend_enabled && load_reason) {
-        tv_frontend_begin_level(&front, load_reason != 2 || SDL_strcasecmp(previous_briefing, front.briefing_file));
+        tv_frontend_begin_level(&front, load_reason != 5
+            && (load_reason != 2 || SDL_strcasecmp(previous_briefing, front.briefing_file)));
         if (audio) {
             tv_audio_stop_effects(audio);
             if (!no_music && !tv_audio_start_music(audio, path, level_name)) goto done;
@@ -1409,6 +1457,22 @@ load_level:
     }
     if ((!check_tunnel && !check_afterburner && !check_performance) || check_cinematics)
         tv_cinematic_arrive(&cinema, &camera, terrain);
+    if (has_pending_load) {
+        if (!tv_savegame_apply(&pending_load, &camera, &speed, &third_person, &health,
+                               &weapon, &afterburner, &route, &mission, &objects,
+                               fighters, tanks, &surface_pickups, pickup_radii,
+                               terrain, found_tunnels, tunnel_count, &tunnels_found))
+            goto done;
+        if (test_mode) afterburner.unlimited = 1;
+        actual_speed = speed;
+        hud_state.waypoint = route.waypoint;
+        world_space = TV_SPACE_SURFACE;
+        cinema.phase = TV_CINEMATIC_FLIGHT;
+        status_notice = "GAME LOADED";
+        status_notice_time = 2.0;
+        has_pending_load = 0;
+        load_reason = 0;
+    }
     if (check_boss) {
         while (route.waypoint < mission.waypoint_count && mission.waypoints[route.waypoint].type != 5)
             ++route.waypoint;
@@ -1459,7 +1523,9 @@ run_loop:
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
         }
         if (dt > 0.1) dt = 0.1;
-        int entering_text = frontend_enabled && front.screen == TV_FRONT_PILOT && front.selection < 2;
+        int entering_text = frontend_enabled
+            && ((front.screen == TV_FRONT_PILOT && front.selection < 2)
+                || (front.screen == TV_FRONT_SAVE && front.save_editing));
         if (entering_text != SDL_TextInputActive(window)
             && !(entering_text ? SDL_StartTextInput(window) : SDL_StopTextInput(window))) {
             fprintf(stderr, "Cannot change pilot text input: %s\n", SDL_GetError()); goto done;
@@ -1748,6 +1814,8 @@ run_loop:
             } else if (frontend_stage == 39 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; frontend_stage = 29;
             } else if (frontend_stage == 29 && front.screen == TV_FRONT_PLAY) {
+                /* Resume Game (1) -> Save (2) -> Load (3) -> Level Selection (4). */
+                if (!frontend_check_key(SDLK_DOWN) || !frontend_check_key(SDLK_DOWN)) goto done;
                 key = SDLK_DOWN; ++frontend_stage;
             } else if (frontend_stage == 30 && front.screen == TV_FRONT_PLAY) {
                 key = SDLK_RETURN; ++frontend_stage;
@@ -1859,6 +1927,55 @@ run_loop:
                 if (action == TV_FRONT_NEXT_LEVEL) frontend_new_game = 2;
                 if (action == TV_FRONT_SELECT_LEVEL && test_mode) frontend_new_game = 3;
                 if (action == TV_FRONT_RETRY_LEVEL) frontend_new_game = 4;
+                if (action == TV_FRONT_SAVE_GAME) {
+                    if (tunnel.active || world_space == TV_SPACE_CAVE) {
+                        SDL_strlcpy(front.save_error, "CANNOT SAVE IN TUNNEL!", sizeof(front.save_error));
+                    } else {
+                        TvSaveState snap;
+                        char save_path[1024], level_music[40];
+                        read_level_music(path, level_name, level_music, sizeof(level_music));
+                        tv_savegame_capture(&snap, &campaign, profile.name, profile.callsign,
+                                            front.save_description, profile.difficulty,
+                                            &camera, speed, third_person, &health, &weapon,
+                                            &afterburner, &route, &objects, fighters, tanks,
+                                            &surface_pickups, found_tunnels, tunnel_count,
+                                            level_music);
+                        tv_savegame_slot_path(save_dir, front.save_slot, save_path, sizeof(save_path));
+                        if (tv_savegame_write_file(save_path, &snap)) {
+                            last_save_slot = front.save_slot;
+                            front.last_save_slot = last_save_slot;
+                            tv_frontend_refresh_saves(&front);
+                            if (front.save_parent == TV_FRONT_FLIGHT) {
+                                front.screen = TV_FRONT_FLIGHT;
+                                flight_controls = (TvFlightControls){0};
+                                accumulator = 0;
+                                status_notice = "GAME SAVED";
+                                status_notice_time = 2.0;
+                            } else {
+                                front.screen = TV_FRONT_PLAY;
+                                front.selection = 1;
+                            }
+                        } else {
+                            SDL_strlcpy(front.save_error, "UNABLE TO WRITE SAVE FILE!", sizeof(front.save_error));
+                        }
+                    }
+                }
+                if (action == TV_FRONT_LOAD_GAME) {
+                    char save_path[1024];
+                    if (tv_savegame_resolve_read(save_dir, save_fallback_dir, front.save_slot,
+                                                 save_path, sizeof(save_path))
+                        && tv_savegame_read_file(save_path, &pending_load)
+                        && pending_load.info.episode < 3
+                        && pending_load.info.level_index >= 0
+                        && (size_t)pending_load.info.level_index < campaign.episodes[pending_load.info.episode].entry_count) {
+                        last_save_slot = front.save_slot;
+                        front.last_save_slot = last_save_slot;
+                        has_pending_load = 1;
+                        frontend_new_game = 5;
+                    } else {
+                        SDL_strlcpy(front.save_error, "UNABLE TO LOAD SAVE FILE!", sizeof(front.save_error));
+                    }
+                }
                 if (action == TV_FRONT_RESUME) {
                     cinematic_skip_key = front.held_key;
                     flight_controls = (TvFlightControls){0};
@@ -1937,6 +2054,65 @@ run_loop:
                 accumulator = 0;
                 continue;
             }
+            /* Original DOS GAME.EXE hotkeys: F2 = Save Game, F3 = Restore Game,
+               F6 = Quick Save (blocked inside tunnels/caves). */
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F2) {
+                if (tunnel.active || world_space == TV_SPACE_CAVE) {
+                    status_notice = "CANNOT SAVE IN TUNNEL!";
+                    status_notice_time = 2.0;
+                } else {
+                    front.save_in_tunnel = 0;
+                    tv_frontend_open_save(&front, TV_FRONT_FLIGHT);
+                    front.held_key = SDLK_F2;
+                    flight_controls = (TvFlightControls){0};
+                    accumulator = 0;
+                }
+                continue;
+            }
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F3) {
+                tv_frontend_open_load(&front, TV_FRONT_FLIGHT);
+                front.held_key = SDLK_F3;
+                flight_controls = (TvFlightControls){0};
+                accumulator = 0;
+                continue;
+            }
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F6) {
+                if (tunnel.active || world_space == TV_SPACE_CAVE) {
+                    status_notice = "CANNOT SAVE IN TUNNEL!";
+                    status_notice_time = 2.0;
+                } else if (last_save_slot >= 0 && last_save_slot < TV_SAVE_SLOTS) {
+                    TvSaveSlotInfo existing = {0};
+                    TvSaveState snap;
+                    char save_path[1024], level_music[40];
+                    const char *desc = "QUICKSAVE";
+                    if (tv_savegame_resolve_read(save_dir, save_fallback_dir, last_save_slot,
+                                                 save_path, sizeof(save_path))
+                        && tv_savegame_read_header(save_path, &existing)
+                        && existing.description[0])
+                        desc = existing.description;
+                    read_level_music(path, level_name, level_music, sizeof(level_music));
+                    tv_savegame_capture(&snap, &campaign, profile.name, profile.callsign,
+                                        desc, profile.difficulty, &camera, speed, third_person,
+                                        &health, &weapon, &afterburner, &route, &objects,
+                                        fighters, tanks, &surface_pickups, found_tunnels,
+                                        tunnel_count, level_music);
+                    tv_savegame_slot_path(save_dir, last_save_slot, save_path, sizeof(save_path));
+                    status_notice = tv_savegame_write_file(save_path, &snap)
+                        ? "QUICK SAVED" : "SAVE FAILED";
+                    status_notice_time = 2.0;
+                    tv_frontend_refresh_saves(&front);
+                } else {
+                    front.save_in_tunnel = 0;
+                    tv_frontend_open_save(&front, TV_FRONT_FLIGHT);
+                    front.held_key = SDLK_F6;
+                    flight_controls = (TvFlightControls){0};
+                    accumulator = 0;
+                }
+                continue;
+            }
             /* F7, F8 and F9 are three independent diagnostic switches: the
                terrain heights, the slope UV correction and the GPU terrain
                buffer. The buffer holds heights and texture coordinates, so
@@ -1979,6 +2155,7 @@ run_loop:
             }
             if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key == SDLK_ESCAPE) {
+                front.save_in_tunnel = tunnel.active || world_space == TV_SPACE_CAVE;
                 tv_frontend_return(&front);
                 front.held_key = SDLK_ESCAPE;
                 continue;
@@ -2022,6 +2199,14 @@ run_loop:
                 campaign.episode = front.selected_episode;
                 campaign.level = front.selected_level;
             }
+            if (load_reason == 5) {
+                profile.episode = pending_load.info.episode;
+                profile.difficulty = pending_load.difficulty;
+                SDL_strlcpy(profile.name, pending_load.info.pilot_name, sizeof(profile.name));
+                SDL_strlcpy(profile.callsign, pending_load.info.callsign, sizeof(profile.callsign));
+                campaign.episode = pending_load.info.episode;
+                campaign.level = (size_t)pending_load.info.level_index;
+            }
             SDL_strlcpy(previous_briefing, front.briefing_file, sizeof(previous_briefing));
             level_name = tv_campaign_current(&campaign)->level_name;
             flight_controls = (TvFlightControls){0};
@@ -2044,6 +2229,9 @@ run_loop:
             int menu_music = front.screen <= TV_FRONT_RESTART || front.screen == TV_FRONT_LEVEL_ERROR
                 || front.screen == TV_FRONT_GAME_OVER || front.screen >= TV_FRONT_EPISODES;
             if (front.screen == TV_FRONT_CONTROLS && front.controls_parent == TV_FRONT_FLIGHT)
+                menu_music = 0;
+            if ((front.screen == TV_FRONT_SAVE || front.screen == TV_FRONT_LOAD)
+                && front.save_parent == TV_FRONT_FLIGHT)
                 menu_music = 0;
             if (audio) {
                 tv_audio_pause_effects(audio, front.screen != TV_FRONT_FLIGHT);

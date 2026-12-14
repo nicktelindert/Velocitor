@@ -587,7 +587,7 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
         "THROTTLE DOWN : S",
         "SELECT WEAPON : 1 - 7",
         "CAMERA / CROSSHAIR : C / X",
-        "NEXT NAV POINT : N"};
+        "SAVE / LOAD / QUICK : F2 / F3 / F6"};
     const int count = (int)(sizeof(lines) / sizeof(*lines));
     const float scale = .34f, gap = (FONT_HEIGHT + 6) * scale;
     float y;
@@ -815,6 +815,98 @@ static int credits_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
     return credits_overlay(f, r, width, height);
 }
 
+/* One left-aligned bitmap-font line inside the SAVESC cockpit monitor,
+   shrinking horizontally if needed to fit max_w in 320x200 space. */
+static int monitor_line_left(TvFrontend *f, SDL_Renderer *r, int width, int height,
+                             float x, float y, float max_w, float scale,
+                             const char *text, SDL_Color color)
+{
+    float sx, sy, x0, y0;
+    int text_width = 0;
+    SDL_Texture *line;
+    if (!text || !text[0]) return 1;
+    line = menu_line(f, r, text, 0, color, &text_width);
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (line) {
+        float fit = (text_width * scale > max_w && text_width > 0) ? (max_w / text_width) : scale;
+        return SDL_RenderTexture(r, line, NULL, &(SDL_FRect){
+            x0 + x * sx, y0 + y * sy, text_width * fit * sx, (FONT_HEIGHT + 2) * fit * sy});
+    }
+    return label(r, x0 + x * sx, y0 + y * sy, scale * 3 * sx, text, color);
+}
+
+/* Original 8-slot Save / Restore Game screen inside the SAVESC.RAW monitor. */
+static int save_load_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
+{
+    const char *title = f->screen == TV_FRONT_SAVE ? "SAVE GAME" : "RESTORE GAME";
+    const float col_name = TV_MONITOR_X + 8.0f;
+    const float col_desc = TV_MONITOR_X + 78.0f;
+    const float col_stage = TV_MONITOR_X + 216.0f;
+    const float header_y = TV_MONITOR_Y + 17.0f;
+    const float row_top = TV_MONITOR_Y + 29.0f;
+    const float row_gap = 9.0f;
+    const float row_scale = 0.28f;
+    const char *hint;
+    SDL_Color hint_color;
+    int i, ok;
+    if (!monitor_screen(f, r, width, height)) return 0;
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    ok = monitor_line_centered(f, r, width, height, TV_MONITOR_Y + 4.0f, 0.40f, title, orange)
+      && monitor_line_left(f, r, width, height, col_name, header_y, 66.0f, 0.27f, "NAME", dim_green)
+      && monitor_line_left(f, r, width, height, col_desc, header_y, 134.0f, 0.27f, "DESCRIPTION", dim_green)
+      && monitor_line_left(f, r, width, height, col_stage, header_y, 44.0f, 0.27f, "STAGE", dim_green);
+    for (i = 0; ok && i < TV_SAVE_SLOTS; ++i) {
+        const TvSaveSlotInfo *slot = &f->save_slots[i];
+        int selected = i == f->selection;
+        int editing = selected && f->screen == TV_FRONT_SAVE && f->save_editing;
+        SDL_Color color = editing ? orange : (selected ? green : (slot->occupied ? white : dim_green));
+        float y = row_top + i * row_gap;
+        char name_buf[32], desc_buf[32], stage_buf[24];
+        if (editing) {
+            SDL_strlcpy(name_buf, f->profile.name[0] ? f->profile.name : "PILOT", sizeof(name_buf));
+            snprintf(desc_buf, sizeof(desc_buf), "%s_", f->save_description);
+            if (slot->occupied)
+                snprintf(stage_buf, sizeof(stage_buf), "(%d-%d)", slot->planet, slot->stage);
+            else
+                SDL_strlcpy(stage_buf, "", sizeof(stage_buf));
+        } else if (slot->occupied) {
+            SDL_strlcpy(name_buf, slot->pilot_name[0] ? slot->pilot_name : "PILOT", sizeof(name_buf));
+            SDL_strlcpy(desc_buf, slot->description[0] ? slot->description : "- NO DESCRIPTION -",
+                        sizeof(desc_buf));
+            snprintf(stage_buf, sizeof(stage_buf), "(%d-%d)", slot->planet, slot->stage);
+        } else {
+            SDL_strlcpy(name_buf, "- EMPTY -", sizeof(name_buf));
+            desc_buf[0] = '\0';
+            stage_buf[0] = '\0';
+        }
+        uppercase(name_buf);
+        uppercase(desc_buf);
+        ok = monitor_line_left(f, r, width, height, col_name, y, 66.0f, row_scale, name_buf, color)
+          && monitor_line_left(f, r, width, height, col_desc, y, 134.0f, row_scale, desc_buf, color)
+          && monitor_line_left(f, r, width, height, col_stage, y, 44.0f, row_scale, stage_buf, color);
+    }
+    if (f->save_confirm_delete) {
+        hint = "DELETE THIS SLOT (Y/N) ?";
+        hint_color = orange;
+    } else if (f->screen == TV_FRONT_SAVE && f->save_editing) {
+        hint = "ENTER: SAVE   ESC: CANCEL";
+        hint_color = green;
+    } else if (f->save_error[0]) {
+        hint = f->save_error;
+        hint_color = orange;
+    } else {
+        hint = f->screen == TV_FRONT_SAVE
+            ? "ENTER: SAVE   DEL: ERASE   ESC: BACK"
+            : "ENTER: LOAD   DEL: ERASE   ESC: BACK";
+        hint_color = dim_green;
+    }
+    if (ok)
+        ok = monitor_line_centered(f, r, width, height, TV_MONITOR_Y + TV_MONITOR_H - 11.0f,
+                                   0.26f, hint, hint_color);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    return ok;
+}
+
 static int cockpit_select_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     static const char *const episodes[] = {"Episode One: Tactical Strike",
@@ -890,6 +982,8 @@ static int menu_content(const TvFrontend *f, char option[10][96], const char *it
         *title = "PLAY GAME";
         items[count++] = "NEW GAME";
         if (f->has_game) items[count++] = "RESUME GAME";
+        if (f->has_game) items[count++] = "SAVE GAME";
+        items[count++] = "LOAD GAME";
         if (f->test_campaign) items[count++] = "LEVEL SELECTION";
         items[count++] = "BACK";
         return count;
@@ -986,6 +1080,8 @@ static int draw_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     case TV_FRONT_CREDITS: return credits_screen(f, r, width, height);
     case TV_FRONT_EPISODES: case TV_FRONT_DIFFICULTY:
         return cockpit_select_screen(f, r, width, height);
+    case TV_FRONT_SAVE: case TV_FRONT_LOAD:
+        return save_load_screen(f, r, width, height);
     case TV_FRONT_STORY: case TV_FRONT_CLOSING: case TV_FRONT_BRIEFING:
     case TV_FRONT_TACTICAL: case TV_FRONT_DEBRIEF:
         return cockpit_text(f, r, width, height, preview, context);

@@ -65,12 +65,56 @@ static void load_version(TvFrontend *f)
     fclose(file);
 }
 
+void tv_frontend_set_save_dirs(TvFrontend *f, const char *primary_dir, const char *fallback_dir)
+{
+    SDL_strlcpy(f->save_dir, primary_dir ? primary_dir : "", sizeof(f->save_dir));
+    SDL_strlcpy(f->save_fallback_dir, fallback_dir ? fallback_dir : "", sizeof(f->save_fallback_dir));
+}
+
+void tv_frontend_refresh_saves(TvFrontend *f)
+{
+    tv_savegame_list(f->save_dir, f->save_fallback_dir, f->save_slots);
+}
+
+void tv_frontend_open_save(TvFrontend *f, TvFrontendScreen parent)
+{
+    f->save_parent = parent;
+    f->save_editing = 0;
+    f->save_confirm_delete = 0;
+    f->save_error[0] = '\0';
+    tv_frontend_refresh_saves(f);
+    screen(f, TV_FRONT_SAVE);
+    if (f->last_save_slot >= 0 && f->last_save_slot < TV_SAVE_SLOTS)
+        f->selection = f->last_save_slot;
+}
+
+void tv_frontend_open_load(TvFrontend *f, TvFrontendScreen parent)
+{
+    f->save_parent = parent;
+    f->save_editing = 0;
+    f->save_confirm_delete = 0;
+    f->save_error[0] = '\0';
+    tv_frontend_refresh_saves(f);
+    screen(f, TV_FRONT_LOAD);
+    if (f->last_save_slot >= 0 && f->last_save_slot < TV_SAVE_SLOTS
+        && f->save_slots[f->last_save_slot].occupied) {
+        f->selection = f->last_save_slot;
+    } else {
+        for (int i = 0; i < TV_SAVE_SLOTS; ++i) {
+            if (f->save_slots[i].occupied) {
+                f->selection = i;
+                break;
+            }
+        }
+    }
+}
+
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
         .sound_volume = 100, .music_volume = 100, .fullscreen = 1,
         .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0,
-        .raytracing_mode = 0};
+        .raytracing_mode = 0, .last_save_slot = -1};
     load_version(f);
 }
 
@@ -213,7 +257,8 @@ static int item_count(const TvFrontend *f)
 {
     switch (f->screen) {
     case TV_FRONT_MAIN: return 5;
-    case TV_FRONT_PLAY: return (f->has_game ? 3 : 2) + (f->test_campaign != NULL);
+    case TV_FRONT_PLAY: return (f->has_game ? 5 : 3) + (f->test_campaign != NULL);
+    case TV_FRONT_SAVE: case TV_FRONT_LOAD: return TV_SAVE_SLOTS;
     case TV_FRONT_GAME_OVER: return 2;
     case TV_FRONT_EPISODES: return 3;
     case TV_FRONT_PILOT: return 2;
@@ -333,20 +378,64 @@ static TvFrontendAction choose(TvFrontend *f)
     case TV_FRONT_HELP:
         screen(f, TV_FRONT_MAIN);
         break;
-    case TV_FRONT_PLAY:
-        if (!f->selection) {
+    case TV_FRONT_PLAY: {
+        int slot = 0;
+        if (f->selection == slot++) {
             if (f->has_game) {
                 screen(f, TV_FRONT_RESTART);
                 f->selection = 1;
             } else return new_game(f);
-        } else if (f->has_game && f->selection == 1) {
+            break;
+        }
+        if (f->has_game && f->selection == slot++) {
             screen(f, TV_FRONT_FLIGHT);
             return TV_FRONT_RESUME;
-        } else if (f->test_campaign && f->selection == (f->has_game ? 2 : 1)) {
+        }
+        if (f->has_game && f->selection == slot++) {
+            tv_frontend_open_save(f, TV_FRONT_PLAY);
+            if (f->save_in_tunnel)
+                SDL_strlcpy(f->save_error, "CANNOT SAVE IN TUNNEL!", sizeof(f->save_error));
+            break;
+        }
+        if (f->selection == slot++) {
+            tv_frontend_open_load(f, TV_FRONT_PLAY);
+            break;
+        }
+        if (f->test_campaign && f->selection == slot++) {
             f->selected_episode = f->test_campaign->episode;
             f->selected_level = f->test_campaign->level;
             screen(f, TV_FRONT_LEVELS);
-        } else screen(f, TV_FRONT_MAIN);
+            break;
+        }
+        screen(f, TV_FRONT_MAIN);
+        break;
+    }
+    case TV_FRONT_SAVE:
+        if (f->save_in_tunnel) {
+            SDL_strlcpy(f->save_error, "CANNOT SAVE IN TUNNEL!", sizeof(f->save_error));
+            break;
+        }
+        if (!f->save_editing) {
+            f->save_editing = 1;
+            f->save_error[0] = '\0';
+            if (f->save_slots[f->selection].occupied)
+                SDL_strlcpy(f->save_description, f->save_slots[f->selection].description,
+                            sizeof(f->save_description));
+            else
+                f->save_description[0] = '\0';
+        } else {
+            f->save_slot = f->selection;
+            f->last_save_slot = f->selection;
+            f->save_editing = 0;
+            return TV_FRONT_SAVE_GAME;
+        }
+        break;
+    case TV_FRONT_LOAD:
+        if (f->save_slots[f->selection].occupied) {
+            f->save_slot = f->selection;
+            f->last_save_slot = f->selection;
+            return TV_FRONT_LOAD_GAME;
+        }
         break;
     case TV_FRONT_LEVELS:
         if (f->selection < 2) change_level(f, 1);
@@ -418,6 +507,15 @@ static TvFrontendAction escape(TvFrontend *f)
     case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL:
         screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
     case TV_FRONT_CONTROLS: return close_controls(f);
+    case TV_FRONT_SAVE:
+        if (f->save_confirm_delete) { f->save_confirm_delete = 0; break; }
+        if (f->save_editing) { f->save_editing = 0; break; }
+        screen(f, f->save_parent);
+        return f->screen == TV_FRONT_FLIGHT ? TV_FRONT_RESUME : TV_FRONT_NONE;
+    case TV_FRONT_LOAD:
+        if (f->save_confirm_delete) { f->save_confirm_delete = 0; break; }
+        screen(f, f->save_parent);
+        return f->screen == TV_FRONT_FLIGHT ? TV_FRONT_RESUME : TV_FRONT_NONE;
     case TV_FRONT_HELP: screen(f, TV_FRONT_MAIN); break;
     case TV_FRONT_RESTART: case TV_FRONT_LEVELS: screen(f, TV_FRONT_PLAY); break;
     default: screen(f, TV_FRONT_MAIN); break;
@@ -441,6 +539,17 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         SDL_strlcpy(field + used, e->text.text, sizeof(f->draft.name) - used);
         return TV_FRONT_NONE;
     }
+    if (f->screen == TV_FRONT_SAVE && f->save_editing && e->type == SDL_EVENT_TEXT_INPUT) {
+        for (const unsigned char *p = (const unsigned char *)e->text.text; *p; ++p) {
+            if (*p < 32 || *p > 126) continue;
+            size_t used = strlen(f->save_description);
+            if (used + 1 < sizeof(f->save_description)) {
+                f->save_description[used] = (char)*p;
+                f->save_description[used + 1] = '\0';
+            }
+        }
+        return TV_FRONT_NONE;
+    }
     if (e->type == SDL_EVENT_KEY_UP && e->key.key == f->held_key) {
         f->held_key = SDLK_UNKNOWN;
         return TV_FRONT_NONE;
@@ -449,6 +558,10 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         f->held_mouse = 0;
         return TV_FRONT_NONE;
     }
+    if ((f->screen == TV_FRONT_SAVE || f->screen == TV_FRONT_LOAD)
+        && (f->save_editing || f->save_confirm_delete)
+        && (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN))
+        return TV_FRONT_NONE;
     if (e->type == SDL_EVENT_MOUSE_MOTION && count) {
         int i;
         SDL_FPoint point = {(float)e->motion.x, (float)e->motion.y};
@@ -485,6 +598,29 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         return TV_FRONT_NONE;
     }
     if (key == SDLK_ESCAPE) return escape(f);
+    if ((f->screen == TV_FRONT_SAVE || f->screen == TV_FRONT_LOAD) && f->save_confirm_delete) {
+        if (key == SDLK_Y) {
+            tv_savegame_delete(f->save_dir, f->save_fallback_dir, f->selection);
+            tv_frontend_refresh_saves(f);
+            f->save_confirm_delete = 0;
+        } else if (key == SDLK_N) {
+            f->save_confirm_delete = 0;
+        }
+        return TV_FRONT_NONE;
+    }
+    if (f->screen == TV_FRONT_SAVE && f->save_editing) {
+        if (key == SDLK_BACKSPACE) {
+            size_t length = strlen(f->save_description);
+            if (length) f->save_description[length - 1] = '\0';
+        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+            return choose(f);
+        }
+        return TV_FRONT_NONE;
+    }
+    if ((f->screen == TV_FRONT_SAVE || f->screen == TV_FRONT_LOAD) && key == SDLK_DELETE) {
+        if (f->save_slots[f->selection].occupied) f->save_confirm_delete = 1;
+        return TV_FRONT_NONE;
+    }
     if ((key == SDLK_Y || key == SDLK_N)
                && (f->screen == TV_FRONT_RETURN || f->screen == TV_FRONT_QUIT
                    || f->screen == TV_FRONT_RESTART)) {
@@ -506,7 +642,9 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
     } else if (f->screen == TV_FRONT_BRIEFING && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
         f->scroll = fmax(0, fmin(briefing_height(f) - 120,
                         f->scroll + (key == SDLK_PAGEUP ? -180 : 180)));
-    } else if (key == SDLK_RETURN || (key == SDLK_SPACE && (f->screen != TV_FRONT_PILOT || f->selection == 2))
+    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER
+               || (key == SDLK_SPACE && (f->screen != TV_FRONT_PILOT || f->selection == 2)
+                   && f->screen != TV_FRONT_SAVE && f->screen != TV_FRONT_LOAD)
                || (key == SDLK_F1 && (f->screen == TV_FRONT_BRIEFING || f->screen == TV_FRONT_TACTICAL))) {
         return choose(f);
     }

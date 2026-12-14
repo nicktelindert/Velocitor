@@ -124,7 +124,7 @@ target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
-    src/TV/gameplay/flight.c src/TV/render/terrain_atlas.c)
+    src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
 target_link_libraries(tvgame PUBLIC photex_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
@@ -172,6 +172,9 @@ add_test(NAME model_test COMMAND model_test)
 add_executable(campaign_test tests/campaign_test.c)
 target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
+add_executable(savegame_test tests/savegame_test.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/gameplay/tank.c src/TV/gameplay/cave.c)
+target_link_libraries(savegame_test PRIVATE tvgame PkgConfig::SDL3 ${TV_LIBM})
+add_test(NAME savegame_test COMMAND savegame_test)
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c)
