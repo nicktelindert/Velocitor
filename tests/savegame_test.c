@@ -1,4 +1,5 @@
 #include "savegame.h"
+#include "scores.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -224,6 +225,46 @@ static int test_synthetic_dos_save_and_fallback(const char *primary, const char 
     return 0;
 }
 
+static int test_score_table_dos_format(const char *primary, const char *fallback)
+{
+    TvScoreTable table;
+    tv_scores_load(primary, fallback, &table);
+    CHECK(!strcmp(table.entries[0].callsign, "Ice Man") && table.entries[0].score == 5);
+    CHECK(!strcmp(table.entries[4].callsign, "Wolverine") && table.entries[4].score == 1);
+    CHECK(tv_scores_compute(12, 8, 3) == 17);
+
+    /* New #1 high score shifts existing entries down. */
+    CHECK(tv_scores_submit(&table, "Ace Pilot", "Viper", 12, 8, 3) == 0);
+    CHECK(!strcmp(table.entries[0].callsign, "Viper") && table.entries[0].score == 17);
+    CHECK(!strcmp(table.entries[1].callsign, "Ice Man") && table.entries[1].score == 5);
+    SDL_strlcpy(table.wisdom, "Fly fast!", sizeof(table.wisdom));
+    CHECK(tv_scores_save(primary, &table));
+
+    /* Verify exact 310-byte DOS score.dat file size on disk. */
+    char path[1024];
+    tv_scores_path(primary, path, sizeof(path));
+    FILE *fp = fopen(path, "rb");
+    CHECK(fp != NULL);
+    unsigned char raw[TV_SCORE_FILE_SIZE + 8];
+    size_t got = fread(raw, 1, sizeof(raw), fp);
+    fclose(fp);
+    CHECK(got == TV_SCORE_FILE_SIZE);
+    CHECK(!strcmp((const char *)raw, "Fly fast!"));
+    CHECK(!strcmp((const char *)(raw + 30 + 0x14), "Viper"));
+    CHECK(read_le32(raw + 30 + 0x34) == 17);
+
+    /* Reload from disk and test middle-rank insertion + non-qualifying score. */
+    TvScoreTable reloaded;
+    tv_scores_load(primary, fallback, &reloaded);
+    CHECK(!strcmp(reloaded.wisdom, "Fly fast!"));
+    CHECK(!strcmp(reloaded.entries[0].callsign, "Viper") && reloaded.entries[0].score == 17);
+    CHECK(tv_scores_submit(&reloaded, "Beta", "Hawk", 5, 5, 2) == 1);
+    CHECK(reloaded.entries[1].score == 8 && !strcmp(reloaded.entries[2].callsign, "Ice Man"));
+    CHECK(tv_scores_submit(&reloaded, "Zero", "Newbie", 1, 0, 1) == -1);
+    remove(path);
+    return 0;
+}
+
 int main(void)
 {
     char primary[] = "/tmp/tv_save_primary_XXXXXX";
@@ -232,7 +273,8 @@ int main(void)
     CHECK(mkdtemp(fallback) != NULL);
 
     int failed = test_roundtrip_and_dos_offsets(primary)
-              || test_synthetic_dos_save_and_fallback(primary, fallback);
+              || test_synthetic_dos_save_and_fallback(primary, fallback)
+              || test_score_table_dos_format(primary, fallback);
 
     /* Clean up temporary test files & directories. */
     for (int i = 0; i < TV_SAVE_SLOTS; ++i) {

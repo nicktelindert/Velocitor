@@ -74,6 +74,7 @@ typedef struct {
     int above_clouds;
     int in_tunnel;
     int hud_mode;
+    int32_t total_air, total_ground, total_green;
     unsigned char found_tunnels[TV_SAVE_MAX_TUNNELS];
     char level_music[40];
     size_t object_count;

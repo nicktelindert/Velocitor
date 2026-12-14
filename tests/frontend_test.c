@@ -485,6 +485,22 @@ static int save_load_frontend_tests(void)
     key(&f, SDLK_Y);
     CHECK(!f.save_confirm_delete && !f.save_slots[1].occupied);
     CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
+    /* Scores/Credits menu flow: Main -> Scores (Top Aces) -> Credits -> Main. */
+    f.screen = TV_FRONT_MAIN;
+    f.selection = 3;
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_SCORES && f.scores_to_credits);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_CREDITS);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    /* New #1 high score opens Words of Wisdom -> saves -> Top Aces -> Main. */
+    SDL_strlcpy(f.profile.name, "Top Gun", sizeof(f.profile.name));
+    SDL_strlcpy(f.profile.callsign, "Maverick", sizeof(f.profile.callsign));
+    CHECK(tv_frontend_record_score(&f, 15, 10, 2) == 0 && f.screen == TV_FRONT_WISDOM);
+    text_input(&f, "Check six!");
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_SCORES);
+    CHECK(!strcmp(f.scores.wisdom, "Check six!") && !strcmp(f.scores.entries[0].callsign, "Maverick"));
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    tv_scores_path(dir, path, sizeof(path));
+    remove(path);
     rmdir(dir);
     return 0;
 }

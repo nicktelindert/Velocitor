@@ -5,6 +5,7 @@
 #include "campaign.h"
 #include "fighter.h"
 #include "savegame.h"
+#include "scores.h"
 #include <SDL3/SDL.h>
 
 typedef enum {
@@ -16,7 +17,7 @@ typedef enum {
     TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR,
     TV_FRONT_OUTRO, TV_FRONT_CLOSING, TV_FRONT_MISSION_COMPLETE, TV_FRONT_END_MOVIE, TV_FRONT_GAME_OVER,
     TV_FRONT_EPISODES, TV_FRONT_DIFFICULTY, TV_FRONT_PILOT,
-    TV_FRONT_SAVE, TV_FRONT_LOAD
+    TV_FRONT_SAVE, TV_FRONT_LOAD, TV_FRONT_SCORES, TV_FRONT_WISDOM
 } TvFrontendScreen;
 
 /* Picture slots loaded from STARTUP.POD by tv_frontend_load(). The seven
@@ -111,6 +112,11 @@ typedef struct {
     char save_dir[512];
     char save_fallback_dir[512];
     TvSaveSlotInfo save_slots[TV_SAVE_SLOTS];
+    /* Original Top Aces high-score table (score.dat) and Words of Wisdom. */
+    TvScoreTable scores;
+    int score_rank;
+    int scores_to_credits;
+    char wisdom_draft[TV_SCORE_WISDOM_SIZE];
 } TvFrontend;
 
 typedef int (*TvFrontendPreview)(void *context, SDL_Renderer *renderer,
@@ -129,6 +135,8 @@ void tv_frontend_set_save_dirs(TvFrontend *front, const char *primary_dir, const
 void tv_frontend_refresh_saves(TvFrontend *front);
 void tv_frontend_open_save(TvFrontend *front, TvFrontendScreen parent);
 void tv_frontend_open_load(TvFrontend *front, TvFrontendScreen parent);
+void tv_frontend_open_scores(TvFrontend *front, int to_credits);
+int tv_frontend_record_score(TvFrontend *front, int32_t air, int32_t ground, int32_t green);
 void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
 void tv_frontend_game_over(TvFrontend *front);
 TvFrontendAction tv_frontend_movie_done(TvFrontend *front);

@@ -40,6 +40,9 @@ enum {
     OFF_LEVEL_DESC     = 0x1e278, /* B26: 880 B (0x83544), music at +0x16c */
     OFF_LEVEL_MUSIC    = 0x1e278 + 0x16c,
     OFF_IN_TUNNEL      = 0x1e5fc, /* B28: 4 B (0x4d48) */
+    OFF_TOTAL_AIR      = 0x1e600, /* B29: 4 B (0x1cee4) */
+    OFF_TOTAL_GROUND   = 0x1e604, /* B30: 4 B (0x1cef0) */
+    OFF_TOTAL_GREEN    = 0x1e608, /* B31: 4 B (0x1cee0) */
     OFF_FOUND_TUNNELS  = 0x1e618, /* B35: 40 B = 10 * int32 (0x844b4) */
     OFF_INVULNERABLE   = 0x1e640, /* B36: 4 B (0x4e20) */
     OFF_HUD_MODE       = 0x1e644, /* B37: 4 B (0x4d3c) */
@@ -398,6 +401,9 @@ int tv_savegame_write_file(const char *path, const TvSaveState *state)
     write_le32(buf + OFF_ABOVE_CLOUDS, state->above_clouds ? 1 : 0);
     write_cstr(buf + OFF_LEVEL_MUSIC, 40, state->level_music);
     write_le32(buf + OFF_IN_TUNNEL, state->in_tunnel ? 1 : 0);
+    write_le32(buf + OFF_TOTAL_AIR, state->total_air);
+    write_le32(buf + OFF_TOTAL_GROUND, state->total_ground);
+    write_le32(buf + OFF_TOTAL_GREEN, state->total_green);
     for (i = 0; i < TV_SAVE_MAX_TUNNELS; ++i)
         write_le32(buf + OFF_FOUND_TUNNELS + i * 4, state->found_tunnels[i] ? 1 : 0);
     write_le32(buf + OFF_INVULNERABLE, state->invulnerable ? 1 : 0);
@@ -466,6 +472,12 @@ int tv_savegame_read_file(const char *path, TvSaveState *state)
     state->above_clouds = read_le32(buf + OFF_ABOVE_CLOUDS) != 0;
     read_cstr(buf + OFF_LEVEL_MUSIC, 40, state->level_music, sizeof(state->level_music));
     state->in_tunnel = read_le32(buf + OFF_IN_TUNNEL) != 0;
+    state->total_air = read_le32(buf + OFF_TOTAL_AIR);
+    state->total_ground = read_le32(buf + OFF_TOTAL_GROUND);
+    state->total_green = read_le32(buf + OFF_TOTAL_GREEN);
+    if (state->total_air < 0) state->total_air = 0;
+    if (state->total_ground < 0) state->total_ground = 0;
+    if (state->total_green < 0) state->total_green = 0;
     for (i = 0; i < TV_SAVE_MAX_TUNNELS; ++i)
         state->found_tunnels[i] = read_le32(buf + OFF_FOUND_TUNNELS + i * 4) != 0;
     state->invulnerable = read_le32(buf + OFF_INVULNERABLE) != 0;

@@ -122,7 +122,7 @@ target_link_libraries(tvdata PUBLIC PkgConfig::SDL3 ${TV_LIBM})
 add_library(photex_pickups src/photex/world/pickup.c)
 target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
-add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
+add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
     src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})

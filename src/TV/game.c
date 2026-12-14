@@ -367,6 +367,8 @@ int tv_game_run(int argc, char **argv)
     int last_save_slot = -1;
     TvSaveState pending_load = {0};
     int has_pending_load = 0;
+    int32_t campaign_air = 0, campaign_ground = 0, campaign_green = 0;
+    TvDebrief game_over_partial = {0};
     int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
     int pilot_enabled = 0;
@@ -1465,6 +1467,9 @@ load_level:
             goto done;
         if (test_mode) afterburner.unlimited = 1;
         actual_speed = speed;
+        campaign_air = pending_load.total_air;
+        campaign_ground = pending_load.total_ground;
+        campaign_green = pending_load.total_green;
         hud_state.waypoint = route.waypoint;
         world_space = TV_SPACE_SURFACE;
         cinema.phase = TV_CINEMATIC_FLIGHT;
@@ -1525,13 +1530,18 @@ run_loop:
         if (dt > 0.1) dt = 0.1;
         int entering_text = frontend_enabled
             && ((front.screen == TV_FRONT_PILOT && front.selection < 2)
-                || (front.screen == TV_FRONT_SAVE && front.save_editing));
+                || (front.screen == TV_FRONT_SAVE && front.save_editing)
+                || front.screen == TV_FRONT_WISDOM);
         if (entering_text != SDL_TextInputActive(window)
             && !(entering_text ? SDL_StartTextInput(window) : SDL_StopTextInput(window))) {
             fprintf(stderr, "Cannot change pilot text input: %s\n", SDL_GetError()); goto done;
         }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT
             && cinema.phase == TV_CINEMATIC_FLIGHT && health.shields <= 0) {
+            game_over_partial = (TvDebrief){0};
+            debrief_objects(&game_over_partial, &objects);
+            debrief_objects(&game_over_partial, &tunnel_objects);
+            for (size_t n = 0; n < tunnel_count; ++n) debrief_objects(&game_over_partial, &other_tunnels[n].objects);
             tv_frontend_game_over(&front);
             flight_controls = (TvFlightControls){0};
             tv_weapon_clear_projectiles(&weapon);
@@ -1545,6 +1555,9 @@ run_loop:
             debrief_objects(&stats, &objects);
             debrief_objects(&stats, &tunnel_objects);
             for (size_t n = 0; n < tunnel_count; ++n) debrief_objects(&stats, &other_tunnels[n].objects);
+            campaign_air += (int32_t)stats.air;
+            campaign_ground += (int32_t)stats.ground;
+            campaign_green += (int32_t)stats.organic;
             tv_frontend_complete(&front, stats);
 #ifdef TV_FLIGHT_CHECK
             if (pilot_enabled) {
@@ -1919,9 +1932,18 @@ run_loop:
                 int was_msaa = front.filter_msaa;
                 int was_anisotropy = front.filter_anisotropy;
                 int was_rt = front.raytracing_mode;
+                TvFrontendScreen was_screen = front.screen;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
+                if (!check_frontend && was_screen == TV_FRONT_GAME_OVER && front.screen == TV_FRONT_MAIN) {
+                    tv_frontend_record_score(&front,
+                        campaign_air + (int32_t)game_over_partial.air,
+                        campaign_ground + (int32_t)game_over_partial.ground,
+                        campaign_green + (int32_t)game_over_partial.organic);
+                    campaign_air = campaign_ground = campaign_green = 0;
+                    game_over_partial = (TvDebrief){0};
+                }
                 if (action == TV_FRONT_EXIT) running = 0;
                 if (action == TV_FRONT_NEW_GAME) frontend_new_game = 1;
                 if (action == TV_FRONT_NEXT_LEVEL) frontend_new_game = 2;
@@ -1940,6 +1962,9 @@ run_loop:
                                             &afterburner, &route, &objects, fighters, tanks,
                                             &surface_pickups, found_tunnels, tunnel_count,
                                             level_music);
+                        snap.total_air = campaign_air;
+                        snap.total_ground = campaign_ground;
+                        snap.total_green = campaign_green;
                         tv_savegame_slot_path(save_dir, front.save_slot, save_path, sizeof(save_path));
                         if (tv_savegame_write_file(save_path, &snap)) {
                             last_save_slot = front.save_slot;
@@ -2099,6 +2124,9 @@ run_loop:
                                         &health, &weapon, &afterburner, &route, &objects,
                                         fighters, tanks, &surface_pickups, found_tunnels,
                                         tunnel_count, level_music);
+                    snap.total_air = campaign_air;
+                    snap.total_ground = campaign_ground;
+                    snap.total_green = campaign_green;
                     tv_savegame_slot_path(save_dir, last_save_slot, save_path, sizeof(save_path));
                     status_notice = tv_savegame_write_file(save_path, &snap)
                         ? "QUICK SAVED" : "SAVE FAILED";
@@ -2210,6 +2238,10 @@ run_loop:
             SDL_strlcpy(previous_briefing, front.briefing_file, sizeof(previous_briefing));
             level_name = tv_campaign_current(&campaign)->level_name;
             flight_controls = (TvFlightControls){0};
+            if (load_reason == 1 || load_reason == 3) {
+                campaign_air = campaign_ground = campaign_green = 0;
+                game_over_partial = (TvDebrief){0};
+            }
             if (load_reason != 2) {
                 weapon = (TvPlayerWeapon){0};
                 afterburner = (TvAfterburner){.fuel = test_mode ? 100 : 0, .unlimited = test_mode};
@@ -2282,7 +2314,12 @@ run_loop:
                     }
                     front.held_key = SDLK_UNKNOWN;
                     front.held_mouse = 0;
+                    TvFrontendScreen movie_screen = front.screen;
                     action = tv_frontend_movie_done(&front);
+                    if (!check_frontend && movie_screen == TV_FRONT_END_MOVIE && front.screen == TV_FRONT_MAIN) {
+                        tv_frontend_record_score(&front, campaign_air, campaign_ground, campaign_green);
+                        campaign_air = campaign_ground = campaign_green = 0;
+                    }
                     last = SDL_GetPerformanceCounter();
                 }
                 if (action == TV_FRONT_NEXT_LEVEL) {

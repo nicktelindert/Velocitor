@@ -109,12 +109,39 @@ void tv_frontend_open_load(TvFrontend *f, TvFrontendScreen parent)
     }
 }
 
+void tv_frontend_open_scores(TvFrontend *f, int to_credits)
+{
+    tv_scores_load(f->save_dir, f->save_fallback_dir, &f->scores);
+    f->score_rank = -1;
+    f->scores_to_credits = to_credits != 0;
+    screen(f, TV_FRONT_SCORES);
+}
+
+int tv_frontend_record_score(TvFrontend *f, int32_t air, int32_t ground, int32_t green)
+{
+    int rank;
+    tv_scores_load(f->save_dir, f->save_fallback_dir, &f->scores);
+    rank = tv_scores_submit(&f->scores, f->profile.name, f->profile.callsign, air, ground, green);
+    f->score_rank = rank;
+    f->scores_to_credits = 0;
+    if (rank < 0) return -1;
+    tv_scores_save(f->save_dir, &f->scores);
+    if (rank == 0) {
+        f->wisdom_draft[0] = '\0';
+        screen(f, TV_FRONT_WISDOM);
+    } else {
+        screen(f, TV_FRONT_SCORES);
+    }
+    return rank;
+}
+
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
         .sound_volume = 100, .music_volume = 100, .fullscreen = 1,
         .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0,
-        .raytracing_mode = 0, .last_save_slot = -1};
+        .raytracing_mode = 0, .last_save_slot = -1, .score_rank = -1};
+    tv_scores_default(&f->scores);
     load_version(f);
 }
 
@@ -288,12 +315,18 @@ void tv_menu_line_geometry(int count, float *gap, float *scale)
 
 static SDL_FRect original_button(int width, int height, int index, int count)
 {
-    /* Original menus: centered 23px lines inside the 320x200 art. */
+    /* Original menus: vertically centred 23px lines inside the 320x200 art,
+       matching original_menu() in frontend_draw.c. */
     float scale = (float)fmin(width / 320.0, height / 200.0);
     float offset = (float)((height / scale - 200) / 2);
-    float gap, text_scale;
+    float gap, text_scale, box_h, box_y, line_y;
     tv_menu_line_geometry(count, &gap, &text_scale);
-    return (SDL_FRect){20 * scale, (offset + 48 + index * gap) * scale,
+    box_h = 28.0f + 4.0f + (count - 1) * gap + (FONT_HEIGHT + 2) * text_scale + 4.0f;
+    if (box_h > 182.0f) box_h = 182.0f;
+    box_y = (188.0f - box_h) * 0.5f;
+    if (box_y < 4.0f) box_y = 4.0f;
+    line_y = box_y + 28.0f + 4.0f;
+    return (SDL_FRect){20 * scale, (offset + line_y + index * gap) * scale,
                         280 * scale, (FONT_HEIGHT + 2) * text_scale * scale};
 }
 
@@ -366,15 +399,27 @@ static TvFrontendAction choose(TvFrontend *f)
         break;
     case TV_FRONT_MAIN: {
         static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
-            TV_FRONT_HELP, TV_FRONT_CREDITS, TV_FRONT_QUIT};
+            TV_FRONT_HELP, TV_FRONT_SCORES, TV_FRONT_QUIT};
         if (pages[f->selection] == TV_FRONT_HELP) {
             f->help_page = 0;
             screen(f, TV_FRONT_HELP);
+        } else if (pages[f->selection] == TV_FRONT_SCORES) {
+            tv_frontend_open_scores(f, 1);
         } else screen(f, pages[f->selection]);
         if (f->screen == TV_FRONT_PLAY && f->has_game) f->selection = 1;
         if (f->screen == TV_FRONT_QUIT) f->selection = 1;
         break;
     }
+    case TV_FRONT_SCORES:
+        screen(f, f->scores_to_credits ? TV_FRONT_CREDITS : TV_FRONT_MAIN);
+        break;
+    case TV_FRONT_WISDOM:
+        SDL_strlcpy(f->scores.wisdom,
+                    f->wisdom_draft[0] ? f->wisdom_draft : "Order the game today!",
+                    sizeof(f->scores.wisdom));
+        tv_scores_save(f->save_dir, &f->scores);
+        screen(f, TV_FRONT_SCORES);
+        break;
     case TV_FRONT_HELP:
         screen(f, TV_FRONT_MAIN);
         break;
@@ -516,6 +561,16 @@ static TvFrontendAction escape(TvFrontend *f)
         if (f->save_confirm_delete) { f->save_confirm_delete = 0; break; }
         screen(f, f->save_parent);
         return f->screen == TV_FRONT_FLIGHT ? TV_FRONT_RESUME : TV_FRONT_NONE;
+    case TV_FRONT_SCORES:
+        screen(f, TV_FRONT_MAIN);
+        break;
+    case TV_FRONT_WISDOM:
+        SDL_strlcpy(f->scores.wisdom,
+                    f->wisdom_draft[0] ? f->wisdom_draft : "Order the game today!",
+                    sizeof(f->scores.wisdom));
+        tv_scores_save(f->save_dir, &f->scores);
+        screen(f, TV_FRONT_SCORES);
+        break;
     case TV_FRONT_HELP: screen(f, TV_FRONT_MAIN); break;
     case TV_FRONT_RESTART: case TV_FRONT_LEVELS: screen(f, TV_FRONT_PLAY); break;
     default: screen(f, TV_FRONT_MAIN); break;
@@ -546,6 +601,17 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
             if (used + 1 < sizeof(f->save_description)) {
                 f->save_description[used] = (char)*p;
                 f->save_description[used + 1] = '\0';
+            }
+        }
+        return TV_FRONT_NONE;
+    }
+    if (f->screen == TV_FRONT_WISDOM && e->type == SDL_EVENT_TEXT_INPUT) {
+        for (const unsigned char *p = (const unsigned char *)e->text.text; *p; ++p) {
+            if (*p < 32 || *p > 126) continue;
+            size_t used = strlen(f->wisdom_draft);
+            if (used + 1 < sizeof(f->wisdom_draft)) {
+                f->wisdom_draft[used] = (char)*p;
+                f->wisdom_draft[used + 1] = '\0';
             }
         }
         return TV_FRONT_NONE;
@@ -612,6 +678,15 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         if (key == SDLK_BACKSPACE) {
             size_t length = strlen(f->save_description);
             if (length) f->save_description[length - 1] = '\0';
+        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+            return choose(f);
+        }
+        return TV_FRONT_NONE;
+    }
+    if (f->screen == TV_FRONT_WISDOM) {
+        if (key == SDLK_BACKSPACE) {
+            size_t length = strlen(f->wisdom_draft);
+            if (length) f->wisdom_draft[length - 1] = '\0';
         } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
             return choose(f);
         }
