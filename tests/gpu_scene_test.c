@@ -1,5 +1,6 @@
 #include <SDL3/SDL_main.h>
 #include "flight.h"
+#include "ai_scale.h"
 #include "bc7_cache.h"
 #include "texture.h"
 #include "terrain_atlas.h"
@@ -866,6 +867,52 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         }
         tv_terrain_atlas_free(up_atlas);
 
+        /* Pre-populate mipmapped 512x512 ultra_ BC7 cache tiles (distinct green colour) and
+           verify ai_textures=2 loads them separately as a 10-mip 2D_ARRAY + PBR arrays. */
+        {
+            SDL_Surface *ultra_src = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
+            SDL_Surface *ultra_512 = NULL;
+            TvBc7Image ultra_img = {0};
+            TvTerrainAtlas *ultra_atlas = NULL;
+            CHECK(ultra_src && SDL_FillSurfaceRect(ultra_src, NULL, SDL_MapSurfaceRGBA(ultra_src, 40, 210, 70, 255)));
+            ultra_512 = tv_ai_scale_downsample_half(ultra_src);
+            CHECK(ultra_512 && ultra_512->w == 512 && ultra_512->h == 512);
+            CHECK(tv_bc7_encode_surface_mips(ultra_512, &ultra_img));
+            CHECK(ultra_img.mip_levels == 10);
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_", "ART\\TILEA.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_", "ART\\TILEB.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_norm_", "ART\\TILEA.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_norm_", "ART\\TILEB.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_rough_", "ART\\TILEA.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_rough_", "ART\\TILEB.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_height_", "ART\\TILEA.RAW", &ultra_img));
+            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_height_", "ART\\TILEB.RAW", &ultra_img));
+            SDL_DestroySurface(ultra_512);
+            SDL_DestroySurface(ultra_src);
+            tv_bc7_free(&ultra_img);
+
+            ultra_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 2);
+            CHECK(ultra_atlas && ultra_atlas->array_texture && ultra_atlas->array_layers == 2
+                  && ultra_atlas->array_mips == 10 && ultra_atlas->fog_levels == 1
+                  && ultra_atlas->cell == TV_TILE_SIZE * 8
+                  && ultra_atlas->normal_array && ultra_atlas->roughness_array
+                  && ultra_atlas->height_array);
+            {
+                TvFlightBatch batch = {0};
+                TvFlightVertex tri[3] = {
+                    {-1, -1, 1, 0, 0}, {1, -1, 1, 1, 0}, {0, 1, 1, .5f, 1}
+                };
+                CHECK(begin(renderer, &camera));
+                CHECK(tv_flight_batch_init_terrain(&batch, renderer, ultra_atlas));
+                CHECK(tv_flight_fog_atlas_polygon(&batch, 1, &camera, tri));
+                CHECK(tv_flight_batch_flush(&batch));
+                CHECK(tv_gpu_scene_end(camera.gpu));
+                CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, rgba, 4));
+                CHECK(abs((int)rgba[0] - 40) <= 6 && abs((int)rgba[1] - 210) <= 6 && abs((int)rgba[2] - 70) <= 6);
+            }
+            tv_terrain_atlas_free(ultra_atlas);
+        }
+
         tv_texture_shutdown();
         {
             static const char *const files[] = {
@@ -876,7 +923,11 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
                 "up_TILEA.dds", "up_TILEB.dds",
                 "up_norm_TILEA.dds", "up_norm_TILEB.dds",
                 "up_rough_TILEA.dds", "up_rough_TILEB.dds",
-                "up_height_TILEA.dds", "up_height_TILEB.dds"
+                "up_height_TILEA.dds", "up_height_TILEB.dds",
+                "ultra_TILEA.dds", "ultra_TILEB.dds",
+                "ultra_norm_TILEA.dds", "ultra_norm_TILEB.dds",
+                "ultra_rough_TILEA.dds", "ultra_rough_TILEB.dds",
+                "ultra_height_TILEA.dds", "ultra_height_TILEB.dds"
             };
             for (size_t k = 0; k < sizeof(files) / sizeof(files[0]); ++k) {
                 snprintf(path, sizeof(path), "%s/texture-cache/TEST/%s", tmpdir, files[k]);
@@ -885,6 +936,7 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         }
         snprintf(path, sizeof(path), "%s/texture-cache/TEST", tmpdir); SDL_RemovePath(path);
         snprintf(path, sizeof(path), "%s/texture-cache", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/texture-cache-v2.cfg", tmpdir); SDL_RemovePath(path);
         SDL_RemovePath(tmpdir);
         free(textures);
         free(terrain);

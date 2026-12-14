@@ -300,6 +300,7 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(f.texture_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 2);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 0);
     key(&f, SDLK_DOWN);
     CHECK(f.ui_mode == 0);

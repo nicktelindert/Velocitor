@@ -250,7 +250,8 @@ int tv_texture_mode_load(void)
     char option[32];
     int mode = 0;
     if (!read_setting_line(option, 2)) return mode;
-    if (!strcmp(option, "ai\n")) mode = 1;
+    if (!strcmp(option, "high\n") || !strcmp(option, "ai\n")) mode = 1;
+    else if (!strcmp(option, "ultra\n")) mode = 2;
     else if (strcmp(option, "original\n") && strcmp(option, "\n"))
         fprintf(stderr, "Invalid texture mode in %s\n", TEXTURE_SETTING);
     return mode;
@@ -305,14 +306,16 @@ int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
+    static const char *const tex_names[3] = {"original", "high", "ultra"};
     static const char *const rt_names[3] = {"off", "medium", "high"};
     char value[160];
     if (!state.directory) return 1;
+    if (texture_mode < 0 || texture_mode > 2) texture_mode = 0;
     if (raytracing_mode < 0 || raytracing_mode > 2) raytracing_mode = 0;
     snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
-             texture_mode ? "ai" : "original",
+             tex_names[texture_mode],
              filter_msaa, filter_anisotropy,
              rt_names[raytracing_mode]);
     return save_setting(TEXTURE_SETTING, value);
@@ -440,6 +443,26 @@ static void migrate_setting(void)
     free(current); free(legacy);
 }
 
+/* One-time migration for wrap/mirror-padded BC7 tiles: clears pre-v2 cached
+   level directories built with clamp-to-edge padding so tiles regenerate cleanly
+   without streaked borders. */
+static void migrate_bc7_cache_v2(void)
+{
+    char *marker = join_path(state.directory, "texture-cache-v2.cfg");
+    char *cache_dir = join_path(state.directory, "texture-cache");
+    SDL_PathInfo info;
+    if (!marker || !cache_dir) { free(marker); free(cache_dir); return; }
+    if (!SDL_GetPathInfo(marker, &info)) {
+        if (SDL_GetPathInfo(cache_dir, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
+            if (remove_tree(cache_dir))
+                fprintf(stderr, "Cleared legacy clamp-padded texture cache for seamless rebuild\n");
+        }
+        save_setting("texture-cache-v2.cfg", "2\n");
+    }
+    free(marker);
+    free(cache_dir);
+}
+
 int tv_texture_init(const char *directory)
 {
     if (state.directory || !directory || !*directory) {
@@ -461,6 +484,7 @@ int tv_texture_init(const char *directory)
     migrate_setting();
     state.ready = 1;
     remove_ai_leftovers();
+    migrate_bc7_cache_v2();
     return 1;
 }
 

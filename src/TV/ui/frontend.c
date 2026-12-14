@@ -361,8 +361,8 @@ static TvFrontendAction choose(TvFrontend *f)
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
         else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
         else if (f->selection == 2) f->fullscreen = !f->fullscreen;
-        else if (f->selection == 3)  /* The textures: original or AI upscaling. */
-            f->texture_mode = !f->texture_mode;
+        else if (f->selection == 3)  /* Textures: Original, High, Ultra. */
+            f->texture_mode = (f->texture_mode + 1) % 3;
         else if (f->selection == 4)  /* The front end: original 4:3 or stretched. */
             f->ui_mode = !f->ui_mode;
         else if (f->selection == 5)  /* The flight HUD: classic or wide. */

@@ -14,10 +14,10 @@ void tv_texture_shutdown(void);
 /* The settings file (textures.cfg) holds the UI mode (0 = original, the
    4:3-letterboxed front end, 1 = stretch, the per-screen fill), the HUD
    mode (0 = classic, the centred original status bar, 1 = wide, the
-   widescreen atlas HUD), the AI texture mode (0 = the original game
-   textures, 1 = the level textures upscaled once per level and cached) and
-   the filter levels, one per line. Files headed by the retired FSR1
-   render line shift up one, so they keep reading correctly. */
+   widescreen atlas HUD), the AI texture mode (0 = Original 64x64, 1 = High
+   256x256 1-pass 4x AI, 2 = Ultra 512x512 2-pass 4x AI downsampled to 512)
+   and the filter/raytracing levels, one per line. Files headed by the retired
+   FSR1 render line shift up one, so they keep reading correctly. */
 int tv_ui_mode_load(void);
 int tv_hud_mode_load(void);
 int tv_texture_mode_load(void);
@@ -32,7 +32,8 @@ int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
                              int filter_msaa, int filter_anisotropy,
                              int raytracing_mode);
 /* Single-tile BC7 (.dds) texture cache under <texture-dir>/texture-cache/<level>/:
-   prefix is "orig_" for original 64x64 tiles and "up_" for 4x AI 256x256 tiles. */
+   prefix is "orig_" for Original 64x64 tiles, "up_" for High 256x256 tiles,
+   and "ultra_" for Ultra 512x512 2-pass tiles. */
 int tv_texture_cache_load_bc7(const char *level_name, const char *prefix,
                               const char *tile_name, TvBc7Image *out);
 int tv_texture_cache_store_bc7(const char *level_name, const char *prefix,

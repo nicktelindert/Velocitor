@@ -348,12 +348,14 @@ static int menu_rect(SDL_Renderer *r, float x, float y, float w, float h, SDL_Co
    UI, HUD and the native-resolution filter levels (bug list 3). */
 static void option_lines(const TvFrontend *f, char option[10][96], const char *items[10])
 {
+    static const char *const tex_labels[3] = {"Original", "High", "Ultra"};
     static const char *const rt_labels[3] = {"Off", "Medium", "High"};
+    int tm = f->texture_mode >= 0 && f->texture_mode <= 2 ? f->texture_mode : 0;
     int rt = f->raytracing_mode >= 0 && f->raytracing_mode <= 2 ? f->raytracing_mode : 0;
     snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
     snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
-    snprintf(option[3], 96, "TEXTURES: %s", f->texture_mode ? "AI upscaling" : "Original");
+    snprintf(option[3], 96, "TEXTURES: %s", tex_labels[tm]);
     snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
     snprintf(option[5], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
     snprintf(option[6], 96, "MSAA: %dx", f->filter_msaa);

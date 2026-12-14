@@ -45,9 +45,9 @@ int main(void)
           && tv_texture_mode_load() == 1
           && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 4
           && tv_raytracing_mode_load() == 1);
-    CHECK(tv_texture_settings_save(0, 1, 0, 4, 8, 2)
+    CHECK(tv_texture_settings_save(0, 1, 2, 4, 8, 2)
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 1
-          && tv_texture_mode_load() == 0
+          && tv_texture_mode_load() == 2
           && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8
           && tv_raytracing_mode_load() == 2);
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);

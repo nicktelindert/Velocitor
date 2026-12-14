@@ -110,24 +110,125 @@ SDL_Rect tv_terrain_atlas_strip_interior_4x(unsigned cell)
                       interior.w * 4, interior.h * 4};
 }
 
+static int mirror_index(int p, int len)
+{
+    while (p < 0 || p >= len) {
+        if (p < 0) p = -p - 1;
+        if (p >= len) p = 2 * len - 1 - p;
+    }
+    return p;
+}
+
+static int wrap_index(int p, int len)
+{
+    int r = p % len;
+    return r < 0 ? r + len : r;
+}
+
+/* Detects per axis whether a tile wraps seamlessly (periodic) so AI/PBR
+   models see continuous terrain across repeating edges and mirrored 2D grain
+   (never 1D clamp streaks) across non-wrapping transition edges. */
+static void detect_tile_wrap_indexed(const unsigned char *indices, const TvTerrain *terrain,
+                                     int fog_enabled, int *wrap_x, int *wrap_y)
+{
+    const int n = TV_TILE_SIZE;
+    double h_int = 0.0, h_wrap = 0.0, v_int = 0.0, v_wrap = 0.0;
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            unsigned i0 = indices[y * n + x];
+            unsigned ix = indices[y * n + ((x + 1) % n)];
+            unsigned iy = indices[((y + 1) % n) * n + x];
+            if (fog_enabled) {
+                i0 = terrain->fog[i0];
+                ix = terrain->fog[ix];
+                iy = terrain->fog[iy];
+            }
+            const unsigned char *c0 = terrain->palette + i0 * 3;
+            const unsigned char *cx = terrain->palette + ix * 3;
+            const unsigned char *cy = terrain->palette + iy * 3;
+            double dx = abs((int)c0[0] - (int)cx[0]) + abs((int)c0[1] - (int)cx[1]) + abs((int)c0[2] - (int)cx[2]);
+            double dy = abs((int)c0[0] - (int)cy[0]) + abs((int)c0[1] - (int)cy[1]) + abs((int)c0[2] - (int)cy[2]);
+            if (x == n - 1) h_wrap += dx; else h_int += dx;
+            if (y == n - 1) v_wrap += dy; else v_int += dy;
+        }
+    }
+    h_int /= (double)(n * (n - 1));
+    v_int /= (double)(n * (n - 1));
+    h_wrap /= (double)n;
+    v_wrap /= (double)n;
+    *wrap_x = (h_wrap <= h_int * 1.45 + 6.0);
+    *wrap_y = (v_wrap <= v_int * 1.45 + 6.0);
+}
+
+static void detect_tile_wrap_rgba(const SDL_Surface *tile, int *wrap_x, int *wrap_y)
+{
+    const int w = tile->w, h = tile->h;
+    const int step = w >= 256 ? 4 : 1;
+    double h_int = 0.0, h_wrap = 0.0, v_int = 0.0, v_wrap = 0.0;
+    long h_int_n = 0, h_wrap_n = 0, v_int_n = 0, v_wrap_n = 0;
+    for (int y = 0; y < h; y += step) {
+        const unsigned char *row = (const unsigned char *)tile->pixels + (size_t)y * tile->pitch;
+        const unsigned char *row_next = (const unsigned char *)tile->pixels
+            + (size_t)((y + 1) % h) * tile->pitch;
+        for (int x = 0; x < w; x += step) {
+            const unsigned char *c0 = row + (size_t)x * 4u;
+            const unsigned char *cx = row + (size_t)((x + 1) % w) * 4u;
+            const unsigned char *cy = row_next + (size_t)x * 4u;
+            double dx = abs((int)c0[0] - (int)cx[0]) + abs((int)c0[1] - (int)cx[1]) + abs((int)c0[2] - (int)cx[2]);
+            double dy = abs((int)c0[0] - (int)cy[0]) + abs((int)c0[1] - (int)cy[1]) + abs((int)c0[2] - (int)cy[2]);
+            h_int += dx; ++h_int_n;
+            v_int += dy; ++v_int_n;
+        }
+        const unsigned char *cl = row;
+        const unsigned char *cr = row + (size_t)(w - 1) * 4u;
+        h_wrap += abs((int)cl[0] - (int)cr[0]) + abs((int)cl[1] - (int)cr[1]) + abs((int)cl[2] - (int)cr[2]);
+        ++h_wrap_n;
+    }
+    const unsigned char *rt = (const unsigned char *)tile->pixels;
+    const unsigned char *rb = (const unsigned char *)tile->pixels + (size_t)(h - 1) * tile->pitch;
+    for (int x = 0; x < w; x += step) {
+        const unsigned char *ct = rt + (size_t)x * 4u;
+        const unsigned char *cb = rb + (size_t)x * 4u;
+        v_wrap += abs((int)ct[0] - (int)cb[0]) + abs((int)ct[1] - (int)cb[1]) + abs((int)ct[2] - (int)cb[2]);
+        ++v_wrap_n;
+    }
+    h_int = h_int_n ? h_int / h_int_n : 0.0;
+    v_int = v_int_n ? v_int / v_int_n : 0.0;
+    h_wrap = h_wrap_n ? h_wrap / h_wrap_n : 0.0;
+    v_wrap = v_wrap_n ? v_wrap / v_wrap_n : 0.0;
+    *wrap_x = (h_wrap <= h_int * 1.45 + 6.0);
+    *wrap_y = (v_wrap <= v_int * 1.45 + 6.0);
+}
+
 static void fill_strip_cell(SDL_Surface *strip, const TvTerrain *terrain,
-                            size_t tile_index, unsigned cell, int fog_enabled)
+                            size_t tile_index, unsigned cell, int fog_enabled, int clamp_only)
 {
     const int tile = TV_TILE_SIZE, pad = tv_terrain_atlas_strip_pad();
     const int stride = tv_terrain_atlas_strip_stride();
     const unsigned char *indices = terrain->textures + tile_index * tile * tile;
     SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
     int window_x = interior.x - pad;
+    int wrap_x = 0, wrap_y = 0;
+    if (!clamp_only)
+        detect_tile_wrap_indexed(indices, terrain, fog_enabled, &wrap_x, &wrap_y);
     for (int y = 0; y < stride; ++y) {
         unsigned char *out = (unsigned char *)strip->pixels + (size_t)y * strip->pitch
                              + (size_t)window_x * 4;
         int ly = y - pad;
-        if (ly < 0) ly = 0;
-        if (ly >= tile) ly = tile - 1;
+        if (clamp_only) {
+            if (ly < 0) ly = 0;
+            if (ly >= tile) ly = tile - 1;
+        } else {
+            ly = wrap_y ? wrap_index(ly, tile) : mirror_index(ly, tile);
+        }
         for (int x = 0; x < stride; ++x) {
             int lx = x - pad;
-            if (lx < 0) lx = 0;
-            if (lx >= tile) lx = tile - 1;
+            if (clamp_only) {
+                if (lx < 0) lx = 0;
+                if (lx >= tile) lx = tile - 1;
+            } else {
+                lx = wrap_x ? wrap_index(lx, tile) : mirror_index(lx, tile);
+            }
             unsigned index = indices[ly * tile + lx];
             if (fog_enabled) index = terrain->fog[index];
             memcpy(out + 4 * x, terrain->palette + index * 3, 3);
@@ -147,7 +248,7 @@ SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
         return NULL;
     }
     for (cell = 0; cell < cells; ++cell)
-        fill_strip_cell(strip, terrain, first + (size_t)cell, cell, fog_enabled);
+        fill_strip_cell(strip, terrain, first + (size_t)cell, cell, fog_enabled, 1);
     return strip;
 }
 
@@ -162,7 +263,7 @@ static SDL_Surface *build_strip_indices(const TvTerrain *terrain, const size_t *
         return NULL;
     }
     for (cell = 0; cell < cells; ++cell)
-        fill_strip_cell(strip, terrain, indices[cell], cell, fog_enabled);
+        fill_strip_cell(strip, terrain, indices[cell], cell, fog_enabled, 0);
     return strip;
 }
 
@@ -181,10 +282,32 @@ static void free_bc7_tiles(TvBc7Image *tiles, size_t count)
     free(tiles);
 }
 
+/* Copies one RGBA32 tile into a wrap/mirror padded strip cell so SPAN's
+   convolutional receptive field never sees neighbour tiles or 1D clamp streaks. */
+static void fill_padded_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
+                                   unsigned cell_idx, int cell, int pad)
+{
+    const int stride = cell + pad * 2;
+    const int origin_x = (int)cell_idx * stride;
+    int wrap_x = 0, wrap_y = 0;
+    detect_tile_wrap_rgba(tile, &wrap_x, &wrap_y);
+    for (int y = 0; y < stride; ++y) {
+        int sy = wrap_y ? wrap_index(y - pad, cell) : mirror_index(y - pad, cell);
+        const unsigned char *srow = (const unsigned char *)tile->pixels
+            + (size_t)sy * (size_t)tile->pitch;
+        unsigned char *drow = (unsigned char *)strip->pixels
+            + (size_t)y * (size_t)strip->pitch + (size_t)origin_x * 4u;
+        for (int x = 0; x < stride; ++x) {
+            int sx = wrap_x ? wrap_index(x - pad, cell) : mirror_index(x - pad, cell);
+            memcpy(drow + (size_t)x * 4u, srow + (size_t)sx * 4u, 4u);
+        }
+    }
+}
+
 /* Loads or generates single BC7 tiles for every texture in the level.
-   AI mode caches 256x256 tiles prefixed with `up_`; original mode caches
-   64x64 tiles prefixed with `orig_`. If AI mode has cache misses and the
-   level-4x model is unavailable, falls back cleanly to original (`orig_`). */
+   Original (0) caches 64x64 (`orig_`), High (1) caches 256x256 1-pass 4x AI
+   (`up_`), Ultra (2) caches 512x512 2-pass 4x AI downsampled from 1024x1024
+   (`ultra_`). Falls back cleanly to original (`orig_`) if level-4x is absent. */
 static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level_name,
                                      int fog_enabled, int *ai_textures)
 {
@@ -197,8 +320,11 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
         return NULL;
     }
 
-    if (*ai_textures) {
-        const int cell = TV_TILE_SIZE * 4;
+    if (*ai_textures > 0) {
+        const int ultra = (*ai_textures >= 2);
+        const int p1_cell = TV_TILE_SIZE * 4;
+        const int cell = ultra ? TV_TILE_SIZE * 8 : p1_cell;
+        const char *prefix = ultra ? "ultra_" : "up_";
         const int mips = tv_bc7_mip_count(cell, cell);
         missing = (size_t *)malloc(count * sizeof(*missing));
         if (!missing) {
@@ -209,7 +335,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
         for (size_t i = 0; i < count; ++i) {
             char name[48];
             tile_cache_name(terrain, i, name);
-            if (!tv_texture_cache_load_bc7(level_name, "up_", name, &tiles[i])
+            if (!tv_texture_cache_load_bc7(level_name, prefix, name, &tiles[i])
                 || tiles[i].width != cell || tiles[i].height != cell
                 || tiles[i].mip_levels != mips) {
                 tv_bc7_free(&tiles[i]);
@@ -227,6 +353,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             const int stride = tv_terrain_atlas_strip_stride();
             unsigned batch_cells = (unsigned)(TV_AI_MAX_INPUT_SIDE / (stride * 2));
             size_t offset = 0;
+            if (ultra && batch_cells > 4) batch_cells = 4;
             if (batch_cells < 1) batch_cells = 1;
             while (offset < missing_count) {
                 unsigned in_batch = batch_cells;
@@ -235,44 +362,78 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
                 SDL_Surface *strip = build_strip_indices(terrain, missing + offset,
                                                          in_batch, fog_enabled);
                 SDL_Surface *upscaled = strip ? tv_ai_scale_level_4x(strip) : NULL;
+                SDL_Surface *pass2_out = NULL;
+                const int p2_pad = 32;
+                const int p2_stride = p1_cell + p2_pad * 2;
+                if (ultra && upscaled) {
+                    SDL_Surface *p2_strip = SDL_CreateSurface((int)in_batch * p2_stride, p2_stride,
+                                                              SDL_PIXELFORMAT_RGBA32);
+                    SDL_Surface *p1_tile = SDL_CreateSurface(p1_cell, p1_cell, SDL_PIXELFORMAT_RGBA32);
+                    if (p2_strip && p1_tile) {
+                        for (unsigned c = 0; c < in_batch; ++c) {
+                            SDL_Rect src = tv_terrain_atlas_strip_interior_4x(c);
+                            SDL_Rect dst = {0, 0, p1_cell, p1_cell};
+                            SDL_BlitSurface(upscaled, &src, p1_tile, &dst);
+                            fill_padded_strip_cell(p2_strip, p1_tile, c, p1_cell, p2_pad);
+                        }
+                        pass2_out = tv_ai_scale_level_4x(p2_strip);
+                    }
+                    SDL_DestroySurface(p1_tile);
+                    SDL_DestroySurface(p2_strip);
+                }
                 for (unsigned c = 0; c < in_batch; ++c) {
                     const size_t idx = missing[offset + c];
-                    SDL_Surface *tile_surface = SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32);
+                    SDL_Surface *tile_surface = NULL;
                     int ok = 0;
-                    if (!tile_surface) {
-                        fprintf(stderr, "Cannot allocate upscaled tile surface: %s\n", SDL_GetError());
-                        SDL_DestroySurface(upscaled);
-                        SDL_DestroySurface(strip);
-                        free(missing);
-                        free_bc7_tiles(tiles, count);
-                        return NULL;
-                    }
-                    if (upscaled) {
-                        SDL_Rect src = tv_terrain_atlas_strip_interior_4x(c);
-                        SDL_Rect dst = {0, 0, cell, cell};
-                        ok = SDL_BlitSurface(upscaled, &src, tile_surface, &dst) ? 1 : 0;
+                    if (ultra && pass2_out) {
+                        SDL_Surface *raw_1024 = SDL_CreateSurface(p1_cell * 4, p1_cell * 4,
+                                                                  SDL_PIXELFORMAT_RGBA32);
+                        if (raw_1024) {
+                            SDL_Rect src = {((int)c * p2_stride + p2_pad) * 4, p2_pad * 4,
+                                            p1_cell * 4, p1_cell * 4};
+                            SDL_Rect dst = {0, 0, p1_cell * 4, p1_cell * 4};
+                            if (SDL_BlitSurface(pass2_out, &src, raw_1024, &dst)) {
+                                tile_surface = tv_ai_scale_downsample_half(raw_1024);
+                                ok = tile_surface != NULL;
+                            }
+                            SDL_DestroySurface(raw_1024);
+                        }
                     } else {
-                        blit_cell(tile_surface, 0, 0, 0,
-                                  terrain->textures + idx * TV_TILE_SIZE * TV_TILE_SIZE,
-                                  terrain, fog_enabled, cell);
-                        ok = 1;
+                        tile_surface = SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32);
+                        if (tile_surface) {
+                            if (upscaled) {
+                                SDL_Rect src = tv_terrain_atlas_strip_interior_4x(c);
+                                SDL_Rect dst = {0, 0, cell, cell};
+                                ok = (cell == p1_cell)
+                                    ? (SDL_BlitSurface(upscaled, &src, tile_surface, &dst) ? 1 : 0)
+                                    : (SDL_BlitSurfaceScaled(upscaled, &src, tile_surface, &dst,
+                                                             SDL_SCALEMODE_LINEAR) ? 1 : 0);
+                            } else {
+                                blit_cell(tile_surface, 0, 0, 0,
+                                          terrain->textures + idx * TV_TILE_SIZE * TV_TILE_SIZE,
+                                          terrain, fog_enabled, cell);
+                                ok = 1;
+                            }
+                        }
                     }
-                    if (!ok || !tv_bc7_encode_surface_mips(tile_surface, &tiles[idx])) {
+                    if (!tile_surface || !ok || !tv_bc7_encode_surface_mips(tile_surface, &tiles[idx])) {
                         fprintf(stderr, "Cannot BC7-encode upscaled tile %zu\n", idx);
                         SDL_DestroySurface(tile_surface);
+                        SDL_DestroySurface(pass2_out);
                         SDL_DestroySurface(upscaled);
                         SDL_DestroySurface(strip);
                         free(missing);
                         free_bc7_tiles(tiles, count);
                         return NULL;
                     }
-                    if (upscaled && level_name && *level_name) {
+                    if ((ultra ? pass2_out != NULL : upscaled != NULL) && level_name && *level_name) {
                         char name[48];
                         tile_cache_name(terrain, idx, name);
-                        tv_texture_cache_store_bc7(level_name, "up_", name, &tiles[idx]);
+                        tv_texture_cache_store_bc7(level_name, prefix, name, &tiles[idx]);
                     }
                     SDL_DestroySurface(tile_surface);
                 }
+                SDL_DestroySurface(pass2_out);
                 SDL_DestroySurface(upscaled);
                 SDL_DestroySurface(strip);
                 offset += in_batch;
@@ -325,32 +486,18 @@ static const char *pbr_cache_prefix(int ai_textures, TvAiPbrMap map)
     static const char *const kUpPrefixes[TV_AI_PBR_COUNT] = {
         "up_norm_", "up_rough_", "up_height_"
     };
+    static const char *const kUltraPrefixes[TV_AI_PBR_COUNT] = {
+        "ultra_norm_", "ultra_rough_", "ultra_height_"
+    };
     if (map < 0 || map >= TV_AI_PBR_COUNT) return NULL;
-    return ai_textures ? kUpPrefixes[map] : kOrigPrefixes[map];
+    return ai_textures >= 2 ? kUltraPrefixes[map]
+         : ai_textures == 1 ? kUpPrefixes[map] : kOrigPrefixes[map];
 }
 
-/* Copies one decoded RGBA32 tile into a clamp-to-edge padded strip cell so
-   SPAN's convolutional receptive field never sees neighbour tiles. */
 static void fill_pbr_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
                                 unsigned cell_idx, int cell, int pad)
 {
-    const int stride = cell + pad * 2;
-    const int origin_x = (int)cell_idx * stride;
-    for (int y = 0; y < stride; ++y) {
-        int sy = y - pad;
-        if (sy < 0) sy = 0;
-        if (sy >= cell) sy = cell - 1;
-        const unsigned char *srow = (const unsigned char *)tile->pixels
-            + (size_t)sy * (size_t)tile->pitch;
-        unsigned char *drow = (unsigned char *)strip->pixels
-            + (size_t)y * (size_t)strip->pitch + (size_t)origin_x * 4u;
-        for (int x = 0; x < stride; ++x) {
-            int sx = x - pad;
-            if (sx < 0) sx = 0;
-            if (sx >= cell) sx = cell - 1;
-            memcpy(drow + (size_t)x * 4u, srow + (size_t)sx * 4u, 4u);
-        }
-    }
+    fill_padded_strip_cell(strip, tile, cell_idx, cell, pad);
 }
 
 /* Loads or generates one optional PBR 2D texture array (normal, roughness, or
@@ -538,7 +685,8 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
         fprintf(stderr, "No level textures for the terrain atlas\n");
         return NULL;
     }
-    if (ai_textures && budget < TV_TILE_SIZE * 4) {
+    if (ai_textures >= 2 && budget < TV_TILE_SIZE * 8) ai_textures = 1;
+    if (ai_textures == 1 && budget < TV_TILE_SIZE * 4) {
         fprintf(stderr, "AI texture atlas for %s exceeds the renderer limit; "
                         "keeping the original textures\n", level_name ? level_name : "");
         ai_textures = 0;
@@ -547,7 +695,8 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
     tiles = prepare_bc7_tiles(terrain, level_name, fog_enabled, &ai_textures);
     if (!tiles) return NULL;
 
-    cell = ai_textures ? TV_TILE_SIZE * 4 : TV_TILE_SIZE;
+    cell = ai_textures >= 2 ? TV_TILE_SIZE * 8
+         : ai_textures == 1 ? TV_TILE_SIZE * 4 : TV_TILE_SIZE;
     atlas = (TvTerrainAtlas *)calloc(1, sizeof(*atlas));
     if (!atlas) {
         fprintf(stderr, "Cannot allocate the terrain atlas\n");
