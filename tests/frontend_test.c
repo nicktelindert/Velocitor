@@ -325,10 +325,15 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 16);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 0);
     key(&f, SDLK_DOWN);
+    CHECK(f.raytracing_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 0);
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 8);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 9);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);

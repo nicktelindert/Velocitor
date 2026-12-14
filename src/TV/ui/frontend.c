@@ -69,7 +69,8 @@ void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
         .sound_volume = 100, .music_volume = 100, .fullscreen = 1,
-        .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0};
+        .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0,
+        .raytracing_mode = 0};
     load_version(f);
 }
 
@@ -220,7 +221,7 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
     /* The options grew by the two native-resolution filter lines (bug list
        3): MSAA and anisotropic filtering. */
-    case TV_FRONT_OPTIONS: return 9;
+    case TV_FRONT_OPTIONS: return 10;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
@@ -371,7 +372,9 @@ static TvFrontendAction choose(TvFrontend *f)
         else if (f->selection == 7)  /* The anisotropic filtering: 0, 2, 4, 8, 16. */
             f->filter_anisotropy = f->filter_anisotropy >= 16 ? 0
                 : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2;
-        else if (f->selection == 8) tv_frontend_controls(f);
+        else if (f->selection == 8)  /* Hybrid raytracing: Off, Medium, High. */
+            f->raytracing_mode = (f->raytracing_mode + 1) % 3;
+        else if (f->selection == 9) tv_frontend_controls(f);
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:
         if (!f->selection) return TV_FRONT_EXIT;

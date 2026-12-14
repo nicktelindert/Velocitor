@@ -52,6 +52,13 @@ void tv_model_scene_set_player_shield(TvModelScene *scene, double elapsed);
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                                const TvTerrain *terrain, const TvFlightCamera *player,
                                const TvFlightCamera *camera);
+/* Submits the player ship's mesh directly to the dynamic sun shadow map at
+   true aircraft world scale (works in both 1st-person and 3rd-person views
+   without near-plane clipping or self-shadowing the visible 3rd-person mesh). */
+int tv_model_scene_draw_player_shadow(const TvModelScene *scene,
+                                      const TvFlightCamera *player,
+                                      const TvFlightCamera *camera,
+                                      const float sun_world[3], double scale);
 int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const char *texture_path, SDL_Renderer *renderer,
                                  const TvTerrain *terrain, const char *model, const char *texture);
 int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,

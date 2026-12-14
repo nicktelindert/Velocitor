@@ -71,7 +71,8 @@ endif()
 # Every GLSL shader compiles into a C-string header via glslangValidator (the
 # flight pair keeps its historical symbol names).
 set(TV_SHADERS flight.vert flight.frag flight_array.frag ao.vert ao.frag ao_composite.frag fog.frag
-    particle.frag terrain.vert terrain.frag terrain_array.frag cloud.vert cloud.frag)
+    particle.frag terrain.vert terrain.frag terrain_array.frag cloud.vert cloud.frag
+    shadow.vert shadow.frag rt_hybrid.frag rt_composite.frag)
 foreach(shader IN LISTS TV_SHADERS)
     string(REPLACE "." "_" symbol "${shader}")
     if(shader STREQUAL "flight.vert")

@@ -286,18 +286,35 @@ int tv_filter_anisotropy_load(void)
     return anisotropy;
 }
 
+/* Hybrid raytracing quality preset: 0 = Off, 1 = Medium, 2 = High. */
+int tv_raytracing_mode_load(void)
+{
+    char option[32];
+    int mode = 0;
+    if (!read_setting_line(option, 5)) return mode;
+    if (!strcmp(option, "medium\n")) mode = 1;
+    else if (!strcmp(option, "high\n")) mode = 2;
+    else if (strcmp(option, "off\n") && strcmp(option, "\n"))
+        fprintf(stderr, "Invalid raytracing mode in %s\n", TEXTURE_SETTING);
+    return mode;
+}
+
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
-                             int filter_msaa, int filter_anisotropy)
+                             int filter_msaa, int filter_anisotropy,
+                             int raytracing_mode)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
-    char value[128];
+    static const char *const rt_names[3] = {"off", "medium", "high"};
+    char value[160];
     if (!state.directory) return 1;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n",
+    if (raytracing_mode < 0 || raytracing_mode > 2) raytracing_mode = 0;
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
              texture_mode ? "ai" : "original",
-             filter_msaa, filter_anisotropy);
+             filter_msaa, filter_anisotropy,
+             rt_names[raytracing_mode]);
     return save_setting(TEXTURE_SETTING, value);
 }
 

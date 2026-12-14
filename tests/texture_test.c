@@ -35,18 +35,21 @@ int main(void)
        settings hold the UI mode, the HUD style, the AI texture mode and the
        filter levels. */
     CHECK(mkdtemp(directory) && tv_texture_init(directory));
-    CHECK(tv_texture_settings_save(0, 0, 0, 8, 0)
+    CHECK(tv_texture_settings_save(0, 0, 0, 8, 0, 0)
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 0
           && tv_texture_mode_load() == 0
-          && tv_filter_msaa_load() == 8 && tv_filter_anisotropy_load() == 0);
-    CHECK(tv_texture_settings_save(1, 1, 1, 2, 4)
+          && tv_filter_msaa_load() == 8 && tv_filter_anisotropy_load() == 0
+          && tv_raytracing_mode_load() == 0);
+    CHECK(tv_texture_settings_save(1, 1, 1, 2, 4, 1)
           && tv_ui_mode_load() == 1 && tv_hud_mode_load() == 1
           && tv_texture_mode_load() == 1
-          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 4);
-    CHECK(tv_texture_settings_save(0, 1, 0, 4, 8)
+          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 4
+          && tv_raytracing_mode_load() == 1);
+    CHECK(tv_texture_settings_save(0, 1, 0, 4, 8, 2)
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 1
           && tv_texture_mode_load() == 0
-          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8);
+          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8
+          && tv_raytracing_mode_load() == 2);
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     {
         /* The FSR1-era file headed by the retired render line shifts up: the
@@ -57,7 +60,8 @@ int main(void)
     }
     CHECK(tv_ui_mode_load() == 1 && tv_hud_mode_load() == 1
           && tv_texture_mode_load() == 1
-          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8);
+          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8
+          && tv_raytracing_mode_load() == 0);
     {
         /* The current layout heads with the UI mode directly. */
         FILE *legacy = fopen(path, "wb");
@@ -66,7 +70,8 @@ int main(void)
     }
     CHECK(tv_ui_mode_load() == 0 && tv_hud_mode_load() == 0
           && tv_texture_mode_load() == 0
-          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 16);
+          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 16
+          && tv_raytracing_mode_load() == 0);
     tv_texture_shutdown();
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     CHECK(!unlink(path));

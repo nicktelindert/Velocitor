@@ -56,6 +56,25 @@ typedef struct {
     float color_intensity[4]; /* RGB: linear light color; W: intensity */
 } TvGpuPointLight;
 
+typedef struct {
+    int quality;              /* 0 = off, 1 = medium, 2 = high */
+    int space_mode;           /* 0 = outdoor, 1 = cave, 2 = tunnel */
+    float focal;              /* projection focal length (> 0) */
+    float camera_pos[3];      /* world-space camera position */
+    float right[3];           /* world-space camera right axis */
+    float up[3];              /* world-space camera up axis */
+    float forward[3];         /* world-space camera forward axis */
+    float sun_world[3];       /* unit world-space sun direction */
+    float sun_weight;         /* outdoor sunlight weight [0..1] */
+    float cave_ceiling;       /* cave ceiling height offset (510/32) or 0 */
+    float sky_horizon[3];     /* horizon / fog sky tint (sRGB 0..1) */
+    float sky_zenith[3];      /* zenith sky tint (sRGB 0..1) */
+    float ground_tint[3];     /* ground ambient tint (sRGB 0..1) */
+    float fog_density;        /* outdoor fog density for distant fallback */
+    float fog_height;         /* outdoor fog reference height */
+    int star_sky;             /* 1 for night/space levels */
+} TvGpuHybridRt;
+
 // gpu_scene_constants.h
 #define DRAW_POLYGON 0
 #define DRAW_TERRAIN 1
@@ -63,11 +82,15 @@ typedef struct {
 #define DRAW_CLOUD 3
 #define DRAW_TERRAIN_ARRAY 4
 #define DRAW_POLYGON_ARRAY 5
+#define DRAW_SHADOW_ONLY 6
 
 /* The render preset for the next tv_gpu_scene_create: the MSAA sample count
    and the anisotropy level of the surface sampler (0 = pixel-exact nearest).
    The filtered surface sampling raises quality at every render mode. */
 void tv_gpu_scene_preset(int msaa_samples, int anisotropy);
+/* Session hybrid raytracing quality preset: 0 = Off, 1 = Medium, 2 = High. */
+void tv_gpu_scene_set_raytracing(int mode);
+int tv_gpu_scene_raytracing(void);
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
 void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);
@@ -83,8 +106,21 @@ int tv_gpu_scene_pbr(TvGpuScene *scene, const TvGpuPbrMaps *maps, const TvGpuPbr
 /* Dynamic point lights (explosions, projectiles, ship glow) evaluated on
    terrain, tunnels, and 3D models; begin resets this to zero lights. */
 int tv_gpu_scene_lights(TvGpuScene *scene, const TvGpuPointLight *lights, size_t count);
+/* Enables Option 1+ Hybrid Raytracing (dynamic sun shadow map, hybrid
+   SSR + heightfield/sky reflections, and 1-bounce GI) for this scene;
+   begin resets this to off so other render paths stay unchanged. */
+int tv_gpu_scene_hybrid_rt(TvGpuScene *scene, const TvGpuHybridRt *rt);
+/* Uploads the periodic terrain heightfield data (width x height, 4 half-floats
+   per texel: height, nx, nz, mountain_sun_vis) and tile albedo+emissive map
+   (width x height, RGBA8) for off-screen reflection raymarching & 1-bounce GI. */
+int tv_gpu_scene_heightfield(TvGpuScene *scene, int width, int height,
+                             const Uint16 *data_rgba16f, const Uint8 *albedo_rgba8);
 int tv_gpu_scene_polygon(TvGpuScene *scene, SDL_Texture *texture,
                           const TvGpuVertex *vertices, size_t count);
+/* Queues geometry rendered exclusively into the dynamic sun shadow map (skipped
+   by the visible scene pass), e.g. the player ship shadow caster. */
+int tv_gpu_scene_shadow_polygon(TvGpuScene *scene, SDL_Texture *texture,
+                                const TvGpuVertex *vertices, size_t count);
 int tv_gpu_scene_polygon_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
                                const TvGpuVertex *vertices, size_t count);
 int tv_gpu_scene_particle(TvGpuScene *scene, SDL_Texture *texture,

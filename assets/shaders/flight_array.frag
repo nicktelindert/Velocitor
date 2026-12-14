@@ -4,6 +4,7 @@ layout(set = 2, binding = 0) uniform sampler2DArray image;
 layout(set = 2, binding = 1) uniform sampler2DArray normal_map;
 layout(set = 2, binding = 2) uniform sampler2DArray roughness_map;
 layout(set = 2, binding = 3) uniform sampler2DArray height_map;
+layout(set = 2, binding = 4) uniform sampler2D shadow_map;
 
 struct PointLight {
     vec4 pos_radius;
@@ -17,6 +18,10 @@ layout(set = 3, binding = 0) uniform SceneLighting {
     vec4 ground_color; /* rgb: ground tint, w: map bitmask (1=N, 2=R, 4=H) */
     vec4 light_meta;   /* x: active dynamic light count, y: smooth lighting enabled */
     PointLight lights[16];
+    vec4 shadow_row0;
+    vec4 shadow_row1;
+    vec4 shadow_row2;
+    vec4 shadow_meta;
 } scene;
 
 layout(location = 0) in vec2 uv;
@@ -29,6 +34,7 @@ layout(location = 6) flat in float ao_receiver;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 normal;
 layout(location = 2) out float depth_out;
+layout(location = 3) out vec4 material_out;
 
 bool build_tbn(vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec3 n, float sign_det,
                out vec3 T, out vec3 B)
@@ -175,6 +181,46 @@ vec3 tonemap_srgb(vec3 linear_col)
     return pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
 }
 
+float eval_sun_shadow(vec3 view_pos, vec3 n_geo, vec3 L)
+{
+    if (scene.shadow_meta.x < 0.5) return 1.0;
+    float ndl = max(dot(n_geo, L), 0.0);
+    vec3 p = view_pos + n_geo * (0.025 + 0.045 * (1.0 - ndl));
+    float nx = dot(p, scene.shadow_row0.xyz) + scene.shadow_row0.w;
+    float ny = dot(p, scene.shadow_row1.xyz) + scene.shadow_row1.w;
+    float nz = dot(p, scene.shadow_row2.xyz) + scene.shadow_row2.w;
+    vec2 suv = vec2(nx * 0.5 + 0.5, 0.5 - ny * 0.5);
+    if (any(lessThanEqual(suv, vec2(0.002))) || any(greaterThanEqual(suv, vec2(0.998)))
+        || nz <= 0.0 || nz >= 1.0)
+        return 1.0;
+    float edge = max(abs(nx), abs(ny));
+    float fade = 1.0 - smoothstep(0.80, 0.98, edge);
+    if (fade <= 0.0) return 1.0;
+    float bias = 0.0014 + 0.0018 * (1.0 - ndl);
+    float texel = scene.shadow_meta.y;
+    float lit = 0.0;
+    if (scene.shadow_meta.x > 1.5) {
+        for (int oy = -1; oy <= 1; ++oy) {
+            for (int ox = -1; ox <= 1; ++ox) {
+                float d = texture(shadow_map, suv + vec2(ox, oy) * (texel * 1.15)).r;
+                lit += (nz - bias <= d) ? 1.0 : 0.0;
+            }
+        }
+        lit *= (1.0 / 9.0);
+    } else {
+        const vec2 offs[4] = vec2[4](
+            vec2(-0.65, -0.35), vec2(0.35, -0.65),
+            vec2(0.65,  0.35),  vec2(-0.35, 0.65)
+        );
+        for (int k = 0; k < 4; ++k) {
+            float d = texture(shadow_map, suv + offs[k] * (texel * 1.25)).r;
+            lit += (nz - bias <= d) ? 1.0 : 0.0;
+        }
+        lit *= 0.25;
+    }
+    return mix(1.0, mix(1.0 - scene.shadow_meta.z, 1.0, lit), fade);
+}
+
 void main()
 {
     vec3 dp1 = dFdx(view);
@@ -191,7 +237,9 @@ void main()
 
     int flags = int(scene.ground_color.w + 0.5);
     int dyn_count = int(scene.light_meta.x + 0.5);
-    if (flags == 0 && dyn_count == 0) {
+    vec3 mat_n = n;
+    float mat_r = (ao_receiver >= 0.5 && ao_receiver <= 1.5) ? 0.78 : 1.0;
+    if (flags == 0 && dyn_count == 0 && scene.shadow_meta.x < 0.5) {
         color = texture(image, vec3(uv, layer)) * tint;
         if (color.a == 0.0) discard;
     } else {
@@ -221,11 +269,13 @@ void main()
             ts = normalize(ts);
             N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n * ts.z);
         }
-        float roughness = 0.88;
+        float roughness = 0.82;
         if ((flags & 2) != 0) {
             float raw_r = textureGrad(roughness_map, vec3(sample_uv, layer), duv1, duv2).r;
             roughness = mix(0.16, 0.95, smoothstep(0.12, 0.65, raw_r));
         }
+        mat_n = N;
+        mat_r = (ao_receiver >= 0.5 && ao_receiver <= 1.5) ? roughness : 1.0;
         float shadow = 1.0;
         if (has_height) {
             vec3 L_sh = scene.up_view.w > 0.5
@@ -233,6 +283,9 @@ void main()
                 : normalize(-view + vec3(0.0, 0.20, 0.0));
             shadow = height_self_shadow(sample_uv, layer, duv1, duv2, rel_h,
                                         local_mean, border_fade, L_sh, T, B, n, view.z);
+        }
+        if (scene.up_view.w > 0.5 && scene.shadow_meta.x > 0.5) {
+            shadow *= eval_sun_shadow(view, n, normalize(scene.sun_view.xyz));
         }
         float cavity = has_height ? clamp(0.76 + rel_h * 0.48, 0.76, 1.12) : 1.0;
         vec3 lin_albedo = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
@@ -269,6 +322,7 @@ void main()
         color = vec4(tonemap_srgb(lit_lin), tex.a * tint.a);
     }
 
+    material_out = vec4(mat_n * 0.5 + 0.5, mat_r);
     float depth = any(notEqual(plane, vec3(0.0)))
         ? dot(plane, vec3(gl_FragCoord.xy, 1.0)) : gl_FragCoord.z;
     gl_FragDepth = depth;

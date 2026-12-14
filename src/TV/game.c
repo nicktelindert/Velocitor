@@ -742,9 +742,10 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
-                /* The MSAA/anisotropy filter levels load from the
-                   persisted settings. */
+                /* The MSAA/anisotropy filter levels and raytracing preset load
+                   from the persisted settings. */
                 tv_flight_view_set_filter(tv_filter_msaa_load(), tv_filter_anisotropy_load());
+                tv_flight_view_set_raytracing(tv_raytracing_mode_load());
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -764,12 +765,20 @@ load_level:
     front.texture_mode = tv_texture_mode_load();
     front.filter_msaa = tv_flight_view_filter_msaa();
     front.filter_anisotropy = tv_flight_view_filter_anisotropy();
+    front.raytracing_mode = tv_flight_view_raytracing();
     {
         /* Session overrides for the A/B captures, like TV_AI_SCALE. */
         const char *mode = SDL_getenv("TV_UI_MODE");
         if (mode && *mode) front.ui_mode = !strcmp(mode, "stretch");
         mode = SDL_getenv("TV_HUD_MODE");
         if (mode && *mode) front.hud_mode = !strcmp(mode, "wide");
+        mode = SDL_getenv("TV_RAYTRACING");
+        if (mode && *mode) {
+            int rt = (!strcmp(mode, "high") || !strcmp(mode, "2")) ? 2
+                   : (!strcmp(mode, "medium") || !strcmp(mode, "1")) ? 1 : 0;
+            front.raytracing_mode = rt;
+            tv_flight_view_set_raytracing(rt);
+        }
     }
     if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
@@ -1840,6 +1849,7 @@ run_loop:
                 int was_hud = front.hud_mode;
                 int was_msaa = front.filter_msaa;
                 int was_anisotropy = front.filter_anisotropy;
+                int was_rt = front.raytracing_mode;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
@@ -1857,20 +1867,24 @@ run_loop:
                     if (front.ui_mode != was_ui
                         || front.hud_mode != was_hud || front.texture_mode != was_texture
                         || front.filter_msaa != was_msaa
-                        || front.filter_anisotropy != was_anisotropy) {
+                        || front.filter_anisotropy != was_anisotropy
+                        || front.raytracing_mode != was_rt) {
                         if (!tv_texture_settings_save(front.ui_mode, front.hud_mode,
                                                  front.texture_mode, front.filter_msaa,
-                                                 front.filter_anisotropy)) {
+                                                 front.filter_anisotropy,
+                                                 front.raytracing_mode)) {
                             front.texture_mode = was_texture;
                             front.ui_mode = was_ui;
                             front.hud_mode = was_hud;
                             front.filter_msaa = was_msaa;
                             front.filter_anisotropy = was_anisotropy;
+                            front.raytracing_mode = was_rt;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
                                 "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
                         tv_flight_view_set_filter(front.filter_msaa, front.filter_anisotropy);
+                        tv_flight_view_set_raytracing(front.raytracing_mode);
                     }
                     if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas

@@ -59,6 +59,8 @@ typedef struct {
        count (1/2/4/8) and the anisotropic filtering level (0..16) that the
        GPU scene renders with while the frame upscale is off. */
     int filter_msaa, filter_anisotropy;
+    /* Optional hybrid raytracing: 0 = Off, 1 = Medium, 2 = High. */
+    int raytracing_mode;
     /* The optional AI texture upscaling: 0 = the original game textures,
        1 = the AI 2x level textures (applied at the next level load). */
     int texture_mode;

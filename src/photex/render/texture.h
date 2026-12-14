@@ -26,8 +26,11 @@ int tv_texture_mode_load(void);
    sampler, the default; 2..16 softens the textures and is opt-in). */
 int tv_filter_msaa_load(void);
 int tv_filter_anisotropy_load(void);
+/* Hybrid raytracing preset: 0 = Off, 1 = Medium, 2 = High. */
+int tv_raytracing_mode_load(void);
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
-                             int filter_msaa, int filter_anisotropy);
+                             int filter_msaa, int filter_anisotropy,
+                             int raytracing_mode);
 /* Single-tile BC7 (.dds) texture cache under <texture-dir>/texture-cache/<level>/:
    prefix is "orig_" for original 64x64 tiles and "up_" for 4x AI 256x256 tiles. */
 int tv_texture_cache_load_bc7(const char *level_name, const char *prefix,

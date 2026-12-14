@@ -982,6 +982,27 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
                 };
             }
             if (!tv_gpu_scene_lights(gpu, lights, light_count)) goto error;
+            {
+                int rt_quality = tv_gpu_scene_raytracing();
+                if (rt_quality > 0) {
+                    TvFlightProjection proj = tv_flight_projection(&active_cam);
+                    TvGpuHybridRt rt = {
+                        .quality = rt_quality,
+                        .space_mode = 2,
+                        .focal = (float)proj.focal,
+                        .camera_pos = {(float)camera->x, (float)camera->y, (float)camera->z},
+                        .right = {rx, ry, rz},
+                        .up = {ux, uy, uz},
+                        .forward = {fx, fy, fz},
+                        .sun_world = {0.f, 1.f, 0.f},
+                        .sun_weight = 0.f,
+                        .sky_horizon = {0.55f, 0.65f, 0.78f},
+                        .sky_zenith = {0.55f, 0.65f, 0.78f},
+                        .ground_tint = {0.28f, 0.30f, 0.36f}
+                    };
+                    if (!tv_gpu_scene_hybrid_rt(gpu, &rt)) goto error;
+                }
+            }
         }
     }
     if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) goto error;
