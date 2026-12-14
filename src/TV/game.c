@@ -1971,10 +1971,6 @@ run_loop:
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key >= SDLK_1 && event.key.key <= SDLK_7)
                 tv_weapon_select(&weapon, (TvGun)(event.key.key - SDLK_1));
-            if (show_hud && !tunnel.active && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-                && event.key.key == SDLK_N && mission.waypoint_count > 1) {
-                tv_route_next(&route, &mission);
-            }
         }
         if (!running) break;
         if (frontend_new_game) {
@@ -2237,14 +2233,14 @@ run_loop:
                 if (!tv_update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
                                            tv_cave_boss_id(&mission, &route, world_space))) goto done;
                 tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
-                int portal_blocked = route.waypoint < mission.waypoint_count
-                    && mission.waypoints[route.waypoint].type == 5;
+                int portal_blocked = !check_tunnel && tv_route_tunnel_blocked(&route, &mission, &objects,
+                    tunnel.portals.portals[current_tunnel].level);
                 if (!portal_blocked && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
                     if (!found_tunnels[current_tunnel]) {
                         found_tunnels[current_tunnel] = 1;
                         ++tunnels_found;
                     }
-                    tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[current_tunnel].level);
+                    tv_route_enter_tunnel(&route, &mission, &objects, tunnel.portals.portals[current_tunnel].level);
                     tv_weapon_clear_projectiles(&weapon);
                     shots.count = 0;
                     tv_effects_clear(effects);

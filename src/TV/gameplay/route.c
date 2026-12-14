@@ -129,29 +129,45 @@ void tv_route_step(TvRoute *route, const TvMission *mission, const TvObjects *ob
     if (route->waypoint >= mission->waypoint_count) route->finished = 1;
 }
 
-void tv_route_next(TvRoute *route, const TvMission *mission)
+static int mandatory_pending_before(const TvRoute *route, const TvMission *mission,
+                                    const TvObjects *objects, size_t limit)
 {
-    size_t n;
-    if (mission->waypoint_count <= 1) return;
-    if (route->waypoint >= mission->waypoint_count)
-        route->waypoint = mission->waypoint_count - 1;
-    for (n = 0; n < mission->waypoint_count; ++n) {
-        route->waypoint = (route->waypoint + 1) % mission->waypoint_count;
-        if (mission->waypoints[route->waypoint].type != 6) break;
+    for (size_t k = route->waypoint; k < limit && k < mission->waypoint_count; ++k) {
+        const TvWaypoint *w = &mission->waypoints[k];
+        if (w->type != 0 && w->type != 5) continue;
+        if (!objects || tv_route_target_object(w, objects) >= 0) return 1;
     }
+    return 0;
 }
 
-void tv_route_enter_tunnel(TvRoute *route, const TvMission *mission, const char *level)
+int tv_route_tunnel_blocked(const TvRoute *route, const TvMission *mission,
+                            const TvObjects *objects, const char *level)
+{
+    if (route->waypoint < mission->waypoint_count
+        && mission->waypoints[route->waypoint].type == 5)
+        return 1;
+    if (!level) return 0;
+    for (size_t i = route->waypoint; i < mission->waypoint_count; ++i) {
+        if (mission->waypoints[i].type == 1
+            && SDL_strcasecmp(mission->waypoints[i].destination, level) == 0)
+            return mandatory_pending_before(route, mission, objects, i);
+    }
+    return 0;
+}
+
+void tv_route_enter_tunnel(TvRoute *route, const TvMission *mission,
+                           const TvObjects *objects, const char *level)
 {
     size_t i;
-    for (i = 0; i < mission->waypoint_count; ++i) {
+    for (i = route->waypoint; i < mission->waypoint_count; ++i) {
         if (mission->waypoints[i].type == 1
             && SDL_strcasecmp(mission->waypoints[i].destination, level) == 0) {
-            route->waypoint = i + 1;
+            if (!mandatory_pending_before(route, mission, objects, i))
+                route->waypoint = i + 1;
             return;
         }
     }
-    /* Unlisted tunnels leave the current mission waypoint unchanged. */
+    /* Unlisted or already-passed tunnels leave the current mission waypoint unchanged. */
 }
 
 void tv_route_exit_tunnel(TvRoute *route, const TvMission *mission)

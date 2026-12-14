@@ -1391,7 +1391,7 @@ static int real_data(SDL_Renderer *renderer)
     }
     CHECK(tunnel.active && i < 200);
     CHECK(tunnel.active && camera.z > 0 && camera.z < 1);
-    tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[0].level);
+    tv_route_enter_tunnel(&route, &mission, &objects, tunnel.portals.portals[0].level);
     CHECK(route.waypoint == 4 && mission.waypoints[4].type == 4);
     CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
     pixels = malloc(1024 * 768 * 4);

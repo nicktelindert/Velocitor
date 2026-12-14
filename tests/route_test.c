@@ -58,18 +58,41 @@ int main(int argc, char **argv)
     CHECK(route.waypoint == 3 && route.notice == TV_ROUTE_CHECKPOINT);
     tv_route_step(&route, &mission, &objects, &player, 10);
     CHECK(route.waypoint == 3);
-    tv_route_next(&route, &mission);
-    CHECK(route.waypoint == 4);
-    tv_route_next(&route, &mission);
-    CHECK(route.waypoint == 1);
-    tv_route_step(&route, &mission, &objects, &player, 1);
-    CHECK(route.waypoint == 2 && route.notice == TV_ROUTE_NO_NOTICE);
+    /* Entering a mission tunnel with no live targets ahead advances, while
+       entering a tunnel while earlier mandatory targets remain alive is blocked. */
+    {
+        TvWaypoint tpoints[] = {
+            {.type = 6},
+            {.type = 0, .target_count = 1, .target_ids = ids},
+            {.type = 2, .x = 10485760},
+            {.type = 1, .destination = "LOCKED.LVL"},
+            {.type = 4},
+            {.type = 3}
+        };
+        TvMission tmission = {.waypoints = tpoints, .waypoint_count = 6};
+        TvRoute troute;
+        placed[0].destroyed = 0;
+        placed[0].strength = 4096;
+        CHECK(tv_route_init(&troute, &tmission));
+        CHECK(tv_route_tunnel_blocked(&troute, &tmission, &objects, "LOCKED.LVL"));
+        CHECK(!tv_route_tunnel_blocked(&troute, &tmission, &objects, "OPTIONAL.LVL"));
+        tv_route_enter_tunnel(&troute, &tmission, &objects, "LOCKED.LVL");
+        CHECK(troute.waypoint == 1);
+        placed[0].strength = 0;
+        CHECK(!tv_route_tunnel_blocked(&troute, &tmission, &objects, "LOCKED.LVL"));
+        tv_route_enter_tunnel(&troute, &tmission, &objects, "LOCKED.LVL");
+        CHECK(troute.waypoint == 4);
+        tv_route_exit_tunnel(&troute, &tmission);
+        CHECK(troute.waypoint == 5);
+        /* Re-entering an already-passed tunnel must not rewind progress. */
+        tv_route_enter_tunnel(&troute, &tmission, &objects, "LOCKED.LVL");
+        CHECK(troute.waypoint == 5);
+        tv_route_free(&troute);
+    }
     route.waypoint = mission.waypoint_count;
     tv_route_step(&route, &mission, &objects, &player, 1);
     CHECK(route.waypoint == mission.waypoint_count);
     CHECK(route.finished);
-    tv_route_next(&route, &mission);
-    CHECK(route.waypoint == 1);
     tv_route_free(&route);
     {
         TvWaypoint goals[] = {{.type = 0, .target_count = 1, .target_ids = ids}, {.type = 3}};
@@ -141,11 +164,11 @@ int main(int argc, char **argv)
         CHECK(route.waypoint == 3 && real.waypoints[3].type == 1);
         tv_route_step(&route, &real, &real_objects, &player, 1);
         CHECK(route.waypoint == 3);
-        tv_route_enter_tunnel(&route, &real, "ARTIC-T1.LVL");
+        tv_route_enter_tunnel(&route, &real, &real_objects, "ARTIC-T1.LVL");
         CHECK(route.waypoint == 4 && real.waypoints[4].type == 4);
         tv_route_exit_tunnel(&route, &real);
         CHECK(route.waypoint == 5 && real.waypoints[5].target_ids[0] == 7);
-        tv_route_enter_tunnel(&route, &real, "OPTIONAL.LVL");
+        tv_route_enter_tunnel(&route, &real, &real_objects, "OPTIONAL.LVL");
         CHECK(route.waypoint == 5);
         tv_route_exit_tunnel(&route, &real);
         CHECK(route.waypoint == 5);
@@ -185,7 +208,7 @@ int main(int argc, char **argv)
                 CHECK(route.waypoint == boss + 1 && route.notice == TV_ROUTE_BOSS_DESTROYED);
                 if (n == 0) {
                     CHECK(real.waypoints[route.waypoint].type == 3);
-                    tv_route_enter_tunnel(&route, &real, "ARTIC-T2.LVL");
+                    tv_route_enter_tunnel(&route, &real, &real_objects, "ARTIC-T2.LVL");
                     CHECK(route.waypoint == boss + 1);
                     tv_route_exit_tunnel(&route, &real);
                     CHECK(route.waypoint == boss + 1);

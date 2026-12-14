@@ -300,7 +300,9 @@ static int boss_bar(const TvHud *hud, SDL_Renderer *renderer, const BarView *vie
     float x = view->x, y = height - 12 * view->ky;
     SDL_FRect box = {x + 4 * view->kx, y, (label_width + 3) * view->kx, 9 * view->ky};
     if (!color(hud, renderer, 8) || !SDL_RenderFillRect(renderer, &box)) return 0;
-    if (!bar_text_at(renderer, x, y, view->kx, view->ky, 5 + label_width / 2, 1, "BOSS")) return 0;
+    if (!color(hud, renderer, 63)
+        || !bar_text_at(renderer, x, y, view->kx, view->ky, 5.5f + label_width / 2.0f, 2, "BOSS"))
+        return 0;
     for (row = 0; row < 7; ++row)
         if (!boss_gauge_row(hud, renderer, x, y, view->kx, view->ky, bar_start, row,
                             (int)((bar_end - bar_start) * fill), fill, row)) return 0;
