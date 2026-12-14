@@ -71,7 +71,8 @@ endif()
 # Every GLSL shader compiles into a C-string header via glslangValidator (the
 # flight pair keeps its historical symbol names).
 set(TV_SHADERS flight.vert flight.frag flight_array.frag ao.vert ao.frag ao_composite.frag fog.frag
-    particle.frag terrain.vert terrain.frag terrain_array.frag cloud.vert cloud.frag)
+    particle.frag terrain.vert terrain.frag terrain_array.frag cloud.vert cloud.frag sky.frag
+    shadow.vert shadow.frag rt_hybrid.frag rt_composite.frag)
 foreach(shader IN LISTS TV_SHADERS)
     string(REPLACE "." "_" symbol "${shader}")
     if(shader STREQUAL "flight.vert")
@@ -121,9 +122,9 @@ target_link_libraries(tvdata PUBLIC PkgConfig::SDL3 ${TV_LIBM})
 add_library(photex_pickups src/photex/world/pickup.c)
 target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
 target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
-add_library(tvgame src/TV/campaign/campaign.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
+add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
-    src/TV/gameplay/flight.c src/TV/render/terrain_atlas.c)
+    src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
 target_link_libraries(tvgame PUBLIC photex_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
@@ -151,6 +152,10 @@ target_include_directories(iso_install_test PRIVATE ${TV_INCLUDE_DIRS} src/phote
 target_link_libraries(iso_install_test PRIVATE PkgConfig::SDL3)
 add_test(NAME iso_install COMMAND iso_install_test)
 set_tests_properties(iso_install PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+add_executable(updater_test tests/updater_test.c src/TV/updater.c)
+target_include_directories(updater_test PRIVATE ${TV_INCLUDE_DIRS})
+target_link_libraries(updater_test PRIVATE PkgConfig::SDL3)
+add_test(NAME updater_test COMMAND updater_test)
 # The AI batch strip layout (the last bug): the strip geometry without game
 # data or model inference.
 add_executable(atlas_layout_test tests/atlas_layout_test.c src/TV/render/terrain_atlas.c)
@@ -171,6 +176,9 @@ add_test(NAME model_test COMMAND model_test)
 add_executable(campaign_test tests/campaign_test.c)
 target_link_libraries(campaign_test PRIVATE tvgame)
 add_test(NAME campaign_test COMMAND campaign_test)
+add_executable(savegame_test tests/savegame_test.c src/TV/gameplay/route.c src/TV/gameplay/fighter.c src/TV/gameplay/tank.c src/TV/gameplay/cave.c)
+target_link_libraries(savegame_test PRIVATE tvgame PkgConfig::SDL3 ${TV_LIBM})
+add_test(NAME savegame_test COMMAND savegame_test)
 set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c)
@@ -181,6 +189,7 @@ set(VELOCITOR_SOURCES
     src/app/app.c
     src/TV/game.c
     src/TV/install.c
+    src/TV/updater.c
     src/photex/resources/iso9660.c
     src/TV/audio/audio.c
     src/TV/gameplay/cave.c

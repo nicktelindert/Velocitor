@@ -249,11 +249,12 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model, int scale)
         in.substract_mean_normalize(mean, norm);
     }
     {
+        const std::vector<int> &inputs = model->input_indexes();
+        const std::vector<int> &outputs = model->output_indexes();
+        if (inputs.empty() || outputs.empty()) goto fail;
         ncnn::Extractor extractor = model->create_extractor();
-        if (extractor.input("data", in) != 0 && extractor.input("in0", in) != 0)
-            goto fail;
-        if (extractor.extract("output", out) != 0 && extractor.extract("out0", out) != 0)
-            goto fail;
+        if (extractor.input(inputs[0], in) != 0) goto fail;
+        if (extractor.extract(outputs[0], out) != 0) goto fail;
     }
     /* A 4x model in the 2x slot: a box average of 16 texels would blur the
        model's detail back toward the original look, so the 2x texel samples
@@ -351,6 +352,135 @@ SDL_Surface *tv_ai_scale_level_4x(SDL_Surface *surface)
     return ai_run(surface, level_net_4x, 4);
 }
 
+static double kaiser_bessel_i0(double x)
+{
+    double sum = 1.0, term = 1.0, half = x * 0.5;
+    for (int k = 1; k <= 12; ++k) {
+        term *= (half / k) * (half / k);
+        sum += term;
+    }
+    return sum;
+}
+
+static float kaiser_sinc_weight(double x)
+{
+    const double a = 3.0, beta = 4.0;
+    double ax = fabs(x);
+    if (ax >= a) return 0.0f;
+    double sinc = ax < 1e-8 ? 1.0 : sin(3.14159265358979323846 * x)
+                                  / (3.14159265358979323846 * x);
+    double t = x / a;
+    double win = kaiser_bessel_i0(beta * sqrt(1.0 - t * t)) / kaiser_bessel_i0(beta);
+    return (float)(sinc * win);
+}
+
+SDL_Surface *tv_ai_scale_downsample_half(SDL_Surface *surface)
+{
+    enum { TAPS = 12 };
+    if (!surface || surface->format != SDL_PIXELFORMAT_RGBA32 || !surface->pixels
+        || surface->w < 2 || surface->h < 2) return NULL;
+    const int sw = surface->w, sh = surface->h;
+    const int dw = sw / 2, dh = sh / 2;
+    SDL_Surface *dst = SDL_CreateSurface(dw, dh, SDL_PIXELFORMAT_RGBA32);
+    if (!dst) return NULL;
+
+    int (*x_idx)[TAPS] = (int (*)[TAPS])malloc((size_t)dw * sizeof(*x_idx));
+    float (*x_w)[TAPS] = (float (*)[TAPS])malloc((size_t)dw * sizeof(*x_w));
+    int (*y_idx)[TAPS] = (int (*)[TAPS])malloc((size_t)dh * sizeof(*y_idx));
+    float (*y_w)[TAPS] = (float (*)[TAPS])malloc((size_t)dh * sizeof(*y_w));
+    float *temp = (float *)malloc((size_t)dw * (size_t)sh * 4u * sizeof(*temp));
+    if (!x_idx || !x_w || !y_idx || !y_w || !temp) {
+        free(x_idx); free(x_w); free(y_idx); free(y_w); free(temp);
+        SDL_DestroySurface(dst);
+        return NULL;
+    }
+
+    auto mirror_idx = [](int s, int len) {
+        while (s < 0 || s >= len) {
+            if (s < 0) s = -s - 1;
+            if (s >= len) s = 2 * len - 1 - s;
+        }
+        return s;
+    };
+    auto build_taps = [&mirror_idx](int src_len, int dst_len, int (*idx)[TAPS], float (*w)[TAPS]) {
+        double scale = (double)src_len / (double)dst_len;
+        for (int d = 0; d < dst_len; ++d) {
+            double center = (d + 0.5) * scale - 0.5;
+            int start = (int)floor(center - 3.0 * scale) + 1;
+            float sum = 0.0f;
+            for (int t = 0; t < TAPS; ++t) {
+                int s = start + t;
+                double dist = (s - center) / scale;
+                float wt = fabs(dist) < 3.0 ? kaiser_sinc_weight(dist) : 0.0f;
+                idx[d][t] = mirror_idx(s, src_len);
+                w[d][t] = wt;
+                sum += wt;
+            }
+            if (sum > 0.0f) {
+                for (int t = 0; t < TAPS; ++t) w[d][t] /= sum;
+            } else {
+                idx[d][0] = mirror_idx((int)center, src_len);
+                w[d][0] = 1.0f;
+                for (int t = 1; t < TAPS; ++t) w[d][t] = 0.0f;
+            }
+        }
+    };
+    build_taps(sw, dw, x_idx, x_w);
+    build_taps(sh, dh, y_idx, y_w);
+
+    for (int y = 0; y < sh; ++y) {
+        const unsigned char *srow = (const unsigned char *)surface->pixels + (size_t)y * surface->pitch;
+        float *trow = temp + (size_t)y * dw * 4u;
+        for (int x = 0; x < dw; ++x) {
+            float r = 0.f, g = 0.f, b = 0.f, a = 0.f;
+            for (int t = 0; t < TAPS; ++t) {
+                float wt = x_w[x][t];
+                if (wt == 0.f) continue;
+                const unsigned char *p = srow + (size_t)x_idx[x][t] * 4u;
+                float pa = p[3] * (1.0f / 255.0f);
+                r += wt * p[0] * pa;
+                g += wt * p[1] * pa;
+                b += wt * p[2] * pa;
+                a += wt * pa;
+            }
+            trow[x * 4 + 0] = r;
+            trow[x * 4 + 1] = g;
+            trow[x * 4 + 2] = b;
+            trow[x * 4 + 3] = a;
+        }
+    }
+    for (int y = 0; y < dh; ++y) {
+        unsigned char *drow = (unsigned char *)dst->pixels + (size_t)y * dst->pitch;
+        for (int x = 0; x < dw; ++x) {
+            float r = 0.f, g = 0.f, b = 0.f, a = 0.f;
+            for (int t = 0; t < TAPS; ++t) {
+                float wt = y_w[y][t];
+                if (wt == 0.f) continue;
+                const float *p = temp + ((size_t)y_idx[y][t] * dw + x) * 4u;
+                r += wt * p[0];
+                g += wt * p[1];
+                b += wt * p[2];
+                a += wt * p[3];
+            }
+            float clamped_a = fminf(1.0f, fmaxf(0.0f, a));
+            if (clamped_a > 1e-4f) {
+                float inv_a = 1.0f / a;
+                r = fminf(255.0f, fmaxf(0.0f, r * inv_a));
+                g = fminf(255.0f, fmaxf(0.0f, g * inv_a));
+                b = fminf(255.0f, fmaxf(0.0f, b * inv_a));
+            } else {
+                r = g = b = 0.0f;
+            }
+            drow[x * 4 + 0] = (unsigned char)(r + 0.5f);
+            drow[x * 4 + 1] = (unsigned char)(g + 0.5f);
+            drow[x * 4 + 2] = (unsigned char)(b + 0.5f);
+            drow[x * 4 + 3] = (unsigned char)(clamped_a * 255.0f + 0.5f);
+        }
+    }
+    free(x_idx); free(x_w); free(y_idx); free(y_w); free(temp);
+    return dst;
+}
+
 static unsigned char clamp_byte(float v)
 {
     if (v <= 0.0f) return 0;
@@ -375,19 +505,12 @@ static SDL_Surface *ai_run_pbr(SDL_Surface *surface, ncnn::Net *model, TvAiPbrMa
 
     ncnn::Mat out;
     {
+        const std::vector<int> &inputs = model->input_indexes();
+        const std::vector<int> &outputs = model->output_indexes();
+        if (inputs.empty() || outputs.empty()) return NULL;
         ncnn::Extractor extractor = model->create_extractor();
-        int in_ok = (extractor.input("in0", in) == 0 || extractor.input("data", in) == 0);
-        if (!in_ok) {
-            const std::vector<const char *> &names = model->input_names();
-            if (!names.empty()) in_ok = (extractor.input(names[0], in) == 0);
-        }
-        if (!in_ok) return NULL;
-        int out_ok = (extractor.extract("out0", out) == 0 || extractor.extract("output", out) == 0);
-        if (!out_ok) {
-            const std::vector<const char *> &names = model->output_names();
-            if (!names.empty()) out_ok = (extractor.extract(names[0], out) == 0);
-        }
-        if (!out_ok) return NULL;
+        if (extractor.input(inputs[0], in) != 0) return NULL;
+        if (extractor.extract(outputs[0], out) != 0) return NULL;
     }
 
     if (out.w <= 0 || out.h <= 0 || out.c < 1

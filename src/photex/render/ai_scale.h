@@ -35,6 +35,10 @@ int tv_ai_scale_level_4x_available(void);
    Returns NULL when the model is absent — the terrain atlas falls back to
    the 2x path. */
 SDL_Surface *tv_ai_scale_level_4x(SDL_Surface *surface);
+/* Premultiplied Kaiser-windowed sinc 2x downsample (w x h -> (w/2) x (h/2))
+   used by Ultra texture mode to refine 2-pass 1024x1024 AI tiles into crisp
+   512x512 textures without high-frequency overshoot. */
+SDL_Surface *tv_ai_scale_downsample_half(SDL_Surface *surface);
 
 /* Optional SPAN-based PBR map generators (assets/ai/pbr-*.{param,bin}).
    Each model is independent and optional; missing models gracefully leave

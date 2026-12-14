@@ -82,6 +82,15 @@ float kaiser_sinc(double x)
     return (float)(sinc * window);
 }
 
+static int mirror_mip_index(int s, int len)
+{
+    while (s < 0 || s >= len) {
+        if (s < 0) s = -s - 1;
+        if (s >= len) s = 2 * len - 1 - s;
+    }
+    return s;
+}
+
 void build_mip_taps(int src_len, int dst_len, int indices[MIP_TAPS], float weights[MIP_TAPS], int dst)
 {
     double scale = (double)src_len / (double)dst_len;
@@ -92,7 +101,7 @@ void build_mip_taps(int src_len, int dst_len, int indices[MIP_TAPS], float weigh
         int s = start + t;
         double dist = (s - center) / scale;
         float w = fabs(dist) < 3.0 ? kaiser_sinc(dist) : 0.0f;
-        indices[t] = s < 0 ? 0 : s >= src_len ? src_len - 1 : s;
+        indices[t] = mirror_mip_index(s, src_len);
         weights[t] = w;
         sum += w;
     }
@@ -100,7 +109,7 @@ void build_mip_taps(int src_len, int dst_len, int indices[MIP_TAPS], float weigh
         for (int t = 0; t < MIP_TAPS; ++t) weights[t] /= sum;
     } else {
         int c = (int)center;
-        indices[0] = c < 0 ? 0 : c >= src_len ? src_len - 1 : c;
+        indices[0] = mirror_mip_index(c, src_len);
         weights[0] = 1.0f;
         for (int t = 1; t < MIP_TAPS; ++t) weights[t] = 0.0f;
     }

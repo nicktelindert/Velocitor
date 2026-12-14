@@ -22,7 +22,7 @@ void tv_model_scene_set_cache_context(const char *level_name, int ai_textures)
         SDL_strlcpy(model_cache_level, level_name, sizeof(model_cache_level));
     else
         model_cache_level[0] = '\0';
-    model_cache_ai = ai_textures ? 1 : 0;
+    model_cache_ai = ai_textures < 0 ? 0 : ai_textures > 2 ? 2 : ai_textures;
 }
 
 typedef struct {
@@ -355,16 +355,22 @@ static SDL_Surface *pad_model_surface(const SDL_Surface *src, int pad, int dilat
             free(buf);
         }
     }
+    /* Mirror-pad (reflect) rather than clamp-to-edge so SPAN's receptive field
+       sees real 2D surface grain instead of 1D streaked borders. */
     for (int y = 0; y < h + pad * 2; ++y) {
         int sy = y - pad;
-        if (sy < 0) sy = 0;
-        if (sy >= h) sy = h - 1;
+        while (sy < 0 || sy >= h) {
+            if (sy < 0) sy = -sy - 1;
+            if (sy >= h) sy = 2 * h - 1 - sy;
+        }
         const unsigned char *srow = (const unsigned char *)base->pixels + (size_t)sy * base->pitch;
         unsigned char *drow = (unsigned char *)padded->pixels + (size_t)y * padded->pitch;
         for (int x = 0; x < w + pad * 2; ++x) {
             int sx = x - pad;
-            if (sx < 0) sx = 0;
-            if (sx >= w) sx = w - 1;
+            while (sx < 0 || sx >= w) {
+                if (sx < 0) sx = -sx - 1;
+                if (sx >= w) sx = 2 * w - 1 - sx;
+            }
             memcpy(drow + x * 4, srow + sx * 4, 4);
         }
     }
@@ -383,9 +389,13 @@ static SDL_GPUTexture *load_or_gen_model_pbr(SDL_Renderer *renderer, const char 
     static const char *const up_pfx[TV_AI_PBR_COUNT] = {
         "up_norm_", "up_rough_", "up_height_"
     };
+    static const char *const ultra_pfx[TV_AI_PBR_COUNT] = {
+        "ultra_norm_", "ultra_rough_", "ultra_height_"
+    };
     const char *pbr_env = getenv("TV_AI_PBR");
     if (pbr_env && !strcmp(pbr_env, "0")) return NULL;
-    const char *prefix = ai_mode ? up_pfx[map] : orig_pfx[map];
+    const char *prefix = ai_mode >= 2 ? ultra_pfx[map]
+                       : ai_mode == 1 ? up_pfx[map] : orig_pfx[map];
     const int mips = tv_bc7_mip_count(cell, cell);
     TvBc7Image img = {0};
     int have = model_cache_level[0]
@@ -430,10 +440,13 @@ SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *reso
                                         const unsigned char palette[768], int masked)
 {
     if (!tv_gpu_scene_get(renderer) || !tv_gpu_supports_bc7(renderer)) return NULL;
-    int ai_mode = model_cache_ai && side == 64 && tv_ai_scale_level_4x_available();
-    int cell = ai_mode ? 256 : side;
+    int ai_mode = (model_cache_ai > 0 && side == 64 && tv_ai_scale_level_4x_available())
+        ? model_cache_ai : 0;
+    int cell = ai_mode >= 2 ? 512 : ai_mode == 1 ? 256 : side;
     int mips = tv_bc7_mip_count(cell, cell);
-    const char *albedo_prefix = ai_mode
+    const char *albedo_prefix = ai_mode >= 2
+        ? (masked ? "ultra_m_" : "ultra_")
+        : ai_mode == 1
         ? (masked ? "up_m_" : "up_")
         : (masked ? "orig_m_" : "orig_");
     TvBc7Image albedo_bc7 = {0};
@@ -453,20 +466,37 @@ SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *reso
                 row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
             }
         }
-        if (ai_mode) {
+        if (ai_mode > 0) {
             const int pad = 32;
             SDL_Surface *padded = pad_model_surface(raw, pad, 0);
             SDL_Surface *up = padded ? tv_ai_scale_level_4x(padded) : NULL;
             SDL_DestroySurface(padded);
             if (up) {
-                albedo_surf = SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32);
-                SDL_Rect src = {pad * 4, pad * 4, cell, cell};
-                SDL_Rect dst = {0, 0, cell, cell};
-                if (albedo_surf && !SDL_BlitSurface(up, &src, albedo_surf, &dst)) {
-                    SDL_DestroySurface(albedo_surf);
-                    albedo_surf = NULL;
+                SDL_Surface *p1 = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
+                SDL_Rect src = {pad * 4, pad * 4, 256, 256};
+                SDL_Rect dst = {0, 0, 256, 256};
+                if (p1 && !SDL_BlitSurface(up, &src, p1, &dst)) {
+                    SDL_DestroySurface(p1);
+                    p1 = NULL;
                 }
                 SDL_DestroySurface(up);
+                if (ai_mode >= 2 && p1) {
+                    SDL_Surface *p2_in = pad_model_surface(p1, pad, 0);
+                    SDL_Surface *p2_up = p2_in ? tv_ai_scale_level_4x(p2_in) : NULL;
+                    SDL_DestroySurface(p2_in);
+                    SDL_DestroySurface(p1);
+                    if (p2_up) {
+                        SDL_Surface *raw_1024 = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
+                        SDL_Rect s2 = {pad * 4, pad * 4, 1024, 1024};
+                        SDL_Rect d2 = {0, 0, 1024, 1024};
+                        if (raw_1024 && SDL_BlitSurface(p2_up, &s2, raw_1024, &d2))
+                            albedo_surf = tv_ai_scale_downsample_half(raw_1024);
+                        SDL_DestroySurface(raw_1024);
+                        SDL_DestroySurface(p2_up);
+                    }
+                } else {
+                    albedo_surf = p1;
+                }
             }
             if (!albedo_surf) {
                 ai_mode = 0;
@@ -1079,6 +1109,66 @@ int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                 || !tv_flight_batch_flush(&batch))
                 return 0;
         }
+    }
+    return 1;
+}
+
+int tv_model_scene_draw_player_shadow(const TvModelScene *scene,
+                                      const TvFlightCamera *player,
+                                      const TvFlightCamera *camera,
+                                      const float sun_world[3], double scale)
+{
+    if (!scene || !scene->player_loaded || !player || !camera || !camera->gpu) return 1;
+    const TvModel *model = &scene->player;
+    if (model->scale <= 0 || scale <= 0.0) return 1;
+
+    /* Offset along -sun_world so the projected orthographic ground shadow lands at
+       the exact same world spot while sitting strictly behind the visible 3rd-person
+       ship from the sun's perspective (zero false self-shadowing). */
+    const double sun_off = 0.16;
+    double sx = camera->x + nearest_delta(player->x - camera->x) - (double)sun_world[0] * sun_off;
+    double sy = player->y - (double)sun_world[1] * sun_off;
+    double sz = camera->z + nearest_delta(player->z - camera->z) - (double)sun_world[2] * sun_off;
+
+    double cy = cos(player->yaw), sy_a = sin(player->yaw);
+    double cp = cos(player->pitch), sp = sin(player->pitch);
+    double cr = cos(player->roll), sr = sin(player->roll);
+
+    double cam_cy = cos(camera->yaw), cam_sy = sin(camera->yaw);
+    double cam_cp = cos(camera->pitch), cam_sp = sin(camera->pitch);
+    double cam_cr = cos(camera->roll), cam_sr = sin(camera->roll);
+
+    double inv = scale / (model->scale * 16.0);
+    for (size_t j = 0; j < model->face_count; ++j) {
+        const TvModelFace *face = &model->faces[j];
+        TvGpuVertex verts[8];
+        if (face->corner_count < 3 || face->corner_count > 8) continue;
+        for (size_t k = 0; k < face->corner_count; ++k) {
+            const TvModelVertex *mv = &model->vertices[face->corners[k].vertex];
+            double px = mv->x * inv, py = mv->y * inv, pz = mv->z * inv;
+            double rx = px * cr - py * sr, ry = px * sr + py * cr;
+            double wy = ry * cp + pz * sp, wz = pz * cp - ry * sp;
+            double dx = (sx + rx * cy + wz * sy_a) - camera->x;
+            double dy = (sy + wy) - camera->y;
+            double dz = (sz - rx * sy_a + wz * cy) - camera->z;
+            double fwd = dx * cam_sy + dz * cam_cy;
+            double rgt = dx * cam_cy - dz * cam_sy;
+            double up  = dy * cam_cp - fwd * cam_sp;
+            verts[k] = (TvGpuVertex){
+                .position = {0.f, 0.f, 0.f, 1.f},
+                .uv = {0.f, 0.f, 0.f},
+                .color = {1.f, 1.f, 1.f, 1.f},
+                .depth_plane = {0.f, 0.f, 0.f},
+                .view_position = {
+                    (float)(rgt * cam_cr + up * cam_sr),
+                    (float)(up * cam_cr - rgt * cam_sr),
+                    (float)(dy * cam_sp + fwd * cam_cp),
+                    1.0f
+                }
+            };
+        }
+        if (!tv_gpu_scene_shadow_polygon(camera->gpu, NULL, verts, face->corner_count))
+            return 0;
     }
     return 1;
 }

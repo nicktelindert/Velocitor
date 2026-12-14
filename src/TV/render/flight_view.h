@@ -38,6 +38,9 @@ void tv_flight_view_set_ambient_occlusion(int enable);
 void tv_flight_view_set_filter(int msaa_samples, int anisotropy);
 int tv_flight_view_filter_msaa(void);
 int tv_flight_view_filter_anisotropy(void);
+/* Hybrid raytracing preset: 0 = Off, 1 = Medium, 2 = High. */
+void tv_flight_view_set_raytracing(int mode);
+int tv_flight_view_raytracing(void);
 /* Applies the render settings to the next tv_gpu_scene_create. */
 void tv_flight_view_scene_preset(SDL_Renderer *renderer);
 

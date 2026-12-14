@@ -250,7 +250,8 @@ int tv_texture_mode_load(void)
     char option[32];
     int mode = 0;
     if (!read_setting_line(option, 2)) return mode;
-    if (!strcmp(option, "ai\n")) mode = 1;
+    if (!strcmp(option, "high\n") || !strcmp(option, "ai\n")) mode = 1;
+    else if (!strcmp(option, "ultra\n")) mode = 2;
     else if (strcmp(option, "original\n") && strcmp(option, "\n"))
         fprintf(stderr, "Invalid texture mode in %s\n", TEXTURE_SETTING);
     return mode;
@@ -286,18 +287,82 @@ int tv_filter_anisotropy_load(void)
     return anisotropy;
 }
 
+/* Hybrid raytracing quality preset: 0 = Off, 1 = Medium, 2 = High. */
+int tv_raytracing_mode_load(void)
+{
+    char option[32];
+    int mode = 0;
+    if (!read_setting_line(option, 5)) return mode;
+    if (!strcmp(option, "medium\n")) mode = 1;
+    else if (!strcmp(option, "high\n")) mode = 2;
+    else if (strcmp(option, "off\n") && strcmp(option, "\n"))
+        fprintf(stderr, "Invalid raytracing mode in %s\n", TEXTURE_SETTING);
+    return mode;
+}
+
+/* Persisted widescreen resolution: "desktop" -> (0, 0), or "<W>x<H>" where
+   aspect ratio is strictly wider than 4:3 (W * 10 >= H * 15). */
+void tv_resolution_load(int *width, int *height)
+{
+    char option[32];
+    int w = 0, h = 0;
+    if (width) *width = 0;
+    if (height) *height = 0;
+    if (!read_setting_line(option, 6)) return;
+    if (!strcmp(option, "desktop\n") || !strcmp(option, "\n")) return;
+    if (sscanf(option, "%dx%d", &w, &h) == 2 && w >= 640 && h >= 400
+        && (long long)w * 10 >= (long long)h * 15) {
+        if (width) *width = w;
+        if (height) *height = h;
+    } else {
+        fprintf(stderr, "Invalid resolution in %s\n", TEXTURE_SETTING);
+    }
+}
+
+/* Persisted outdoor draw distance in tiles (8, 10, 16, 24 or 32; default 10). */
+int tv_draw_distance_load(void)
+{
+    char option[32];
+    int dist = 10;
+    if (!read_setting_line(option, 7)) return dist;
+    {
+        int value = atoi(option);
+        if (value == 8 || value == 10 || value == 16 || value == 24 || value == 32) dist = value;
+        else if (strcmp(option, "\n"))
+            fprintf(stderr, "Invalid draw distance in %s\n", TEXTURE_SETTING);
+    }
+    return dist;
+}
+
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
-                             int filter_msaa, int filter_anisotropy)
+                             int filter_msaa, int filter_anisotropy,
+                             int raytracing_mode,
+                             int resolution_width, int resolution_height,
+                             int draw_distance)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
-    char value[128];
+    static const char *const tex_names[3] = {"original", "high", "ultra"};
+    static const char *const rt_names[3] = {"off", "medium", "high"};
+    char res_buf[32], value[224];
     if (!state.directory) return 1;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n",
+    if (texture_mode < 0 || texture_mode > 2) texture_mode = 0;
+    if (raytracing_mode < 0 || raytracing_mode > 2) raytracing_mode = 0;
+    if (resolution_width > 0 && resolution_height > 0
+        && (long long)resolution_width * 10 >= (long long)resolution_height * 15)
+        snprintf(res_buf, sizeof(res_buf), "%dx%d", resolution_width, resolution_height);
+    else
+        SDL_strlcpy(res_buf, "desktop", sizeof(res_buf));
+    if (draw_distance != 8 && draw_distance != 10 && draw_distance != 16
+        && draw_distance != 24 && draw_distance != 32)
+        draw_distance = 10;
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
-             texture_mode ? "ai" : "original",
-             filter_msaa, filter_anisotropy);
+             tex_names[texture_mode],
+             filter_msaa, filter_anisotropy,
+             rt_names[raytracing_mode],
+             res_buf, draw_distance);
     return save_setting(TEXTURE_SETTING, value);
 }
 
@@ -423,6 +488,26 @@ static void migrate_setting(void)
     free(current); free(legacy);
 }
 
+/* One-time migration for wrap/mirror-padded BC7 tiles: clears pre-v2 cached
+   level directories built with clamp-to-edge padding so tiles regenerate cleanly
+   without streaked borders. */
+static void migrate_bc7_cache_v2(void)
+{
+    char *marker = join_path(state.directory, "texture-cache-v2.cfg");
+    char *cache_dir = join_path(state.directory, "texture-cache");
+    SDL_PathInfo info;
+    if (!marker || !cache_dir) { free(marker); free(cache_dir); return; }
+    if (!SDL_GetPathInfo(marker, &info)) {
+        if (SDL_GetPathInfo(cache_dir, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
+            if (remove_tree(cache_dir))
+                fprintf(stderr, "Cleared legacy clamp-padded texture cache for seamless rebuild\n");
+        }
+        save_setting("texture-cache-v2.cfg", "2\n");
+    }
+    free(marker);
+    free(cache_dir);
+}
+
 int tv_texture_init(const char *directory)
 {
     if (state.directory || !directory || !*directory) {
@@ -444,6 +529,7 @@ int tv_texture_init(const char *directory)
     migrate_setting();
     state.ready = 1;
     remove_ai_leftovers();
+    migrate_bc7_cache_v2();
     return 1;
 }
 

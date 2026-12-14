@@ -29,11 +29,14 @@
 #include "frontend.h"
 #include "ai_scale.h"
 #include "texture.h"
+#include "ai_scale.h"
 #include "terrain_atlas.h"
 #include "flight_view.h"
 #include "render_check.h"
 #include "install.h"
+#include "updater.h"
 #include "campaign.h"
+#include "savegame.h"
 #include "movie.h"
 
 #include <SDL3/SDL.h>
@@ -44,6 +47,62 @@
 #include <string.h>
 
 enum { WIDTH = 1024, HEIGHT = 768 };
+
+/* Reads the .MOD music filename from line 15 of a .LVL descriptor so saved
+   games populate DOS GAME.EXE's 0x836b0 music slot cleanly. */
+static void read_level_music(const char *pod_path, const char *level_name,
+                             char *out, size_t out_size)
+{
+    TvPod pod = {0};
+    TextFile text = {0};
+    char res_name[33], line[128];
+    int i;
+    out[0] = '\0';
+    if (!pod_path || !level_name || !tv_resource_name(res_name, "LEVELS\\", level_name)) return;
+    if (!tv_pod_read(pod_path, &pod)) return;
+    if (tv_read_text(pod_path, &pod, res_name, &text)) {
+        for (i = 0; i < 15; ++i) {
+            if (!tv_next_line(&text, line, sizeof(line))) { line[0] = '\0'; break; }
+        }
+        if (line[0]) SDL_strlcpy(out, line, out_size);
+        free(text.data);
+    }
+    tv_pod_free(&pod);
+}
+
+/* Applies a widescreen display resolution: (0, 0) = borderless desktop
+   fullscreen; otherwise exact fullscreen mode if supported, or a centred
+   widescreen window of that size. */
+static int apply_window_resolution(SDL_Window *window, int width, int height)
+{
+    if (!window) return 1;
+    if (width <= 0 || height <= 0) {
+        if (!SDL_SetWindowFullscreenMode(window, NULL)
+            || !SDL_SetWindowFullscreen(window, true)) {
+            fprintf(stderr, "Cannot switch to desktop fullscreen: %s\n", SDL_GetError());
+            return 0;
+        }
+        return 1;
+    }
+    {
+        SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        SDL_DisplayMode mode;
+        if (display && SDL_GetClosestFullscreenDisplayMode(display, width, height, 0.0f, true, &mode)
+            && mode.w == width && mode.h == height) {
+            if (SDL_SetWindowFullscreenMode(window, &mode)
+                && SDL_SetWindowFullscreen(window, true))
+                return 1;
+        }
+    }
+    if (!SDL_SetWindowFullscreen(window, false)
+        || !SDL_SetWindowSize(window, width, height)
+        || !SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED)) {
+        fprintf(stderr, "Cannot switch window resolution to %dx%d: %s\n",
+                width, height, SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
 
 /* The last path separator of a string, for either separator style. */
 static const char *last_separator(const char *path)
@@ -88,7 +147,15 @@ static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Rende
             else if (result == 3) result = 2;
         } else
 #endif
+        {
+            TvMovieUpscaleFn up_fn = NULL;
+            if (front->texture_mode >= 2 && tv_ai_scale_level_4x_available())
+                up_fn = tv_ai_scale_level_4x;
+            else if (front->texture_mode > 0)
+                up_fn = tv_ai_scale_2x;
+            tv_movie_set_upscaler(up_fn);
             result = tv_movie_play(movie, renderer, sound, front->sound_volume);
+        }
     }
     tv_movie_free(movie);
     free(path);
@@ -336,9 +403,17 @@ int tv_game_run(int argc, char **argv)
     int menu_started = 0, menu_start = 0;
     int check_startup = 0;
     int check_portals = 0, check_models = 0, check_terrain_buffer = 0;
-    int saved_sound = 100, saved_music = 100, saved_fullscreen = 1;
+    int saved_sound = 100, saved_music = 100;
+    int desktop_width = 0, desktop_height = 0;
     char previous_briefing[64] = "";
     char *startup_path = NULL;
+    char save_dir[512] = "";
+    char save_fallback_dir[512] = "";
+    int last_save_slot = -1;
+    TvSaveState pending_load = {0};
+    int has_pending_load = 0;
+    int32_t campaign_air = 0, campaign_ground = 0, campaign_green = 0;
+    TvDebrief game_over_partial = {0};
     int check = 0, check_audio = 0, check_tunnel = 0, tunnel_frames = 0, entry_frames = 0;
     int test_mode = 0, check_pickups = 0, check_afterburner = 0, afterburner_frames = 0;
     int pilot_enabled = 0;
@@ -600,9 +675,24 @@ int tv_game_run(int argc, char **argv)
         slash = last_separator(directory);
         if (slash) slash[1] = 0;
         else directory[0] = 0;
+        SDL_strlcpy(save_fallback_dir, directory, sizeof(save_fallback_dir));
         i = tv_campaign_load(directory, &campaign);
         SDL_free(directory);
         if (!i) goto done;
+        {
+            const char *env_save = SDL_getenv("TV_SAVE_DIR");
+            if (env_save && *env_save) {
+                SDL_strlcpy(save_dir, env_save, sizeof(save_dir));
+            } else {
+                char *pref = SDL_GetPrefPath("Velocitor", "Velocitor");
+                if (pref) {
+                    SDL_strlcpy(save_dir, pref, sizeof(save_dir));
+                    SDL_free(pref);
+                } else {
+                    SDL_strlcpy(save_dir, save_fallback_dir, sizeof(save_dir));
+                }
+            }
+        }
 #ifdef TV_FLIGHT_CHECK
         if (pilot_level) {
             int found = 0;
@@ -672,8 +762,11 @@ load_level:
     front.test_campaign = test_mode ? &campaign : NULL;
     front.sound_volume = saved_sound;
     front.music_volume = saved_music;
-    front.fullscreen = saved_fullscreen;
+    front.desktop_width = desktop_width;
+    front.desktop_height = desktop_height;
     front.has_next = tv_campaign_has_next(&campaign);
+    tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
+    front.last_save_slot = last_save_slot;
     if (!tv_route_init(&route, &mission)) goto done;
     hud_state.waypoint = route.waypoint;
     if (!mission.waypoint_count || mission.waypoints[0].type != 6)
@@ -714,9 +807,15 @@ load_level:
         front.test_campaign = test_mode ? &campaign : NULL;
         front.sound_volume = saved_sound;
         front.music_volume = saved_music;
-        front.fullscreen = saved_fullscreen;
+        front.desktop_width = desktop_width;
+        front.desktop_height = desktop_height;
         front.has_next = tv_campaign_has_next(&campaign);
+        tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
+        front.last_save_slot = last_save_slot;
         loading_level = 0;
+        if (frontend_enabled && !check_frontend && !pilot_enabled && !check && !output
+            && front.version[0])
+            tv_updater_start_check(front.version);
     }
     menu_started = 1;
     if (!window) {
@@ -734,6 +833,15 @@ load_level:
                                  || check_performance || check_widescreen || check_cinematics
                                  || check_startup || check_frontend || check_boss || check_level || check_portals || check_models || check_terrain_buffer || output),
                                  software_check, &window, &renderer)) goto done;
+        SDL_HideCursor();
+        {
+            SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+            const SDL_DisplayMode *desktop = display ? SDL_GetDesktopDisplayMode(display) : NULL;
+            if (desktop) {
+                desktop_width = desktop->w;
+                desktop_height = desktop->h;
+            }
+        }
         {
             int prepare = 1;
 #ifdef TV_FLIGHT_CHECK
@@ -742,9 +850,20 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
-                /* The MSAA/anisotropy filter levels load from the
-                   persisted settings. */
+                /* The MSAA/anisotropy filter levels, raytracing preset and draw
+                   distance load from the persisted settings. */
                 tv_flight_view_set_filter(tv_filter_msaa_load(), tv_filter_anisotropy_load());
+                tv_flight_view_set_raytracing(tv_raytracing_mode_load());
+                tv_flight_set_draw_distance(tv_draw_distance_load());
+                if (!(check || check_tunnel || check_afterburner || check_performance
+                      || check_widescreen || check_cinematics || check_startup
+                      || check_frontend || check_boss || check_level || check_portals
+                      || check_models || check_terrain_buffer || check_fullscreen || output)) {
+                    int res_w = 0, res_h = 0;
+                    tv_resolution_load(&res_w, &res_h);
+                    if (res_w > 0 && res_h > 0)
+                        apply_window_resolution(window, res_w, res_h);
+                }
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -764,12 +883,24 @@ load_level:
     front.texture_mode = tv_texture_mode_load();
     front.filter_msaa = tv_flight_view_filter_msaa();
     front.filter_anisotropy = tv_flight_view_filter_anisotropy();
+    front.raytracing_mode = tv_flight_view_raytracing();
+    front.draw_distance = tv_flight_draw_distance();
+    tv_resolution_load(&front.resolution_width, &front.resolution_height);
+    front.desktop_width = desktop_width;
+    front.desktop_height = desktop_height;
     {
         /* Session overrides for the A/B captures, like TV_AI_SCALE. */
         const char *mode = SDL_getenv("TV_UI_MODE");
         if (mode && *mode) front.ui_mode = !strcmp(mode, "stretch");
         mode = SDL_getenv("TV_HUD_MODE");
         if (mode && *mode) front.hud_mode = !strcmp(mode, "wide");
+        mode = SDL_getenv("TV_RAYTRACING");
+        if (mode && *mode) {
+            int rt = (!strcmp(mode, "high") || !strcmp(mode, "2")) ? 2
+                   : (!strcmp(mode, "medium") || !strcmp(mode, "1")) ? 1 : 0;
+            front.raytracing_mode = rt;
+            tv_flight_view_set_raytracing(rt);
+        }
     }
     if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
@@ -806,7 +937,7 @@ load_level:
         if (!models) goto done;
     }
     if (!menu_start) {
-    if (!tv_sky_load(path, level_name, renderer, terrain, &sky)) goto done;
+    if (!tv_sky_load_mode(path, level_name, renderer, terrain, front.texture_mode, &sky)) goto done;
     PROFILE_STEP("level: sky loaded");
     terrain->light.enabled = skylight_enabled;
     if (!sunlight_enabled) terrain->light.sunlight = 0;
@@ -997,7 +1128,8 @@ load_level:
         && front.briefing_model[0] && !tv_model_scene_load_briefing(models, startup_path, path, renderer, terrain,
                                          front.briefing_model, front.briefing_texture)) goto done;
     if (frontend_enabled && load_reason) {
-        tv_frontend_begin_level(&front, load_reason != 2 || SDL_strcasecmp(previous_briefing, front.briefing_file));
+        tv_frontend_begin_level(&front, load_reason != 5
+            && (load_reason != 2 || SDL_strcasecmp(previous_briefing, front.briefing_file)));
         if (audio) {
             tv_audio_stop_effects(audio);
             if (!no_music && !tv_audio_start_music(audio, path, level_name)) goto done;
@@ -1399,6 +1531,25 @@ load_level:
     }
     if ((!check_tunnel && !check_afterburner && !check_performance) || check_cinematics)
         tv_cinematic_arrive(&cinema, &camera, terrain);
+    if (has_pending_load) {
+        if (!tv_savegame_apply(&pending_load, &camera, &speed, &third_person, &health,
+                               &weapon, &afterburner, &route, &mission, &objects,
+                               fighters, tanks, &surface_pickups, pickup_radii,
+                               terrain, found_tunnels, tunnel_count, &tunnels_found))
+            goto done;
+        if (test_mode) afterburner.unlimited = 1;
+        actual_speed = speed;
+        campaign_air = pending_load.total_air;
+        campaign_ground = pending_load.total_ground;
+        campaign_green = pending_load.total_green;
+        hud_state.waypoint = route.waypoint;
+        world_space = TV_SPACE_SURFACE;
+        cinema.phase = TV_CINEMATIC_FLIGHT;
+        status_notice = "GAME LOADED";
+        status_notice_time = 2.0;
+        has_pending_load = 0;
+        load_reason = 0;
+    }
     if (check_boss) {
         while (route.waypoint < mission.waypoint_count && mission.waypoints[route.waypoint].type != 5)
             ++route.waypoint;
@@ -1449,13 +1600,20 @@ run_loop:
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
         }
         if (dt > 0.1) dt = 0.1;
-        int entering_text = frontend_enabled && front.screen == TV_FRONT_PILOT && front.selection < 2;
+        int entering_text = frontend_enabled
+            && ((front.screen == TV_FRONT_PILOT && front.selection < 2)
+                || (front.screen == TV_FRONT_SAVE && front.save_editing)
+                || front.screen == TV_FRONT_WISDOM);
         if (entering_text != SDL_TextInputActive(window)
             && !(entering_text ? SDL_StartTextInput(window) : SDL_StopTextInput(window))) {
             fprintf(stderr, "Cannot change pilot text input: %s\n", SDL_GetError()); goto done;
         }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT
             && cinema.phase == TV_CINEMATIC_FLIGHT && health.shields <= 0) {
+            game_over_partial = (TvDebrief){0};
+            debrief_objects(&game_over_partial, &objects);
+            debrief_objects(&game_over_partial, &tunnel_objects);
+            for (size_t n = 0; n < tunnel_count; ++n) debrief_objects(&game_over_partial, &other_tunnels[n].objects);
             tv_frontend_game_over(&front);
             flight_controls = (TvFlightControls){0};
             tv_weapon_clear_projectiles(&weapon);
@@ -1469,6 +1627,9 @@ run_loop:
             debrief_objects(&stats, &objects);
             debrief_objects(&stats, &tunnel_objects);
             for (size_t n = 0; n < tunnel_count; ++n) debrief_objects(&stats, &other_tunnels[n].objects);
+            campaign_air += (int32_t)stats.air;
+            campaign_ground += (int32_t)stats.ground;
+            campaign_green += (int32_t)stats.organic;
             tv_frontend_complete(&front, stats);
 #ifdef TV_FLIGHT_CHECK
             if (pilot_enabled) {
@@ -1738,6 +1899,8 @@ run_loop:
             } else if (frontend_stage == 39 && front.screen == TV_FRONT_MAIN) {
                 key = SDLK_RETURN; frontend_stage = 29;
             } else if (frontend_stage == 29 && front.screen == TV_FRONT_PLAY) {
+                /* Resume Game (1) -> Save (2) -> Load (3) -> Level Selection (4). */
+                if (!frontend_check_key(SDLK_DOWN) || !frontend_check_key(SDLK_DOWN)) goto done;
                 key = SDLK_DOWN; ++frontend_stage;
             } else if (frontend_stage == 30 && front.screen == TV_FRONT_PLAY) {
                 key = SDLK_RETURN; ++frontend_stage;
@@ -1831,23 +1994,139 @@ run_loop:
                 fprintf(stderr, "Cannot queue menu check input: %s\n", SDL_GetError()); goto done;
             }
         }
+        if (frontend_enabled && front.screen == TV_FRONT_MAIN && !check_frontend) {
+            TvUpdateInfo update_info;
+            if (tv_updater_poll(&update_info)) {
+                char msg[256];
+                SDL_ShowCursor();
+                if (tv_updater_can_self_update()) {
+                    static const SDL_MessageBoxButtonData buttons[2] = {
+                        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Later"},
+                        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Update now"}
+                    };
+                    SDL_MessageBoxData box = {
+                        .flags = SDL_MESSAGEBOX_INFORMATION,
+                        .window = window,
+                        .title = "Update available",
+                        .message = msg,
+                        .numbuttons = 2,
+                        .buttons = buttons
+                    };
+                    int choice = 0;
+                    SDL_snprintf(msg, sizeof(msg),
+                        "Velocitor %s is available (current: %s).\n\n"
+                        "Download and install the update now?",
+                        update_info.version, front.version);
+                    if (SDL_ShowMessageBox(&box, &choice) && choice == 1) {
+                        int uw = 0, uh = 0;
+                        char err[256] = "";
+                        if (SDL_GetCurrentRenderOutputSize(renderer, &uw, &uh)) {
+                            float us = (float)fmin(uw / 1280.0, uh / 720.0);
+                            float tw = (float)strlen("UPDATING VELOCITOR") * 21 * us;
+                            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
+                                && tv_hud_draw_text(renderer, uw / 2.0f - tw / 2, uh / 2.0f - 10 * us,
+                                                    3 * us, "UPDATING VELOCITOR", (SDL_Color){226, 137, 65, 255}))
+                                SDL_RenderPresent(renderer);
+                        }
+                        if (tv_updater_apply(&update_info, err, sizeof(err))) {
+                            running = 0;
+                        } else {
+                            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Update failed",
+                                                     err[0] ? err : "Could not install the update.", window);
+                        }
+                    }
+                } else {
+                    SDL_snprintf(msg, sizeof(msg),
+                        "Velocitor %s is available (current: %s).\n\n"
+                        "Running a local build; download the latest release from GitHub to update.",
+                        update_info.version, front.version);
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Update available", msg, window);
+                }
+                SDL_HideCursor();
+                last = SDL_GetPerformanceCounter();
+            }
+        }
         while (SDL_PollEvent(&event)) {
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 int ww, wh;
-                int was_fullscreen = front.fullscreen;
+                int was_res_w = front.resolution_width;
+                int was_res_h = front.resolution_height;
                 int was_texture = front.texture_mode;
                 int was_ui = front.ui_mode;
                 int was_hud = front.hud_mode;
+                int was_draw_dist = front.draw_distance;
                 int was_msaa = front.filter_msaa;
                 int was_anisotropy = front.filter_anisotropy;
+                int was_rt = front.raytracing_mode;
+                TvFrontendScreen was_screen = front.screen;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
                 action = tv_frontend_event(&front, &event, ww, wh);
+                if (!check_frontend && was_screen == TV_FRONT_GAME_OVER && front.screen == TV_FRONT_MAIN) {
+                    tv_frontend_record_score(&front,
+                        campaign_air + (int32_t)game_over_partial.air,
+                        campaign_ground + (int32_t)game_over_partial.ground,
+                        campaign_green + (int32_t)game_over_partial.organic);
+                    campaign_air = campaign_ground = campaign_green = 0;
+                    game_over_partial = (TvDebrief){0};
+                }
                 if (action == TV_FRONT_EXIT) running = 0;
                 if (action == TV_FRONT_NEW_GAME) frontend_new_game = 1;
                 if (action == TV_FRONT_NEXT_LEVEL) frontend_new_game = 2;
                 if (action == TV_FRONT_SELECT_LEVEL && test_mode) frontend_new_game = 3;
                 if (action == TV_FRONT_RETRY_LEVEL) frontend_new_game = 4;
+                if (action == TV_FRONT_SAVE_GAME) {
+                    if (tunnel.active || world_space == TV_SPACE_CAVE) {
+                        SDL_strlcpy(front.save_error, "CANNOT SAVE IN TUNNEL!", sizeof(front.save_error));
+                    } else {
+                        TvSaveState snap;
+                        char save_path[1024], level_music[40];
+                        read_level_music(path, level_name, level_music, sizeof(level_music));
+                        tv_savegame_capture(&snap, &campaign, profile.name, profile.callsign,
+                                            front.save_description, profile.difficulty,
+                                            &camera, speed, third_person, &health, &weapon,
+                                            &afterburner, &route, &objects, fighters, tanks,
+                                            &surface_pickups, found_tunnels, tunnel_count,
+                                            level_music);
+                        snap.total_air = campaign_air;
+                        snap.total_ground = campaign_ground;
+                        snap.total_green = campaign_green;
+                        tv_savegame_slot_path(save_dir, front.save_slot, save_path, sizeof(save_path));
+                        if (tv_savegame_write_file(save_path, &snap)) {
+                            last_save_slot = front.save_slot;
+                            front.last_save_slot = last_save_slot;
+                            tv_frontend_refresh_saves(&front);
+                            if (front.save_parent == TV_FRONT_FLIGHT) {
+                                front.screen = TV_FRONT_FLIGHT;
+                                flight_controls = (TvFlightControls){0};
+                                accumulator = 0;
+                                status_notice = "GAME SAVED";
+                                status_notice_time = 2.0;
+                            } else {
+                                front.screen = TV_FRONT_PLAY;
+                                front.selection = 1;
+                            }
+                        } else {
+                            SDL_strlcpy(front.save_error, "UNABLE TO WRITE SAVE FILE!", sizeof(front.save_error));
+                        }
+                    }
+                }
+                if (action == TV_FRONT_LOAD_GAME) {
+                    char save_path[1024];
+                    if (tv_savegame_resolve_read(save_dir, save_fallback_dir, front.save_slot,
+                                                 save_path, sizeof(save_path))
+                        && tv_savegame_read_file(save_path, &pending_load)
+                        && pending_load.info.episode < 3
+                        && pending_load.info.level_index >= 0
+                        && (size_t)pending_load.info.level_index < campaign.episodes[pending_load.info.episode].entry_count) {
+                        last_save_slot = front.save_slot;
+                        front.last_save_slot = last_save_slot;
+                        has_pending_load = 1;
+                        frontend_new_game = 5;
+                    } else {
+                        SDL_strlcpy(front.save_error, "UNABLE TO LOAD SAVE FILE!", sizeof(front.save_error));
+                    }
+                }
                 if (action == TV_FRONT_RESUME) {
                     cinematic_skip_key = front.held_key;
                     flight_controls = (TvFlightControls){0};
@@ -1856,21 +2135,34 @@ run_loop:
                 if (action == TV_FRONT_SETTINGS) {
                     if (front.ui_mode != was_ui
                         || front.hud_mode != was_hud || front.texture_mode != was_texture
+                        || front.draw_distance != was_draw_dist
+                        || front.resolution_width != was_res_w
+                        || front.resolution_height != was_res_h
                         || front.filter_msaa != was_msaa
-                        || front.filter_anisotropy != was_anisotropy) {
+                        || front.filter_anisotropy != was_anisotropy
+                        || front.raytracing_mode != was_rt) {
                         if (!tv_texture_settings_save(front.ui_mode, front.hud_mode,
                                                  front.texture_mode, front.filter_msaa,
-                                                 front.filter_anisotropy)) {
+                                                 front.filter_anisotropy,
+                                                 front.raytracing_mode,
+                                                 front.resolution_width, front.resolution_height,
+                                                 front.draw_distance)) {
                             front.texture_mode = was_texture;
                             front.ui_mode = was_ui;
                             front.hud_mode = was_hud;
+                            front.draw_distance = was_draw_dist;
+                            front.resolution_width = was_res_w;
+                            front.resolution_height = was_res_h;
                             front.filter_msaa = was_msaa;
                             front.filter_anisotropy = was_anisotropy;
+                            front.raytracing_mode = was_rt;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
                                 "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
                         tv_flight_view_set_filter(front.filter_msaa, front.filter_anisotropy);
+                        tv_flight_view_set_raytracing(front.raytracing_mode);
+                        tv_flight_set_draw_distance(front.draw_distance);
                     }
                     if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas
@@ -1883,6 +2175,16 @@ run_loop:
                             atlas = rebuilt;
                             if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas))
                                 goto done;
+                            if (sky && !terrain->star_sky) {
+                                SDL_Texture *new_sky = NULL;
+                                if (tv_sky_load_mode(path, level_name, renderer, terrain,
+                                                     front.texture_mode, &new_sky)) {
+                                    terrain->light.enabled = skylight_enabled;
+                                    if (!sunlight_enabled) terrain->light.sunlight = 0;
+                                    tv_texture_destroy(sky);
+                                    sky = new_sky;
+                                }
+                            }
                         } else {
                             front.texture_mode = was_texture;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Textures unavailable",
@@ -1892,10 +2194,9 @@ run_loop:
                         tv_model_scene_set_cache_context(level_name, front.texture_mode);
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
-                    if (front.fullscreen != was_fullscreen
-                        && !SDL_SetWindowFullscreen(window, front.fullscreen != 0)) {
-                        fprintf(stderr, "Cannot change display mode: %s\n", SDL_GetError()); goto done;
-                    }
+                    if ((front.resolution_width != was_res_w || front.resolution_height != was_res_h)
+                        && !apply_window_resolution(window, front.resolution_width, front.resolution_height))
+                        goto done;
                 }
                 continue;
             }
@@ -1910,6 +2211,68 @@ run_loop:
                 front.held_key = SDLK_F1;
                 flight_controls = (TvFlightControls){0};
                 accumulator = 0;
+                continue;
+            }
+            /* Original DOS GAME.EXE hotkeys: F2 = Save Game, F3 = Restore Game,
+               F6 = Quick Save (blocked inside tunnels/caves). */
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F2) {
+                if (tunnel.active || world_space == TV_SPACE_CAVE) {
+                    status_notice = "CANNOT SAVE IN TUNNEL!";
+                    status_notice_time = 2.0;
+                } else {
+                    front.save_in_tunnel = 0;
+                    tv_frontend_open_save(&front, TV_FRONT_FLIGHT);
+                    front.held_key = SDLK_F2;
+                    flight_controls = (TvFlightControls){0};
+                    accumulator = 0;
+                }
+                continue;
+            }
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F3) {
+                tv_frontend_open_load(&front, TV_FRONT_FLIGHT);
+                front.held_key = SDLK_F3;
+                flight_controls = (TvFlightControls){0};
+                accumulator = 0;
+                continue;
+            }
+            if (frontend_enabled && cinema.phase == TV_CINEMATIC_FLIGHT
+                && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F6) {
+                if (tunnel.active || world_space == TV_SPACE_CAVE) {
+                    status_notice = "CANNOT SAVE IN TUNNEL!";
+                    status_notice_time = 2.0;
+                } else if (last_save_slot >= 0 && last_save_slot < TV_SAVE_SLOTS) {
+                    TvSaveSlotInfo existing = {0};
+                    TvSaveState snap;
+                    char save_path[1024], level_music[40];
+                    const char *desc = "QUICKSAVE";
+                    if (tv_savegame_resolve_read(save_dir, save_fallback_dir, last_save_slot,
+                                                 save_path, sizeof(save_path))
+                        && tv_savegame_read_header(save_path, &existing)
+                        && existing.description[0])
+                        desc = existing.description;
+                    read_level_music(path, level_name, level_music, sizeof(level_music));
+                    tv_savegame_capture(&snap, &campaign, profile.name, profile.callsign,
+                                        desc, profile.difficulty, &camera, speed, third_person,
+                                        &health, &weapon, &afterburner, &route, &objects,
+                                        fighters, tanks, &surface_pickups, found_tunnels,
+                                        tunnel_count, level_music);
+                    snap.total_air = campaign_air;
+                    snap.total_ground = campaign_ground;
+                    snap.total_green = campaign_green;
+                    tv_savegame_slot_path(save_dir, last_save_slot, save_path, sizeof(save_path));
+                    status_notice = tv_savegame_write_file(save_path, &snap)
+                        ? "QUICK SAVED" : "SAVE FAILED";
+                    status_notice_time = 2.0;
+                    tv_frontend_refresh_saves(&front);
+                } else {
+                    front.save_in_tunnel = 0;
+                    tv_frontend_open_save(&front, TV_FRONT_FLIGHT);
+                    front.held_key = SDLK_F6;
+                    flight_controls = (TvFlightControls){0};
+                    accumulator = 0;
+                }
                 continue;
             }
             /* F7, F8 and F9 are three independent diagnostic switches: the
@@ -1954,6 +2317,7 @@ run_loop:
             }
             if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key == SDLK_ESCAPE) {
+                front.save_in_tunnel = tunnel.active || world_space == TV_SPACE_CAVE;
                 tv_frontend_return(&front);
                 front.held_key = SDLK_ESCAPE;
                 continue;
@@ -1971,10 +2335,6 @@ run_loop:
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key >= SDLK_1 && event.key.key <= SDLK_7)
                 tv_weapon_select(&weapon, (TvGun)(event.key.key - SDLK_1));
-            if (show_hud && !tunnel.active && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-                && event.key.key == SDLK_N && mission.waypoint_count > 1) {
-                tv_route_next(&route, &mission);
-            }
         }
         if (!running) break;
         if (frontend_new_game) {
@@ -2001,9 +2361,21 @@ run_loop:
                 campaign.episode = front.selected_episode;
                 campaign.level = front.selected_level;
             }
+            if (load_reason == 5) {
+                profile.episode = pending_load.info.episode;
+                profile.difficulty = pending_load.difficulty;
+                SDL_strlcpy(profile.name, pending_load.info.pilot_name, sizeof(profile.name));
+                SDL_strlcpy(profile.callsign, pending_load.info.callsign, sizeof(profile.callsign));
+                campaign.episode = pending_load.info.episode;
+                campaign.level = (size_t)pending_load.info.level_index;
+            }
             SDL_strlcpy(previous_briefing, front.briefing_file, sizeof(previous_briefing));
             level_name = tv_campaign_current(&campaign)->level_name;
             flight_controls = (TvFlightControls){0};
+            if (load_reason == 1 || load_reason == 3) {
+                campaign_air = campaign_ground = campaign_green = 0;
+                game_over_partial = (TvDebrief){0};
+            }
             if (load_reason != 2) {
                 weapon = (TvPlayerWeapon){0};
                 afterburner = (TvAfterburner){.fuel = test_mode ? 100 : 0, .unlimited = test_mode};
@@ -2023,6 +2395,9 @@ run_loop:
             int menu_music = front.screen <= TV_FRONT_RESTART || front.screen == TV_FRONT_LEVEL_ERROR
                 || front.screen == TV_FRONT_GAME_OVER || front.screen >= TV_FRONT_EPISODES;
             if (front.screen == TV_FRONT_CONTROLS && front.controls_parent == TV_FRONT_FLIGHT)
+                menu_music = 0;
+            if ((front.screen == TV_FRONT_SAVE || front.screen == TV_FRONT_LOAD)
+                && front.save_parent == TV_FRONT_FLIGHT)
                 menu_music = 0;
             if (audio) {
                 tv_audio_pause_effects(audio, front.screen != TV_FRONT_FLIGHT);
@@ -2073,7 +2448,12 @@ run_loop:
                     }
                     front.held_key = SDLK_UNKNOWN;
                     front.held_mouse = 0;
+                    TvFrontendScreen movie_screen = front.screen;
                     action = tv_frontend_movie_done(&front);
+                    if (!check_frontend && movie_screen == TV_FRONT_END_MOVIE && front.screen == TV_FRONT_MAIN) {
+                        tv_frontend_record_score(&front, campaign_air, campaign_ground, campaign_green);
+                        campaign_air = campaign_ground = campaign_green = 0;
+                    }
                     last = SDL_GetPerformanceCounter();
                 }
                 if (action == TV_FRONT_NEXT_LEVEL) {
@@ -2237,14 +2617,16 @@ run_loop:
                 if (!tv_update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
                                            tv_cave_boss_id(&mission, &route, world_space))) goto done;
                 tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
-                int portal_blocked = route.waypoint < mission.waypoint_count
-                    && mission.waypoints[route.waypoint].type == 5;
+                if (world_space != TV_SPACE_CAVE && camera.y > TV_FLIGHT_MAX_ALTITUDE)
+                    camera.y = TV_FLIGHT_MAX_ALTITUDE;
+                int portal_blocked = !check_tunnel && tv_route_tunnel_blocked(&route, &mission, &objects,
+                    tunnel.portals.portals[current_tunnel].level);
                 if (!portal_blocked && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
                     if (!found_tunnels[current_tunnel]) {
                         found_tunnels[current_tunnel] = 1;
                         ++tunnels_found;
                     }
-                    tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[current_tunnel].level);
+                    tv_route_enter_tunnel(&route, &mission, &objects, tunnel.portals.portals[current_tunnel].level);
                     tv_weapon_clear_projectiles(&weapon);
                     shots.count = 0;
                     tv_effects_clear(effects);
@@ -2745,7 +3127,6 @@ release_level:
     if (gpu_scene) tv_gpu_scene_terrain_clear(gpu_scene);
     saved_sound = front.sound_volume;
     saved_music = front.music_volume;
-    saved_fullscreen = front.fullscreen;
     free(before); free(after); free(fighters); free(tanks); free(shots.shots);
     free(weapon_targets);
     free(tunnel_targets);
@@ -2802,7 +3183,8 @@ release_level:
             front.test_campaign = test_mode ? &campaign : NULL;
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
-            front.fullscreen = saved_fullscreen;
+            front.desktop_width = desktop_width;
+            front.desktop_height = desktop_height;
                 if (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)) goto done;
             front.screen = TV_FRONT_LEVEL_ERROR;
             SDL_strlcpy(front.load_error, level_name, sizeof(front.load_error));
@@ -2811,6 +3193,7 @@ release_level:
         }
         goto load_level;
     }
+    tv_updater_shutdown();
     tv_campaign_free(&campaign);
     tv_audio_free(audio);
     free(startup_path);

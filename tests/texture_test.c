@@ -34,19 +34,30 @@ int main(void)
     /* The xBRZ enhancement and the FSR1 frame upscale both retired; the
        settings hold the UI mode, the HUD style, the AI texture mode and the
        filter levels. */
+    int rw = -1, rh = -1;
     CHECK(mkdtemp(directory) && tv_texture_init(directory));
-    CHECK(tv_texture_settings_save(0, 0, 0, 8, 0)
+    CHECK(tv_texture_settings_save(0, 0, 0, 8, 0, 0, 0, 0, 10)
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 0
           && tv_texture_mode_load() == 0
-          && tv_filter_msaa_load() == 8 && tv_filter_anisotropy_load() == 0);
-    CHECK(tv_texture_settings_save(1, 1, 1, 2, 4)
+          && tv_filter_msaa_load() == 8 && tv_filter_anisotropy_load() == 0
+          && tv_raytracing_mode_load() == 0 && tv_draw_distance_load() == 10);
+    tv_resolution_load(&rw, &rh);
+    CHECK(rw == 0 && rh == 0);
+    CHECK(tv_texture_settings_save(1, 1, 1, 2, 4, 1, 1920, 1080, 24)
           && tv_ui_mode_load() == 1 && tv_hud_mode_load() == 1
           && tv_texture_mode_load() == 1
-          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 4);
-    CHECK(tv_texture_settings_save(0, 1, 0, 4, 8)
+          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 4
+          && tv_raytracing_mode_load() == 1 && tv_draw_distance_load() == 24);
+    tv_resolution_load(&rw, &rh);
+    CHECK(rw == 1920 && rh == 1080);
+    /* 4:3 resolutions are rejected and fall back to Desktop (0x0). */
+    CHECK(tv_texture_settings_save(0, 1, 2, 4, 8, 2, 1024, 768, 32)
           && tv_ui_mode_load() == 0 && tv_hud_mode_load() == 1
-          && tv_texture_mode_load() == 0
-          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8);
+          && tv_texture_mode_load() == 2
+          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8
+          && tv_raytracing_mode_load() == 2 && tv_draw_distance_load() == 32);
+    tv_resolution_load(&rw, &rh);
+    CHECK(rw == 0 && rh == 0);
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     {
         /* The FSR1-era file headed by the retired render line shifts up: the
@@ -57,7 +68,8 @@ int main(void)
     }
     CHECK(tv_ui_mode_load() == 1 && tv_hud_mode_load() == 1
           && tv_texture_mode_load() == 1
-          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8);
+          && tv_filter_msaa_load() == 4 && tv_filter_anisotropy_load() == 8
+          && tv_raytracing_mode_load() == 0);
     {
         /* The current layout heads with the UI mode directly. */
         FILE *legacy = fopen(path, "wb");
@@ -66,7 +78,8 @@ int main(void)
     }
     CHECK(tv_ui_mode_load() == 0 && tv_hud_mode_load() == 0
           && tv_texture_mode_load() == 0
-          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 16);
+          && tv_filter_msaa_load() == 2 && tv_filter_anisotropy_load() == 16
+          && tv_raytracing_mode_load() == 0);
     tv_texture_shutdown();
     snprintf(path, sizeof(path), "%s/textures.cfg", directory);
     CHECK(!unlink(path));

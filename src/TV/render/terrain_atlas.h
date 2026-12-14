@@ -14,8 +14,9 @@
    legacy software path), chopped into split GPU textures capped at 8192x8192
    and the renderer's texture limit. */
 
-/* Builds the level terrain atlas. `ai_textures` selects 4x upscaled 256x256
-   BC7 tiles (`up_*.dds`) instead of original 64x64 BC7 tiles (`orig_*.dds`),
+/* Builds the level terrain atlas. `ai_textures` selects Original 64x64 tiles
+   (0, `orig_*.dds`), High 256x256 1-pass 4x AI tiles (1, `up_*.dds`), or Ultra
+   512x512 2-pass 4x AI tiles downsampled from 1024x1024 (2, `ultra_*.dds`),
    converting and caching missing tiles on first level load. */
 TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
                                   int fog_enabled, const char *level_name, int ai_textures);
@@ -25,7 +26,11 @@ void tv_terrain_atlas_free(TvTerrainAtlas *atlas);
    GPU terrain upload share it. */
 float tv_terrain_atlas_cell(void);
 /* Loads the sky bitmap and palette from the level archive into `*sky` and
-   applies the sky palette to the terrain. */
+   applies the sky palette to the terrain. `ai_textures` selects Original
+   64x64 (0), High 256x256 (1), or Ultra 512x512 (2) with seamless periodic
+   wrap padding and per-level cache. */
+int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *renderer,
+                     TvTerrain *terrain, int ai_textures, SDL_Texture **sky);
 int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer,
                 TvTerrain *terrain, SDL_Texture **sky);
 

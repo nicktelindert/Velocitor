@@ -77,6 +77,38 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
         SDL_DestroySurface(surface);
         return NULL;
     }
+    /* Pass 1: for the palette-ramped menu font (color.a == 0), stamp the
+       authentic 1-DOS-pixel black outline (GAME.EXE 0x13b10) before the
+       colored glyph so text pops cleanly over TITLE.RAW and the title band. */
+    if (!color.a) {
+        int ox = detail;
+        for (i = 0; text[i]; ++i) {
+            const unsigned char ch = (unsigned char)text[i];
+            size_t glyph = ch - FONT_FIRST, gw = (size_t)f->glyph_width[glyph] * detail;
+            size_t goff = offsets[glyph], rows = (size_t)FONT_HEIGHT * detail;
+            size_t row, col;
+            for (row = 0; row < rows; ++row) {
+                for (col = 0; col < gw; ++col) {
+                    unsigned value = data[goff + row * gw + col];
+                    if (value < 48) continue;
+                    int cy = (int)row + detail;
+                    int cx = ox + (int)col;
+                    for (int dy = -detail; dy <= detail; dy += detail > 1 ? 2 : 1) {
+                        Uint32 *dst = (Uint32 *)((unsigned char *)surface->pixels
+                                      + (size_t)(cy + dy) * surface->pitch);
+                        for (int dx = -detail; dx <= detail; dx += detail > 1 ? 2 : 1) {
+                            Uint8 er, eg, eb, ea;
+                            SDL_GetRGBA(dst[cx + dx], SDL_GetPixelFormatDetails(surface->format),
+                                        NULL, &er, &eg, &eb, &ea);
+                            if (value > ea)
+                                dst[cx + dx] = SDL_MapSurfaceRGBA(surface, 0, 0, 0, (Uint8)value);
+                        }
+                    }
+                }
+            }
+            ox += (int)gw;
+        }
+    }
     for (i = 0; text[i]; ++i) {
         const unsigned char ch = (unsigned char)text[i];
         size_t glyph = ch - FONT_FIRST, gw = (size_t)f->glyph_width[glyph] * detail;
@@ -91,8 +123,22 @@ static SDL_Texture *font_text(SDL_Renderer *renderer, const TvFrontend *f,
                 SDL_Color ink = color.a ? color : (SDL_Color){
                     f->movie_palette[index * 3], f->movie_palette[index * 3 + 1],
                     f->movie_palette[index * 3 + 2], 255};
-                if (value) pixels[x + (int)col] = SDL_MapSurfaceRGBA(surface,
-                    ink.r, ink.g, ink.b, value);
+                if (!value) continue;
+                if (!color.a) {
+                    Uint8 er, eg, eb, ea;
+                    SDL_GetRGBA(pixels[x + (int)col], SDL_GetPixelFormatDetails(surface->format),
+                                NULL, &er, &eg, &eb, &ea);
+                    unsigned out_a = value + (ea * (255 - value) + 127) / 255;
+                    if (out_a > 0) {
+                        Uint8 r_out = (Uint8)((ink.r * value) / out_a);
+                        Uint8 g_out = (Uint8)((ink.g * value) / out_a);
+                        Uint8 b_out = (Uint8)((ink.b * value) / out_a);
+                        pixels[x + (int)col] = SDL_MapSurfaceRGBA(surface, r_out, g_out, b_out, (Uint8)out_a);
+                    }
+                } else {
+                    pixels[x + (int)col] = SDL_MapSurfaceRGBA(surface,
+                        ink.r, ink.g, ink.b, (Uint8)value);
+                }
             }
         }
         x += (int)gw;
@@ -343,19 +389,52 @@ static int menu_rect(SDL_Renderer *r, float x, float y, float w, float h, SDL_Co
         && SDL_RenderFillRect(r, &rect);
 }
 
-/* Eight settings lines plus CONTROLS: the options menu items. The lines
-   carry the settings of the sound, music, display, render mode, textures,
-   UI, HUD and the native-resolution filter levels (bug list 3). */
-static void option_lines(const TvFrontend *f, char option[10][96], const char *items[10])
+/* Crisp native-resolution 8x8 VGA text in 320x200 frontend coordinates,
+   matching GAME.EXE's small font (0x13aa0 / 0x14c90 / 0x14d40) with ~5.5px
+   character advance and 8px line height. */
+static int vga_text(SDL_Renderer *r, float origin_x, float origin_y,
+                    float sx, float sy, float x, float y,
+                    const char *text, SDL_Color color)
 {
-    snprintf(option[0], 96, "SOUND FX: %d%%", f->sound_volume);
-    snprintf(option[1], 96, "MUSIC: %d%%", f->music_volume);
-    snprintf(option[2], 96, "DISPLAY: %s", f->fullscreen ? "Full" : "Window");
-    snprintf(option[3], 96, "TEXTURES: %s", f->texture_mode ? "AI upscaling" : "Original");
+    const float gx = 0.68f * sx, gy = 0.80f * sy;
+    if (!text || !text[0]) return 1;
+    if (!SDL_SetRenderScale(r, gx, gy)
+        || !SDL_SetRenderDrawColor(r, color.r, color.g, color.b, color.a)
+        || !SDL_RenderDebugText(r, (origin_x + x * sx) / gx, (origin_y + y * sy) / gy, text))
+        return 0;
+    return 1;
+}
+
+static float vga_text_width(const char *text)
+{
+    return (float)strlen(text) * (SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * 0.68f);
+}
+
+/* Ten settings lines plus Controls: the options menu items in original
+   Title Case, preserving all custom engine options. */
+static void option_lines(const TvFrontend *f, char option[12][96], const char *items[12])
+{
+    static const char *const tex_labels[3] = {"Original", "High", "Ultra"};
+    static const char *const rt_labels[3] = {"Off", "Medium", "High"};
+    const char *dist_label = f->draw_distance <= 8 ? "Near"
+        : f->draw_distance <= 10 ? "Normal"
+        : f->draw_distance <= 16 ? "Far"
+        : f->draw_distance <= 24 ? "Very Far" : "Ultra";
+    int tm = f->texture_mode >= 0 && f->texture_mode <= 2 ? f->texture_mode : 0;
+    int rt = f->raytracing_mode >= 0 && f->raytracing_mode <= 2 ? f->raytracing_mode : 0;
+    snprintf(option[0], 96, "Sound FX: %d%%", f->sound_volume);
+    snprintf(option[1], 96, "Music: %d%%", f->music_volume);
+    if (f->resolution_width > 0 && f->resolution_height > 0)
+        snprintf(option[2], 96, "Resolution: %dx%d", f->resolution_width, f->resolution_height);
+    else
+        snprintf(option[2], 96, "Resolution: Desktop");
+    snprintf(option[3], 96, "Textures: %s", tex_labels[tm]);
     snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
     snprintf(option[5], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
-    snprintf(option[6], 96, "MSAA: %dx", f->filter_msaa);
-    snprintf(option[7], 96, "ANISOTROPY: %dx", f->filter_anisotropy);
+    snprintf(option[6], 96, "Draw Distance: %s", dist_label);
+    snprintf(option[7], 96, "MSAA: %dx", f->filter_msaa);
+    snprintf(option[8], 96, "Anisotropy: %dx", f->filter_anisotropy);
+    snprintf(option[9], 96, "Raytracing: %s", rt_labels[rt]);
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
@@ -364,11 +443,14 @@ static void option_lines(const TvFrontend *f, char option[10][96], const char *i
     items[5] = option[5];
     items[6] = option[6];
     items[7] = option[7];
-    items[8] = "CONTROLS";
+    items[8] = option[8];
+    items[9] = option[9];
+    items[10] = "Controls";
 }
 
-/* Reproduces the DOS front end: a title band, frame and centred 23px font
-   lines over title.raw, with the picture mixed 50/50 with palette 8. */
+/* Reproduces the DOS front end (GAME.EXE 0x30590 / 0x30700): tight,
+   vertically centred box with a 25px title band, 1px frame and centred
+   23px font lines over title.raw mixed 50/50 with palette 8. */
 static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
                          const char *title, const char *const *items, int count,
                          const char *hint)
@@ -376,15 +458,11 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     const unsigned char *palette = f->movie_palette;
     SDL_Color mix = palette_color(palette, 8), band = palette_color(palette, 100);
     SDL_Color frame = palette_color(palette, 16), text = palette_color(palette, 7);
-    const float band_h = 32, box_y = 10, margin = 8;
+    const float band_h = 28, pad_x = 6, pad_bottom = 4;
     float line_gap, text_scale;
-    SDL_Texture *heading, *lines[10] = {0};
-    int heading_width = 0, line_width[10] = {0};
-    /* The original presentation fills the centred 4:3 region exactly (the
-       vertical scale 1.2x the horizontal one, like the DOS front end); the
-       stretch presentation centres the 320x200 space on the window. Both
-       centre through x0/offset, in 320-space units. */
-    float kx, ky, offset, x0, max_width = 0, box_x, box_w, line_y, box_h;
+    SDL_Texture *heading, *lines[12] = {0};
+    int heading_width = 0, line_width[12] = {0};
+    float kx, ky, offset, x0, max_width = 0, box_x, box_y, box_w, line_y, box_h;
     int i, ok = 0;
     if (f->ui_mode) {
         kx = ky = (float)fmin(width / 320.0, height / 200.0);
@@ -399,39 +477,38 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         offset = 0;
         x0 = (float)((width - region) / 2 / kx);
     }
-    float space_w = (float)(width / kx);
-    /* Menus with more items than the original 23px grid holds shrink their
-       lines to fit between the title band and the footer. */
     tv_menu_line_geometry(count, &line_gap, &text_scale);
     heading = menu_line(f, r, title, 1, (SDL_Color){0, 0, 0, 0}, &heading_width);
     if (heading_width > max_width) max_width = (float)heading_width;
     for (i = 0; i < count; ++i) {
         lines[i] = menu_line(f, r, items[i], i == f->selection, (SDL_Color){0, 0, 0, 0},
                              &line_width[i]);
-        if (line_width[i] > max_width) max_width = (float)line_width[i];
+        if (line_width[i] * text_scale > max_width) max_width = line_width[i] * text_scale;
     }
-    box_w = fmaxf(240, max_width + 2 * margin);
+    box_w = max_width + 2 * pad_x;
     if (box_w > 312) box_w = 312;
     box_x = x0 + (320 - box_w) / 2;
-    line_y = box_y + band_h + 6;
-    box_h = line_y + (count - 1) * line_gap + (FONT_HEIGHT + 2) * text_scale + margin - box_y;
-    if (box_h < 140) box_h = 140;
-    if (box_h > 188 - box_y) box_h = 188 - box_y;
+    box_h = band_h + 4 + (count - 1) * line_gap + (FONT_HEIGHT + 2) * text_scale + pad_bottom;
+    if (box_h > 182) box_h = 182;
+    box_y = (188 - box_h) / 2;
+    if (box_y < 4) box_y = 4;
+    line_y = box_y + band_h + 4;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
         || !SDL_SetRenderScale(r, kx, ky)) return 0;
     mix.a = 128;
     if (!menu_rect(r, box_x, box_y + offset, box_w, box_h, mix)
         || !menu_rect(r, box_x, box_y + offset, box_w, band_h, band)
-        || !menu_rect(r, box_x, box_y + offset, box_w, 2, frame)
-        || !menu_rect(r, box_x, box_y + offset + band_h, box_w, 2, frame)
-        || !menu_rect(r, box_x, box_y + offset + box_h - 2, box_w, 2, frame)
-        || !menu_rect(r, box_x, box_y + offset, 2, box_h, frame)
-        || !menu_rect(r, box_x + box_w - 2, box_y + offset, 2, box_h, frame)) goto done;
+        || !menu_rect(r, box_x, box_y + offset, box_w, 1, frame)
+        || !menu_rect(r, box_x, box_y + offset + band_h, box_w, 1, frame)
+        || !menu_rect(r, box_x, box_y + offset + box_h - 1, box_w, 1, frame)
+        || !menu_rect(r, box_x, box_y + offset, 1, box_h, frame)
+        || !menu_rect(r, box_x + box_w - 1, box_y + offset, 1, box_h, frame)) goto done;
     {
-        float y = box_y + offset + (band_h - (FONT_HEIGHT + 2)) / 2;
+        float y = box_y + offset + 1.0f + (band_h - 1.0f - (FONT_HEIGHT + 2)) / 2.0f;
         if (heading) {
-            SDL_FRect dst = {box_x + (box_w - heading_width) / 2.0f, y,
-                (float)heading_width, FONT_HEIGHT + 2};
+            float fit = heading_width > box_w - 4 ? (box_w - 4) / heading_width : 1.0f;
+            SDL_FRect dst = {box_x + (box_w - heading_width * fit) / 2.0f, y,
+                heading_width * fit, (FONT_HEIGHT + 2) * fit};
             if (!SDL_RenderTexture(r, heading, NULL, &dst)) goto done;
         } else {
             float x = box_x + (box_w - strlen(title) * 7 * 2) / 2.0f;
@@ -441,8 +518,10 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     for (i = 0; i < count; ++i) {
         float y = line_y + offset + i * line_gap;
         if (lines[i]) {
-            SDL_FRect dst = {box_x + (box_w - line_width[i] * text_scale) / 2.0f,
-                y - 1, (float)line_width[i] * text_scale, (FONT_HEIGHT + 2) * text_scale};
+            float w = line_width[i] * text_scale;
+            float fit = w > box_w - 4 ? (box_w - 4) / w : 1.0f;
+            SDL_FRect dst = {box_x + (box_w - w * fit) / 2.0f,
+                y, w * fit, (FONT_HEIGHT + 2) * text_scale * fit};
             if (!SDL_RenderTexture(r, lines[i], NULL, &dst)) goto done;
         } else {
             float x = box_x + (box_w - strlen(items[i]) * 7 * 2 * text_scale) / 2.0f;
@@ -450,21 +529,24 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
                        i == f->selection ? orange : green)) goto done;
         }
     }
-    if (hint) {
-        if (!font_line_centered(f, r, space_w, 166 + offset, .4f, hint, white)) goto done;
-    }
     {
-        static const char footer[] = "TERMINAL VELOCITY (C) 1995 TERMINAL REALITY, INC.";
-        const float footer_scale = .4f;
-        float footer_y = 189 + offset;
+        static const char footer[] = "Terminal Velocity (c) 1995 Terminal Reality, Inc.";
+        float origin_x = x0 * kx, origin_y = offset * ky;
+        float footer_y = 190.0f;
+        if (hint) {
+            float hx = (320.0f - vga_text_width(hint)) / 2.0f;
+            if (!vga_text(r, origin_x, origin_y, kx, ky, hx, 174.0f, hint, white)) goto done;
+        }
         if (f->screen == TV_FRONT_MAIN && f->version[0]) {
             char version[64];
-            SDL_snprintf(version, sizeof(version), "VELOCITOR VERSION %s", f->version);
-            if (!font_line_centered(f, r, space_w, 189 + offset, footer_scale, version,
-                                    white)) goto done;
-            footer_y = 178 + offset;
+            SDL_snprintf(version, sizeof(version), "Velocitor %s", f->version);
+            float vx = (320.0f - vga_text_width(version)) / 2.0f;
+            if (!vga_text(r, origin_x, origin_y, kx, ky, vx, 181.0f, version, white)) goto done;
         }
-        if (!font_line_centered(f, r, space_w, footer_y, footer_scale, footer, text)) goto done;
+        {
+            float fx = (320.0f - vga_text_width(footer)) / 2.0f;
+            if (!vga_text(r, origin_x, origin_y, kx, ky, fx, footer_y, footer, text)) goto done;
+        }
     }
     ok = 1;
 done:
@@ -581,7 +663,7 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
         "THROTTLE DOWN : S",
         "SELECT WEAPON : 1 - 7",
         "CAMERA / CROSSHAIR : C / X",
-        "NEXT NAV POINT : N"};
+        "SAVE / LOAD / QUICK : F2 / F3 / F6"};
     const int count = (int)(sizeof(lines) / sizeof(*lines));
     const float scale = .34f, gap = (FONT_HEIGHT + 6) * scale;
     float y;
@@ -657,57 +739,111 @@ static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height
     return overlay_end(r, ok);
 }
 
-/* Cockpit selection menus (episode and difficulty): the original bitmap font
-   at a scale that keeps the chunky pixel look of the main menu text. */
+/* Cockpit selection menus (Select Mission and Select Difficulty Level):
+   reproduces GAME.EXE 0x2e200 / 0x2e3d0 with the crisp 8x8 VGA font centred
+   inside the SAVESC.RAW monitor opening, 8px row pitch, bright highlight. */
 static int cockpit_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
                         const char *title, const char *const *items, int count)
 {
-    /* The menu lives inside the monitor opening of the SAVESC bezel; the
-       line scale shrinks until the title and the items fit the opening. */
-    const float gap_factor = 26 / .75f;
-    float text_scale = (TV_MONITOR_H - 18)
-        / (2 * (FONT_HEIGHT + 2) + (count - 1) * gap_factor);
-    float line_h, line_gap, content, top, scale, x0, y0;
-    int i, ok;
-    if (text_scale > .75f) text_scale = .75f;
-    line_h = (FONT_HEIGHT + 2) * text_scale;
-    line_gap = gap_factor * text_scale;
-    content = line_h + 8 + (count - 1) * line_gap + line_h;
-    top = TV_MONITOR_Y + (TV_MONITOR_H - content) / 2;
-    ok = overlay_begin(f, r, width, height, &scale, &x0, &y0);
-    if (!ok) return 0;
-    {
-        int title_width = 0;
-        SDL_Texture *heading = menu_line(f, r, title, 0, white, &title_width);
-        if (heading) {
-            SDL_FRect dst = {x0 + (320 - title_width * text_scale) / 2.0f, y0 + top,
-                             title_width * text_scale, line_h};
-            ok = SDL_RenderTexture(r, heading, NULL, &dst);
-        } else ok = 0;
-    }
+    float sx, sy, x0, y0;
+    float center_x = TV_MONITOR_X + TV_MONITOR_W * 0.5f;
+    float total_h = 16.0f + count * 8.0f;
+    float top = TV_MONITOR_Y + (TV_MONITOR_H - total_h) * 0.5f;
+    int i, ok = 1;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    ok = vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(title) * 0.5f,
+                  top, title, white);
     for (i = 0; ok && i < count; ++i) {
-        int line_width = 0;
-        SDL_Texture *line = menu_line(f, r, items[i], 0,
-                                      i == f->selection ? dim_green : white, &line_width);
-        if (!line) { ok = 0; break; }
-        SDL_FRect dst = {x0 + (320 - line_width * text_scale) / 2.0f,
-                         y0 + top + line_h + 8 + i * line_gap,
-                         line_width * text_scale, line_h};
-        ok = SDL_RenderTexture(r, line, NULL, &dst);
+        SDL_Color color = i == f->selection ? green : dim_green;
+        float x = center_x - vga_text_width(items[i]) * 0.5f;
+        ok = vga_text(r, x0, y0, sx, sy, x, top + 16.0f + i * 8.0f, items[i], color);
     }
-    return overlay_end(r, ok);
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    return ok;
 }
 
-/* Original pilot registration: the BRIEF cockpit frame with the rotating
-   player ship (and procedural stars) in the upper monitor and the two
-   registration prompts in the black text screen below it. */
+/* Original 8-slot Save / Restore Game screen inside the SAVESC.RAW monitor,
+   matching GAME.EXE 0x2dbe0 with the crisp 8x8 VGA font and 8px row spacing. */
+static int save_load_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
+{
+    const char *title = f->screen == TV_FRONT_SAVE ? "SAVE GAME" : "RESTORE GAME";
+    const float col_name = TV_MONITOR_X + 10.0f;
+    const float col_desc = TV_MONITOR_X + 76.0f;
+    const float col_stage = TV_MONITOR_X + 216.0f;
+    const float header_y = TV_MONITOR_Y + 20.0f;
+    const float row_top = TV_MONITOR_Y + 32.0f;
+    const float row_gap = 8.5f;
+    const float center_x = TV_MONITOR_X + TV_MONITOR_W * 0.5f;
+    const char *hint;
+    SDL_Color hint_color;
+    float sx, sy, x0, y0;
+    int i, ok;
+    if (!monitor_screen(f, r, width, height)) return 0;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    ok = vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(title) * 0.5f,
+                  TV_MONITOR_Y + 6.0f, title, orange)
+      && vga_text(r, x0, y0, sx, sy, col_name, header_y, "Name", dim_green)
+      && vga_text(r, x0, y0, sx, sy, col_desc, header_y, "Description", dim_green)
+      && vga_text(r, x0, y0, sx, sy, col_stage, header_y, "Stage", dim_green);
+    for (i = 0; ok && i < TV_SAVE_SLOTS; ++i) {
+        const TvSaveSlotInfo *slot = &f->save_slots[i];
+        int selected = i == f->selection;
+        int editing = selected && f->screen == TV_FRONT_SAVE && f->save_editing;
+        SDL_Color color = editing ? orange : (selected ? green : (slot->occupied ? white : dim_green));
+        float y = row_top + i * row_gap;
+        char name_buf[32], desc_buf[32], stage_buf[24];
+        if (editing) {
+            SDL_strlcpy(name_buf, f->profile.name[0] ? f->profile.name : "John Doe", sizeof(name_buf));
+            snprintf(desc_buf, sizeof(desc_buf), "%s_", f->save_description);
+            if (slot->occupied)
+                snprintf(stage_buf, sizeof(stage_buf), "(%d-%d)", slot->planet, slot->stage);
+            else
+                stage_buf[0] = '\0';
+        } else if (slot->occupied) {
+            SDL_strlcpy(name_buf, slot->pilot_name[0] ? slot->pilot_name : "John Doe", sizeof(name_buf));
+            SDL_strlcpy(desc_buf, slot->description[0] ? slot->description : "- No description -",
+                        sizeof(desc_buf));
+            snprintf(stage_buf, sizeof(stage_buf), "(%d-%d)", slot->planet, slot->stage);
+        } else {
+            SDL_strlcpy(name_buf, "- Empty -", sizeof(name_buf));
+            desc_buf[0] = '\0';
+            stage_buf[0] = '\0';
+        }
+        ok = vga_text(r, x0, y0, sx, sy, col_name, y, name_buf, color)
+          && vga_text(r, x0, y0, sx, sy, col_desc, y, desc_buf, color)
+          && vga_text(r, x0, y0, sx, sy, col_stage, y, stage_buf, color);
+    }
+    if (f->save_confirm_delete) {
+        hint = "Delete this slot (Y/N) ?";
+        hint_color = orange;
+    } else if (f->screen == TV_FRONT_SAVE && f->save_editing) {
+        hint = "ENTER: Save   ESC: Cancel";
+        hint_color = green;
+    } else if (f->save_error[0]) {
+        hint = f->save_error;
+        hint_color = orange;
+    } else {
+        hint = "Press DEL to erase   ESC: Back";
+        hint_color = dim_green;
+    }
+    if (ok)
+        ok = vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(hint) * 0.5f,
+                      TV_MONITOR_Y + TV_MONITOR_H - 11.0f, hint, hint_color);
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    return ok;
+}
+
+/* Original pilot registration (GAME.EXE 0x4b750): the BRIEF cockpit frame
+   with the rotating player ship in the upper monitor and the two prompts
+   in the crisp 8x8 VGA font at x=62, y=148/156/164/172 in mixed case. */
 static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
                         TvFrontendPreview preview, void *context)
 {
-    /* The 320x200 BRIEF artwork presents at its 4:3 shape in the original
-       presentation; the stretch presentation keeps the 16:9 composition. */
     const double aspect = f->ui_mode ? 16.0 / 9 : 4.0 / 3;
-    const float text_scale = 0.35f;
     float img_h = (float)fmin(width / aspect, height);
     float img_w = (float)(aspect * img_h);
     float img_x = (width - img_w) / 2, img_y = (height - img_h) / 2;
@@ -725,25 +861,16 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     snprintf(name, sizeof(name), "%s%s", f->draft.name, f->selection == 0 ? "_" : "");
     snprintf(callsign, sizeof(callsign), "%s%s", f->draft.callsign,
              f->selection == 1 ? "_" : "");
-    if (!name[0]) SDL_strlcpy(name, " ", sizeof(name));
-    if (!callsign[0]) SDL_strlcpy(callsign, " ", sizeof(callsign));
-    uppercase(name);
-    uppercase(callsign);
     items[0] = "Enter your name, pilot";
     items[1] = name;
     items[2] = "Enter your call sign";
     items[3] = callsign;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
     for (i = 0; i < 4; ++i) {
-        int line_width = 0;
         SDL_Color color = ((i == 1 && f->selection == 0) || (i == 3 && f->selection == 1))
-            ? green : dim_green;
-        SDL_Texture *line = menu_line(f, r, items[i], 0, color, &line_width);
-        if (!line) goto done;
-        SDL_FRect dst = {img_x + 64 * scale_x, img_y + (148 + i * 8.0f) * scale_y,
-                         line_width * text_scale * scale_x,
-                         (FONT_HEIGHT + 2) * text_scale * scale_y};
-        if (!SDL_RenderTexture(r, line, NULL, &dst)) goto done;
+            ? white : (i == 0 || i == 2 ? green : dim_green);
+        if (!vga_text(r, img_x, img_y, scale_x, scale_y, 62.0f, 148.0f + i * 8.0f, items[i], color))
+            goto done;
     }
     ok = 1;
 done:
@@ -814,7 +941,7 @@ static int cockpit_select_screen(TvFrontend *f, SDL_Renderer *r, int width, int 
     static const char *const episodes[] = {"Episode One: Tactical Strike",
         "Episode Two: Heavy Fire", "Episode Three: The Mad God"};
     static const char *const difficulty_names[] = {"Easy", "Normal", "Hard", "Terminal"};
-    if (!background(f, r, SAVESC, width, height, 0, 4.0 / 3)) return 0;
+    if (!monitor_screen(f, r, width, height)) return 0;
     if (f->screen == TV_FRONT_EPISODES)
         return cockpit_menu(f, r, width, height, "Select Mission", episodes, 3);
     return cockpit_menu(f, r, width, height, "Select Difficulty Level", difficulty_names, 4);
@@ -863,64 +990,65 @@ static int cockpit_text(TvFrontend *f, SDL_Renderer *r, int width, int height,
 
 /* Fills title, items and optional hint for the current original_menu screen.
    Returns the item count, or 0 when the screen has no menu content. */
-static int menu_content(const TvFrontend *f, char option[10][96], const char *items[10],
+static int menu_content(const TvFrontend *f, char option[12][96], const char *items[12],
                         const char **title, const char **hint)
 {
     *hint = NULL;
     switch (f->screen) {
     case TV_FRONT_MAIN: {
-        static const char *const main_items[] = {"PLAY GAME", "OPTIONS", "INSTRUCTIONS",
-                                                 "SCORES / CREDITS", "QUIT"};
-        *title = "MAIN MENU";
+        static const char *const main_items[] = {"Play Game", "Options", "Instructions",
+                                                 "Scores/Credits", "Quit"};
+        *title = "Main Menu";
         memcpy(items, main_items, sizeof(main_items));
         return 5;
     }
     case TV_FRONT_OPTIONS:
-        *title = "OPTIONS";
+        *title = "Options Menu";
         option_lines(f, option, items);
-        return 9;
+        return 11;
     case TV_FRONT_PLAY: {
         int count = 0;
-        *title = "PLAY GAME";
-        items[count++] = "NEW GAME";
-        if (f->has_game) items[count++] = "RESUME GAME";
-        if (f->test_campaign) items[count++] = "LEVEL SELECTION";
-        items[count++] = "BACK";
+        *title = "Play Game";
+        items[count++] = "New Game";
+        if (f->has_game) items[count++] = "Resume Game";
+        if (f->has_game) items[count++] = "Save Game";
+        items[count++] = "Restore Game";
+        if (f->test_campaign) items[count++] = "Level Selection";
+        items[count++] = "Back";
         return count;
     }
     case TV_FRONT_LEVELS: {
         const TvVoxEntry *entry = frontend_selected_level(f);
         if (!entry) return 0;
-        *title = "TEST LEVEL SELECTION";
-        *hint = "LEFT / RIGHT OR ENTER: CHANGE SELECTION";
-        snprintf(option[0], sizeof(option[0]), "EPISODE: %zu / 3", f->selected_episode + 1);
-        snprintf(option[1], sizeof(option[1]), "LEVEL: %s", entry->level_name);
-        uppercase(option[1]);
+        *title = "Level Selection";
+        *hint = "Left / Right or Enter: Change Selection";
+        snprintf(option[0], sizeof(option[0]), "Episode: %zu / 3", f->selected_episode + 1);
+        snprintf(option[1], sizeof(option[1]), "Level: %s", entry->level_name);
         items[0] = option[0]; items[1] = option[1];
-        items[2] = "START LEVEL"; items[3] = "BACK";
+        items[2] = "Start Level"; items[3] = "Back";
         return 4;
     }
     case TV_FRONT_QUIT: {
-        static const char *const quit_items[] = {"YES - QUIT", "NO - BACK"};
-        *title = "QUIT GAME?";
+        static const char *const quit_items[] = {"Yes", "No"};
+        *title = "Quit Game";
         memcpy(items, quit_items, sizeof(quit_items));
         return 2;
     }
     case TV_FRONT_GAME_OVER: {
-        static const char *const game_over_items[] = {"RETRY LEVEL", "MAIN MENU"};
-        *title = "GAME OVER";
+        static const char *const game_over_items[] = {"Retry Mission", "Main Menu"};
+        *title = "Game Over";
         memcpy(items, game_over_items, sizeof(game_over_items));
         return 2;
     }
     case TV_FRONT_RETURN: {
-        static const char *const return_items[] = {"YES", "NO"};
-        *title = "RETURN TO MENU?";
+        static const char *const return_items[] = {"Yes", "No"};
+        *title = "Return to Menu?";
         memcpy(items, return_items, sizeof(return_items));
         return 2;
     }
     case TV_FRONT_RESTART: {
-        static const char *const restart_items[] = {"YES - NEW GAME", "NO - BACK"};
-        *title = "REPLACE CURRENT GAME?";
+        static const char *const restart_items[] = {"Yes", "No"};
+        *title = "Replace Current Game?";
         memcpy(items, restart_items, sizeof(restart_items));
         return 2;
     }
@@ -930,8 +1058,8 @@ static int menu_content(const TvFrontend *f, char option[10][96], const char *it
 
 static int menu_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    char option[10][96];
-    const char *items[10];
+    char option[12][96];
+    const char *items[12];
     const char *title, *hint;
     int count = menu_content(f, option, items, &title, &hint);
     if (!count) return 0;
@@ -969,6 +1097,73 @@ static int notice_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
     return ok;
 }
 
+/* Original Top Aces high-score screen (GAME.EXE 0x2f140) inside SAVESC.RAW:
+   title, #1 pilot's Words of Wisdom quote, and the 5-row Callsign/Air/Ground/
+   Green/Score table in the crisp 8x8 VGA font. */
+static int scores_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
+{
+    const float center_x = TV_MONITOR_X + TV_MONITOR_W * 0.5f;
+    char wisdom_by[64], wisdom_quote[64];
+    float sx, sy, x0, y0;
+    int i, ok;
+    if (!monitor_screen(f, r, width, height)) return 0;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    snprintf(wisdom_by, sizeof(wisdom_by), "Words of Wisdom from %s",
+             f->scores.entries[0].callsign[0] ? f->scores.entries[0].callsign : "Ice Man");
+    snprintf(wisdom_quote, sizeof(wisdom_quote), "\"%s\"", f->scores.wisdom);
+    ok = vga_text(r, x0, y0, sx, sy, center_x - vga_text_width("Top Aces") * 0.5f,
+                  32.0f, "Top Aces", white)
+      && vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(wisdom_by) * 0.5f,
+                  46.0f, wisdom_by, dim_green)
+      && vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(wisdom_quote) * 0.5f,
+                  58.0f, wisdom_quote, orange)
+      && vga_text(r, x0, y0, sx, sy, 36.0f, 74.0f, "Callsign", white)
+      && vga_text(r, x0, y0, sx, sy, 122.0f, 74.0f, "Air", white)
+      && vga_text(r, x0, y0, sx, sy, 158.0f, 74.0f, "Ground", white)
+      && vga_text(r, x0, y0, sx, sy, 204.0f, 74.0f, "Green", green)
+      && vga_text(r, x0, y0, sx, sy, 248.0f, 74.0f, "Score", white);
+    for (i = 0; ok && i < TV_SCORE_ENTRIES; ++i) {
+        const TvScoreEntry *e = &f->scores.entries[i];
+        SDL_Color color = i == f->score_rank ? green : white;
+        float y = 88.0f + i * 9.0f;
+        char air_s[16], ground_s[16], green_s[16], score_s[16];
+        snprintf(air_s, sizeof(air_s), "%d", e->air);
+        snprintf(ground_s, sizeof(ground_s), "%d", e->ground);
+        snprintf(green_s, sizeof(green_s), "%d", e->green);
+        snprintf(score_s, sizeof(score_s), "%d", e->score);
+        ok = vga_text(r, x0, y0, sx, sy, 36.0f, y, e->callsign, color)
+          && vga_text(r, x0, y0, sx, sy, 122.0f, y, air_s, color)
+          && vga_text(r, x0, y0, sx, sy, 158.0f, y, ground_s, color)
+          && vga_text(r, x0, y0, sx, sy, 204.0f, y, green_s, green)
+          && vga_text(r, x0, y0, sx, sy, 248.0f, y, score_s, color);
+    }
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    return ok;
+}
+
+/* Original Words of Wisdom prompt (GAME.EXE 0x2f5d0) when setting a new #1. */
+static int wisdom_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
+{
+    const float center_x = TV_MONITOR_X + TV_MONITOR_W * 0.5f;
+    static const char line1[] = "You have the high score.";
+    static const char line2[] = "Please type some words of wisdom";
+    char draft[TV_SCORE_WISDOM_SIZE + 4];
+    float sx, sy, x0, y0;
+    int ok;
+    if (!monitor_screen(f, r, width, height)) return 0;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    snprintf(draft, sizeof(draft), "%s_", f->wisdom_draft);
+    ok = vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(line1) * 0.5f, 48.0f, line1, orange)
+      && vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(line2) * 0.5f, 64.0f, line2, white)
+      && vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(draft) * 0.5f, 84.0f, draft, green);
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+    return ok;
+}
+
 static int draw_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
                        TvFrontendPreview preview, void *context)
 {
@@ -980,6 +1175,12 @@ static int draw_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     case TV_FRONT_CREDITS: return credits_screen(f, r, width, height);
     case TV_FRONT_EPISODES: case TV_FRONT_DIFFICULTY:
         return cockpit_select_screen(f, r, width, height);
+    case TV_FRONT_SAVE: case TV_FRONT_LOAD:
+        return save_load_screen(f, r, width, height);
+    case TV_FRONT_SCORES:
+        return scores_screen(f, r, width, height);
+    case TV_FRONT_WISDOM:
+        return wisdom_screen(f, r, width, height);
     case TV_FRONT_STORY: case TV_FRONT_CLOSING: case TV_FRONT_BRIEFING:
     case TV_FRONT_TACTICAL: case TV_FRONT_DEBRIEF:
         return cockpit_text(f, r, width, height, preview, context);

@@ -159,6 +159,19 @@ int main(int argc, char **argv)
             ++boss_changes;
         }
     CHECK(boss_changes > 100);
+    /* The "BOSS" label inside the left box must be drawn in lit HUD colour (63),
+       not the same dark box colour (8). */
+    {
+        size_t boss_label_lit = 0;
+        for (int py = 228; py < 237; ++py)
+            for (int px = 4; px < 31; ++px) {
+                const unsigned char *p = a + 4 * (py * 320 + px);
+                if (p[0] == hud.palette[63 * 3] && p[1] == hud.palette[63 * 3 + 1]
+                    && p[2] == hud.palette[63 * 3 + 2])
+                    ++boss_label_lit;
+            }
+        CHECK(boss_label_lit >= 30);
+    }
     CHECK(tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z) && z == 1);
     objects[0].strength = 0;
     CHECK(!tv_route_target_position(&waypoint, &object_list, &fighter, NULL, &x, &y, &z));
