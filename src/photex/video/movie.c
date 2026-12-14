@@ -191,14 +191,155 @@ int tv_movie_draw(SDL_Renderer *renderer, SDL_Texture *texture)
         && SDL_RenderTexture(renderer, texture, NULL, &destination);
 }
 
+static TvMovieUpscaleFn movie_upscaler;
+
+void tv_movie_set_upscaler(TvMovieUpscaleFn fn)
+{
+    movie_upscaler = fn;
+}
+
+enum { TV_MOVIE_ACTIVE_Y = 40, TV_MOVIE_ACTIVE_H = 120 };
+
+typedef struct {
+    TvMovieUpscaleFn fn;
+    SDL_Mutex *mutex;
+    SDL_Condition *cond_req;
+    SDL_Condition *cond_done;
+    int stop;
+    int req_pending;
+    size_t req_frame;
+    unsigned char req_rgba[320 * TV_MOVIE_ACTIVE_H * 4];
+    int busy;
+    size_t busy_frame;
+    int done_valid;
+    size_t done_frame;
+    unsigned char *done_rgba;
+    int up_w, up_h;
+} MovieUpscaleWorker;
+
+static int SDLCALL movie_upscale_thread(void *userdata)
+{
+    MovieUpscaleWorker *w = userdata;
+    unsigned char *work_in = malloc(320 * TV_MOVIE_ACTIVE_H * 4);
+    if (!work_in) return 0;
+    for (;;) {
+        SDL_LockMutex(w->mutex);
+        while (!w->stop && !w->req_pending)
+            SDL_WaitCondition(w->cond_req, w->mutex);
+        if (w->stop) {
+            SDL_UnlockMutex(w->mutex);
+            break;
+        }
+        size_t frame = w->req_frame;
+        memcpy(work_in, w->req_rgba, 320 * TV_MOVIE_ACTIVE_H * 4);
+        w->req_pending = 0;
+        w->busy = 1;
+        w->busy_frame = frame;
+        SDL_UnlockMutex(w->mutex);
+
+        SDL_Surface *src = SDL_CreateSurfaceFrom(320, TV_MOVIE_ACTIVE_H,
+                                                 SDL_PIXELFORMAT_RGBA32, work_in, 320 * 4);
+        SDL_Surface *dst = src ? w->fn(src) : NULL;
+        SDL_DestroySurface(src);
+
+        SDL_LockMutex(w->mutex);
+        if (dst && dst->w == w->up_w && dst->h == w->up_h && w->done_rgba) {
+            const unsigned char *sp = (const unsigned char *)dst->pixels;
+            for (int y = 0; y < w->up_h; ++y)
+                memcpy(w->done_rgba + (size_t)y * (size_t)w->up_w * 4,
+                       sp + (size_t)y * (size_t)dst->pitch,
+                       (size_t)w->up_w * 4);
+            w->done_frame = frame;
+            w->done_valid = 1;
+        }
+        w->busy = 0;
+        SDL_SignalCondition(w->cond_done);
+        SDL_UnlockMutex(w->mutex);
+        SDL_DestroySurface(dst);
+    }
+    free(work_in);
+    return 0;
+}
+
+static void movie_submit_upscale(MovieUpscaleWorker *w, size_t frame,
+                                 const unsigned char rgba[320 * 200 * 4])
+{
+    SDL_LockMutex(w->mutex);
+    w->req_frame = frame;
+    memcpy(w->req_rgba, rgba + TV_MOVIE_ACTIVE_Y * 320 * 4, 320 * TV_MOVIE_ACTIVE_H * 4);
+    w->req_pending = 1;
+    SDL_SignalCondition(w->cond_req);
+    SDL_UnlockMutex(w->mutex);
+}
+
 int tv_movie_play(TvMovie *movie, SDL_Renderer *renderer, int sound, int volume)
 {
-    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
-                                             SDL_TEXTUREACCESS_STREAMING, 320, 200);
+    SDL_Texture *orig_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                              SDL_TEXTUREACCESS_STREAMING, 320, 200);
+    SDL_Texture *up_tex = NULL;
     SDL_AudioStream *audio = NULL;
     unsigned char *rgba = malloc(320 * 200 * 4);
+    unsigned char *next_rgba = NULL;
+    unsigned char *up_pixels = NULL;
+    MovieUpscaleWorker *worker = NULL;
+    SDL_Thread *thread = NULL;
+    int scale = 1, up_w = 0, up_h = 0;
     int ok = 0;
-    if (!texture || !rgba || !SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR)) goto done;
+    if (!orig_tex || !rgba || !SDL_SetTextureScaleMode(orig_tex, SDL_SCALEMODE_LINEAR)) goto done;
+
+    /* Probe real-time AI upscaling on frame 0 (active 320x120 strip) before
+       starting audio/clock so playback begins immediately and stays in sync. */
+    TvMovieUpscaleFn fn = movie_upscaler;
+    int have_frame0 = 0;
+    if (fn && movie->count > 0 && tv_movie_frame(movie, 0, rgba)) {
+        SDL_Surface *src0 = SDL_CreateSurfaceFrom(320, TV_MOVIE_ACTIVE_H,
+                                                  SDL_PIXELFORMAT_RGBA32,
+                                                  rgba + TV_MOVIE_ACTIVE_Y * 320 * 4, 320 * 4);
+        SDL_Surface *dst0 = src0 ? fn(src0) : NULL;
+        SDL_DestroySurface(src0);
+        if (dst0 && dst0->w > 320 && dst0->w % 320 == 0
+            && dst0->h == TV_MOVIE_ACTIVE_H * (dst0->w / 320)) {
+            scale = dst0->w / 320;
+            up_w = dst0->w;
+            up_h = dst0->h;
+            up_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                       SDL_TEXTUREACCESS_STREAMING, up_w, 200 * scale);
+            up_pixels = malloc((size_t)up_w * (size_t)up_h * 4);
+            next_rgba = malloc(320 * 200 * 4);
+            worker = calloc(1, sizeof(*worker));
+            if (up_tex && up_pixels && next_rgba && worker
+                && SDL_SetTextureScaleMode(up_tex, SDL_SCALEMODE_LINEAR)) {
+                /* Clear full upscaled texture (black letterbox bars) once. */
+                unsigned char *zeros = calloc((size_t)up_w * (size_t)(200 * scale) * 4, 1);
+                if (zeros) {
+                    SDL_UpdateTexture(up_tex, NULL, zeros, up_w * 4);
+                    free(zeros);
+                }
+                for (int y = 0; y < up_h; ++y)
+                    memcpy(up_pixels + (size_t)y * (size_t)up_w * 4,
+                           (const unsigned char *)dst0->pixels + (size_t)y * (size_t)dst0->pitch,
+                           (size_t)up_w * 4);
+                SDL_Rect dst_rect = {0, TV_MOVIE_ACTIVE_Y * scale, up_w, up_h};
+                SDL_UpdateTexture(up_tex, &dst_rect, up_pixels, up_w * 4);
+                worker->fn = fn;
+                worker->up_w = up_w;
+                worker->up_h = up_h;
+                worker->done_rgba = malloc((size_t)up_w * (size_t)up_h * 4);
+                worker->mutex = SDL_CreateMutex();
+                worker->cond_req = SDL_CreateCondition();
+                worker->cond_done = SDL_CreateCondition();
+                if (worker->done_rgba && worker->mutex && worker->cond_req && worker->cond_done)
+                    thread = SDL_CreateThread(movie_upscale_thread, "tv_movie_ai", worker);
+                if (thread) {
+                    have_frame0 = 1;
+                    if (movie->count > 1 && tv_movie_frame(movie, 1, next_rgba))
+                        movie_submit_upscale(worker, 1, next_rgba);
+                }
+            }
+        }
+        SDL_DestroySurface(dst0);
+    }
+
     if (sound && movie->audio_size) {
         const SDL_AudioSpec spec = {.format = SDL_AUDIO_U8, .channels = 1, .freq = 11025};
         audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
@@ -207,7 +348,9 @@ int tv_movie_play(TvMovie *movie, SDL_Renderer *renderer, int sound, int volume)
             || !SDL_FlushAudioStream(audio) || !SDL_ResumeAudioStreamDevice(audio)) goto done;
     }
     Uint64 start = SDL_GetTicks();
-    size_t shown = SIZE_MAX;
+    size_t shown = have_frame0 ? 0 : SIZE_MAX;
+    SDL_Texture *active_tex = have_frame0 ? up_tex : orig_tex;
+    size_t queued_frame = have_frame0 ? 1 : SIZE_MAX;
     for (;;) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -223,17 +366,65 @@ int tv_movie_play(TvMovie *movie, SDL_Renderer *renderer, int sound, int volume)
         size_t frame = (size_t)((SDL_GetTicks() - start) * 15 / 1000);
         if (frame >= movie->count) { ok = 1; break; }
         if (frame != shown) {
-            if (!tv_movie_frame(movie, frame, rgba)
-                || !SDL_UpdateTexture(texture, NULL, rgba, 320 * 4)) goto done;
+            int used_up = 0;
+            if (thread) {
+                SDL_LockMutex(worker->mutex);
+                if (!worker->done_valid || worker->done_frame != frame) {
+                    if (worker->busy && worker->busy_frame == frame)
+                        SDL_WaitConditionTimeout(worker->cond_done, worker->mutex, 20);
+                }
+                if (worker->done_valid && worker->done_frame == frame) {
+                    memcpy(up_pixels, worker->done_rgba, (size_t)up_w * (size_t)up_h * 4);
+                    used_up = 1;
+                }
+                SDL_UnlockMutex(worker->mutex);
+                if (used_up) {
+                    SDL_Rect dst_rect = {0, TV_MOVIE_ACTIVE_Y * scale, up_w, up_h};
+                    if (!SDL_UpdateTexture(up_tex, &dst_rect, up_pixels, up_w * 4)) goto done;
+                    active_tex = up_tex;
+                }
+            }
+            if (!used_up) {
+                if (frame == queued_frame && next_rgba) {
+                    if (!SDL_UpdateTexture(orig_tex, NULL, next_rgba, 320 * 4)) goto done;
+                } else {
+                    if (!tv_movie_frame(movie, frame, rgba)
+                        || !SDL_UpdateTexture(orig_tex, NULL, rgba, 320 * 4)) goto done;
+                }
+                active_tex = orig_tex;
+            }
+            if (thread && frame + 1 < movie->count && queued_frame != frame + 1) {
+                if (tv_movie_frame(movie, frame + 1, next_rgba)) {
+                    movie_submit_upscale(worker, frame + 1, next_rgba);
+                    queued_frame = frame + 1;
+                }
+            }
             shown = frame;
         }
-        if (!tv_movie_draw(renderer, texture) || !SDL_RenderPresent(renderer)) goto done;
+        if (!tv_movie_draw(renderer, active_tex) || !SDL_RenderPresent(renderer)) goto done;
         SDL_Delay(1);
     }
 done:
+    if (thread) {
+        SDL_LockMutex(worker->mutex);
+        worker->stop = 1;
+        SDL_SignalCondition(worker->cond_req);
+        SDL_UnlockMutex(worker->mutex);
+        SDL_WaitThread(thread, NULL);
+    }
+    if (worker) {
+        if (worker->cond_done) SDL_DestroyCondition(worker->cond_done);
+        if (worker->cond_req) SDL_DestroyCondition(worker->cond_req);
+        if (worker->mutex) SDL_DestroyMutex(worker->mutex);
+        free(worker->done_rgba);
+        free(worker);
+    }
     if (!ok) fprintf(stderr, "Cannot play TVI movie: %s\n", SDL_GetError());
     SDL_DestroyAudioStream(audio);
-    SDL_DestroyTexture(texture);
+    SDL_DestroyTexture(up_tex);
+    SDL_DestroyTexture(orig_tex);
+    free(up_pixels);
+    free(next_rgba);
     free(rgba);
     return ok;
 }

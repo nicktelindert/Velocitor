@@ -29,6 +29,7 @@
 #include "frontend.h"
 #include "ai_scale.h"
 #include "texture.h"
+#include "ai_scale.h"
 #include "terrain_atlas.h"
 #include "flight_view.h"
 #include "render_check.h"
@@ -146,7 +147,10 @@ static int play_frontend_movie(TvFrontend *front, const char *archive, SDL_Rende
             else if (result == 3) result = 2;
         } else
 #endif
+        {
+            tv_movie_set_upscaler(front->texture_mode > 0 ? tv_ai_scale_2x : NULL);
             result = tv_movie_play(movie, renderer, sound, front->sound_volume);
+        }
     }
     tv_movie_free(movie);
     free(path);
