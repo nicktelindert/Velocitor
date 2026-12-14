@@ -102,14 +102,10 @@ Linux and Windows are supported. **macOS support was removed**: the Metal/MSL sh
 the local app-bundle script and the CI attempts cost too much for what it delivered.
 The renderer is Vulkan (SPIR-V) only.
 
-## Work in progress
+**macOS support might come back later, but has no priority at the moment**
 
-**Saving, loading saved games and high scores are not available yet.**
-Returning to the menu lets you resume the current flight, but closing the game
-ends that session.
-**A complete playthrough is not yet tested!** 
-
-**I am still working on correctly implementing the original AI, although it should be mostly correct**
+## Feature complete
+The game is now feature complete since 0.5.1 but you might encounter some bugs. If you do let me no.
 
 
 ## License
