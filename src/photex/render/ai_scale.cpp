@@ -249,11 +249,12 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model, int scale)
         in.substract_mean_normalize(mean, norm);
     }
     {
+        const std::vector<int> &inputs = model->input_indexes();
+        const std::vector<int> &outputs = model->output_indexes();
+        if (inputs.empty() || outputs.empty()) goto fail;
         ncnn::Extractor extractor = model->create_extractor();
-        if (extractor.input("data", in) != 0 && extractor.input("in0", in) != 0)
-            goto fail;
-        if (extractor.extract("output", out) != 0 && extractor.extract("out0", out) != 0)
-            goto fail;
+        if (extractor.input(inputs[0], in) != 0) goto fail;
+        if (extractor.extract(outputs[0], out) != 0) goto fail;
     }
     /* A 4x model in the 2x slot: a box average of 16 texels would blur the
        model's detail back toward the original look, so the 2x texel samples
@@ -504,19 +505,12 @@ static SDL_Surface *ai_run_pbr(SDL_Surface *surface, ncnn::Net *model, TvAiPbrMa
 
     ncnn::Mat out;
     {
+        const std::vector<int> &inputs = model->input_indexes();
+        const std::vector<int> &outputs = model->output_indexes();
+        if (inputs.empty() || outputs.empty()) return NULL;
         ncnn::Extractor extractor = model->create_extractor();
-        int in_ok = (extractor.input("in0", in) == 0 || extractor.input("data", in) == 0);
-        if (!in_ok) {
-            const std::vector<const char *> &names = model->input_names();
-            if (!names.empty()) in_ok = (extractor.input(names[0], in) == 0);
-        }
-        if (!in_ok) return NULL;
-        int out_ok = (extractor.extract("out0", out) == 0 || extractor.extract("output", out) == 0);
-        if (!out_ok) {
-            const std::vector<const char *> &names = model->output_names();
-            if (!names.empty()) out_ok = (extractor.extract(names[0], out) == 0);
-        }
-        if (!out_ok) return NULL;
+        if (extractor.input(inputs[0], in) != 0) return NULL;
+        if (extractor.extract(outputs[0], out) != 0) return NULL;
     }
 
     if (out.w <= 0 || out.h <= 0 || out.c < 1

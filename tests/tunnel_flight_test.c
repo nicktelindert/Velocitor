@@ -1140,6 +1140,51 @@ static int check_light_atlas(SDL_Renderer *renderer)
             CHECK(green > 1000);
             CHECK(lamp ? unused == 0 : unused > 1000);
         }
+        /* Authentic GAME.EXE tunnel lighting: light_mode=1 switches from the
+           top-left lit quarter (green) to the top-right dark quarter (yellow,
+           shaded by ambient) on the OFF phase, and low ambient darkens walls. */
+        if (side == 256) {
+            size_t lit_green = 0, off_yellow = 0;
+            unsigned long dark_sum = 0, bright_sum = 0;
+            segment.light_face = 1;
+            segment.light_mode = 1;
+            segment.light_intensity = 65535;
+            segment.ambient = 16384;
+            tunnel.time = 0.0; /* ON phase */
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i)
+                if (image[i * 4 + 1] > 150 && image[i * 4] < 40) ++lit_green;
+            CHECK(lit_green > 1000);
+
+            tunnel.time = TV_TUNNEL_GAME_SECOND * 1.1; /* OFF phase */
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i)
+                if (image[i * 4] > 40 && image[i * 4 + 1] > 40 && image[i * 4 + 2] < 20) ++off_yellow;
+            CHECK(off_yellow > 1000);
+
+            /* Dark vs bright ambient check with no lamp. */
+            segment.light_face = -1;
+            segment.light_mode = 0;
+            segment.light_intensity = 40959;
+            segment.ambient = 8192;
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i) dark_sum += image[i * 4] + image[i * 4 + 1];
+
+            segment.ambient = 65535;
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i) bright_sum += image[i * 4] + image[i * 4 + 1];
+            CHECK(bright_sum > dark_sum * 2);
+
+            /* Reset synthetic segment for next iteration. */
+            segment.light_mode = 0;
+            segment.light_intensity = 0;
+            segment.ambient = 0;
+            tunnel.time = 0.0;
+        }
         SDL_DestroyTexture(tunnel.textures[1]);
     }
     SDL_DestroyTexture(tunnel.textures[0]);

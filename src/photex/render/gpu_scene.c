@@ -21,6 +21,7 @@
 #include "terrain_array_frag.h"
 #include "cloud_vert.h"
 #include "cloud_frag.h"
+#include "sky_frag.h"
 #include "shadow_vert.h"
 #include "shadow_frag.h"
 #include "rt_hybrid_frag.h"
@@ -65,9 +66,9 @@ struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
     SDL_GPUGraphicsPipeline *pipeline, *flight_array_pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
-    SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *particle_pipeline, *cloud_pipeline;
+    SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *particle_pipeline, *cloud_pipeline, *sky_pipeline;
     SDL_GPUGraphicsPipeline *shadow_pipeline, *rt_hybrid_pipeline, *rt_composite_pipeline;
-    SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler, *nearest_mip_sampler, *repeat_linear_sampler;
+    SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler, *nearest_mip_sampler, *repeat_linear_sampler, *repeat_surface_sampler;
     SDL_GPUTexture *depth, *normal, *material, *ao;
     SDL_GPUTexture *shadow_depth, *rt_refl, *rt_gi;
     SDL_GPUTexture *hf_data, *hf_albedo;
@@ -104,6 +105,9 @@ struct TvGpuScene {
     int shadow_res, rt_width, rt_height, rt_out_width, rt_out_height;
     int rt_active;
     TvGpuHybridRt rt;
+    int sky_active;
+    SDL_Texture *sky_texture;
+    TvGpuSky sky;
     float ao_focal;
     float fog_focal;
     TvGpuFog fog;
@@ -1118,6 +1122,41 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     }
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
+    /* 3D perspective sky & cloud deck pipeline: runs inside the main MSAA
+       scene pass before terrain/models, writing only to color target 0 while
+       keeping depth, normal and material targets untouched as background. */
+    {
+        SDL_GPUShader *sky_vert = create_gpu_shader(scene->device,
+            tv_ao_vert_shader, sizeof(tv_ao_vert_shader),
+            SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+        SDL_GPUShader *sky_frag = create_gpu_shader(scene->device,
+            tv_sky_frag_shader, sizeof(tv_sky_frag_shader),
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+        if (!sky_vert || !sky_frag) {
+            if (sky_vert) SDL_ReleaseGPUShader(scene->device, sky_vert);
+            if (sky_frag) SDL_ReleaseGPUShader(scene->device, sky_frag);
+            goto fail;
+        }
+        SDL_GPUColorTargetDescription sky_colors[4] = {colors[0], colors[1], colors[2], colors[3]};
+        sky_colors[0].blend_state = (SDL_GPUColorTargetBlendState){0};
+        sky_colors[1].blend_state.enable_color_write_mask = true;
+        sky_colors[1].blend_state.color_write_mask = 0;
+        sky_colors[2].blend_state.enable_color_write_mask = true;
+        sky_colors[2].blend_state.color_write_mask = 0;
+        sky_colors[3].blend_state.enable_color_write_mask = true;
+        sky_colors[3].blend_state.color_write_mask = 0;
+        SDL_GPUGraphicsPipelineCreateInfo sky_info = {
+            .vertex_shader = sky_vert, .fragment_shader = sky_frag,
+            .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+            .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE},
+            .multisample_state = {.sample_count = scene->msaa},
+            .depth_stencil_state = {.enable_depth_test = false, .enable_depth_write = false},
+            .target_info = {sky_colors, SDL_arraysize(sky_colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
+        };
+        scene->sky_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &sky_info);
+        SDL_ReleaseGPUShader(scene->device, sky_vert);
+        SDL_ReleaseGPUShader(scene->device, sky_frag);
+    }
     SDL_GPUSamplerCreateInfo sampler = {
         .min_filter = SDL_GPU_FILTER_NEAREST, .mag_filter = SDL_GPU_FILTER_NEAREST,
         .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
@@ -1160,6 +1199,16 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     repeat_linear.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
     repeat_linear.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
     scene->repeat_linear_sampler = SDL_CreateGPUSampler(scene->device, &repeat_linear);
+    /* Periodic trilinear/anisotropic sampler for the 3D perspective sky/cloud plane. */
+    SDL_GPUSamplerCreateInfo repeat_surface = surface_info;
+    repeat_surface.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    repeat_surface.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    repeat_surface.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    scene->repeat_surface_sampler = SDL_CreateGPUSampler(scene->device, &repeat_surface);
+    if (!scene->repeat_surface_sampler && repeat_surface.enable_anisotropy) {
+        repeat_surface.enable_anisotropy = false;
+        scene->repeat_surface_sampler = SDL_CreateGPUSampler(scene->device, &repeat_surface);
+    }
     scene->ao_pipeline = postprocess_pipeline(scene->device, tv_ao_frag_shader,
         sizeof(tv_ao_frag_shader), 2, SDL_GPU_TEXTUREFORMAT_R8_UNORM);
     scene->composite_pipeline = postprocess_pipeline(scene->device, tv_ao_composite_frag_shader,
@@ -1179,11 +1228,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         6, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     if (!scene->pipeline || !scene->flight_array_pipeline || !scene->particle_pipeline
         || !scene->terrain_pipeline || !scene->terrain_array_pipeline
-        || !scene->cloud_pipeline || !scene->shadow_pipeline
+        || !scene->cloud_pipeline || !scene->sky_pipeline || !scene->shadow_pipeline
         || !scene->rt_hybrid_pipeline || !scene->rt_composite_pipeline
         || !scene->sampler || !scene->linear_sampler
         || !scene->surface_sampler || !scene->nearest_mip_sampler
-        || !scene->repeat_linear_sampler
+        || !scene->repeat_linear_sampler || !scene->repeat_surface_sampler
         || !scene->ao_pipeline || !scene->composite_pipeline
         || !scene->fog_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
@@ -1326,12 +1375,14 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->surface_sampler) SDL_ReleaseGPUSampler(scene->device, scene->surface_sampler);
     if (scene->nearest_mip_sampler) SDL_ReleaseGPUSampler(scene->device, scene->nearest_mip_sampler);
     if (scene->repeat_linear_sampler) SDL_ReleaseGPUSampler(scene->device, scene->repeat_linear_sampler);
+    if (scene->repeat_surface_sampler) SDL_ReleaseGPUSampler(scene->device, scene->repeat_surface_sampler);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
     if (scene->flight_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->flight_array_pipeline);
     if (scene->particle_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->particle_pipeline);
     if (scene->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_pipeline);
     if (scene->terrain_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_array_pipeline);
     if (scene->cloud_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->cloud_pipeline);
+    if (scene->sky_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->sky_pipeline);
     if (scene->shadow_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->shadow_pipeline);
     if (scene->rt_hybrid_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rt_hybrid_pipeline);
     if (scene->rt_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rt_composite_pipeline);
@@ -1457,6 +1508,9 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
     scene->fog_focal = 0;
     scene->rt_active = 0;
     memset(&scene->rt, 0, sizeof(scene->rt));
+    scene->sky_active = 0;
+    scene->sky_texture = NULL;
+    memset(&scene->sky, 0, sizeof(scene->sky));
     memset(&scene->pbr_maps, 0, sizeof(scene->pbr_maps));
     memset(&scene->lighting, 0, sizeof(scene->lighting));
     scene->lighting.pbr.sky_color[3] = 1.0f;
@@ -1554,6 +1608,31 @@ int tv_gpu_scene_hybrid_rt(TvGpuScene *scene, const TvGpuHybridRt *rt)
     scene->rt = *rt;
     if (scene->rt.quality > 2) scene->rt.quality = 2;
     scene->rt_active = 1;
+    return 1;
+}
+
+int tv_gpu_scene_sky(TvGpuScene *scene, SDL_Texture *texture, const TvGpuSky *sky)
+{
+    if (!scene || !scene->active) {
+        SDL_SetError("3D sky requires an active 3D scene");
+        return gpu_error("Cannot configure 3D sky");
+    }
+    if (!sky) {
+        scene->sky_active = 0;
+        scene->sky_texture = NULL;
+        return 1;
+    }
+    if (!isfinite(sky->focal) || sky->focal <= 0.0f) {
+        SDL_SetError("3D sky requires a positive projection focal length");
+        return gpu_error("Cannot configure 3D sky");
+    }
+    if (texture && !native_texture(texture)) {
+        SDL_SetError("3D sky requires a shared GPU texture");
+        return gpu_error("Cannot configure 3D sky");
+    }
+    scene->sky = *sky;
+    scene->sky_texture = texture ? texture : scene->white;
+    scene->sky_active = 1;
     return 1;
 }
 
@@ -2225,6 +2304,38 @@ int tv_gpu_scene_end(TvGpuScene *scene)
     }
     pass = SDL_BeginGPURenderPass(commands, colors, SDL_arraysize(colors), &depth);
     if (!pass) goto done;
+    if (scene->sky_active) {
+        const TvGpuSky *sk = &scene->sky;
+        int flags = (sk->star_only ? 1 : 0) | (sk->draw_stars ? 2 : 0);
+        struct {
+            float proj_size[4];
+            float cam_cloud[4];
+            float cam_right[4];
+            float cam_up[4];
+            float cam_fwd[4];
+            float sun_world[4];
+            float zenith_col[4];
+            float horizon_col[4];
+        } sky_uniforms = {
+            {scene->width / (2.0f * sk->focal), scene->height / (2.0f * sk->focal),
+             (float)scene->width, (float)scene->height},
+            {sk->camera_pos[0], sk->camera_pos[1], sk->camera_pos[2], sk->cloud_altitude},
+            {sk->right[0], sk->right[1], sk->right[2], sk->tile_scale > 0.0f ? sk->tile_scale : 20.0f},
+            {sk->up[0], sk->up[1], sk->up[2], sk->sun_weight},
+            {sk->forward[0], sk->forward[1], sk->forward[2], (float)flags},
+            {sk->sun_world[0], sk->sun_world[1], sk->sun_world[2], sk->cloud_mist},
+            {sk->zenith[0], sk->zenith[1], sk->zenith[2], 0.0f},
+            {sk->horizon[0], sk->horizon[1], sk->horizon[2], 0.0f}
+        };
+        SDL_GPUTextureSamplerBinding sky_sample = {
+            native_texture(scene->sky_texture ? scene->sky_texture : scene->white),
+            scene->repeat_surface_sampler
+        };
+        SDL_BindGPUGraphicsPipeline(pass, scene->sky_pipeline);
+        SDL_BindGPUFragmentSamplers(pass, 0, &sky_sample, 1);
+        SDL_PushGPUFragmentUniformData(commands, 0, &sky_uniforms, sizeof(sky_uniforms));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
     SDL_GPUTexture *shadow_tex = run_shadow ? scene->shadow_depth : native_texture(scene->white);
     int bound_kind = -1;
     for (size_t i = 0; i < scene->draw_count; ++i) {
@@ -2347,7 +2458,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
     SDL_Texture *result = scene->ao_focal > 0 ? scene->composite : scene->color;
     if (run_rt) {
         const TvGpuHybridRt *rt = &scene->rt;
-        int has_hf = scene->hf_data && scene->hf_albedo;
+        int has_hf = scene->hf_data && scene->hf_albedo && !rt->above_clouds;
         float max_dist = rt->space_mode == 2 ? 18.0f : 32.0f;
         struct {
             float proj_info[4];
@@ -2423,12 +2534,19 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         result = scene->rt_out;
     }
     if (scene->fog_focal > 0) {
+        float mist_r = scene->sky_active ? scene->sky.horizon[0] : 0.0f;
+        float mist_g = scene->sky_active ? scene->sky.horizon[1] : 0.0f;
+        float mist_b = scene->sky_active ? scene->sky.horizon[2] : 0.0f;
+        float mist_a = scene->sky_active ? scene->sky.cloud_mist : 0.0f;
         struct {
             float projection[4];
             TvGpuFog fog;
+            float cloud_mist[4];
         } uniforms = {
-            {scene->width / (2 * scene->fog_focal), scene->height / (2 * scene->fog_focal), 0, 0},
-            scene->fog
+            {scene->width / (2 * scene->fog_focal), scene->height / (2 * scene->fog_focal),
+             0, scene->sky_active ? 1.0f : 0.0f},
+            scene->fog,
+            {mist_r, mist_g, mist_b, mist_a}
         };
         SDL_GPUColorTargetInfo target = {
             .texture = native_texture(scene->fogged), .load_op = SDL_GPU_LOADOP_DONT_CARE,

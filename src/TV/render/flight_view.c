@@ -406,6 +406,16 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     int range = space == TV_SPACE_CAVE ? 7 : RANGE;
     TvFlightProjection projection = tv_flight_projection(camera);
     int width = (int)projection.width, height = (int)projection.height;
+    int has_clouds = (space != TV_SPACE_CAVE && !terrain->star_sky);
+    int above_clouds = has_clouds && camera->y >= TV_CLOUD_DECK_ALTITUDE;
+    float cloud_mist = 0.0f;
+    if (has_clouds) {
+        double dist_to_deck = fabs(camera->y - TV_CLOUD_DECK_ALTITUDE);
+        if (dist_to_deck < 0.45) {
+            double t = fmax(0.0, fmin(1.0, (0.45 - dist_to_deck) / (0.45 - 0.07)));
+            cloud_mist = (float)(t * t * (3.0 - 2.0 * t));
+        }
+    }
     int sky_width = height * 4 / 3;
     double sky_yaw = camera->yaw / 6.283185307179586;
     double sky_pitch = camera->pitch / 6.283185307179586;
@@ -438,8 +448,14 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     }
     if (view.gpu && space != TV_SPACE_CAVE && ambient_occlusion
         && !tv_gpu_scene_ambient_occlusion(view.gpu, (float)projection.focal)) return 0;
-    if (view.gpu && space != TV_SPACE_CAVE && terrain->atmosphere.enabled) {
+    if (view.gpu && space != TV_SPACE_CAVE && (terrain->atmosphere.enabled || cloud_mist > 0.0f)) {
         TvGpuFog fog = tv_flight_atmosphere(&view, terrain);
+        if (!terrain->atmosphere.enabled) {
+            fog.camera_density[3] = 0.0f;
+        } else if (has_clouds && camera->y > TV_CLOUD_DECK_ALTITUDE - 0.2) {
+            double fade = fmax(0.0, fmin(1.0, 1.0 - (camera->y - (TV_CLOUD_DECK_ALTITUDE - 0.2)) / 1.1));
+            fog.camera_density[3] = (float)(fog.camera_density[3] * fade);
+        }
         if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
     }
     if (view.gpu) {
@@ -450,6 +466,38 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         /* Fixed world-space unit sun vector matching tv_flight_light_color. */
         const float sx_w = -0.48f, sy_w = 0.80f, sz_w = 0.36f;
         const int outdoor = space != TV_SPACE_CAVE && terrain->light.enabled;
+        const float zenith_rgb[3] = {
+            terrain->palette[240 * 3 + 0] / 255.0f,
+            terrain->palette[240 * 3 + 1] / 255.0f,
+            terrain->palette[240 * 3 + 2] / 255.0f
+        };
+        const float horizon_rgb[3] = {
+            terrain->palette[255 * 3 + 0] / 255.0f,
+            terrain->palette[255 * 3 + 1] / 255.0f,
+            terrain->palette[255 * 3 + 2] / 255.0f
+        };
+        if (space != TV_SPACE_CAVE) {
+            int dark_zenith = terrain->palette[240 * 3 + 0] == 0
+                && terrain->palette[240 * 3 + 1] == 0
+                && terrain->palette[240 * 3 + 2] == 0;
+            TvGpuSky gpu_sky = {
+                .focal = (float)projection.focal,
+                .camera_pos = {(float)camera->x, (float)camera->y, (float)camera->z},
+                .cloud_altitude = (float)TV_CLOUD_DECK_ALTITUDE,
+                .right = {r[0], r[1], r[2]},
+                .up = {u[0], u[1], u[2]},
+                .forward = {f[0], f[1], f[2]},
+                .sun_world = {sx_w, sy_w, sz_w},
+                .sun_weight = outdoor ? (float)terrain->light.sunlight : 0.0f,
+                .zenith = {zenith_rgb[0], zenith_rgb[1], zenith_rgb[2]},
+                .horizon = {horizon_rgb[0], horizon_rgb[1], horizon_rgb[2]},
+                .tile_scale = 20.0f,
+                .cloud_mist = cloud_mist,
+                .draw_stars = terrain->star_sky || dark_zenith,
+                .star_only = terrain->star_sky
+            };
+            if (!tv_gpu_scene_sky(view.gpu, tv_texture_resolve(sky), &gpu_sky)) return 0;
+        }
         const char *flip_env = getenv("TV_PBR_NORMAL_FLIP_Y");
         const float normal_y_sign = (flip_env && !strcmp(flip_env, "1")) ? -1.0f : 1.0f;
         TvGpuPbrMaps maps = {
@@ -494,23 +542,27 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     .sun_weight = outdoor ? (float)terrain->light.sunlight : 0.0f,
                     .cave_ceiling = space == TV_SPACE_CAVE ? (510.0f / 32.0f) : 0.0f,
                     .sky_horizon = {
-                        terrain->atmosphere.enabled ? (float)terrain->atmosphere.color[0] : (float)terrain->light.sky[0],
-                        terrain->atmosphere.enabled ? (float)terrain->atmosphere.color[1] : (float)terrain->light.sky[1],
-                        terrain->atmosphere.enabled ? (float)terrain->atmosphere.color[2] : (float)terrain->light.sky[2]
+                        above_clouds ? horizon_rgb[0]
+                            : (terrain->atmosphere.enabled ? (float)terrain->atmosphere.color[0] : (float)terrain->light.sky[0]),
+                        above_clouds ? horizon_rgb[1]
+                            : (terrain->atmosphere.enabled ? (float)terrain->atmosphere.color[1] : (float)terrain->light.sky[1]),
+                        above_clouds ? horizon_rgb[2]
+                            : (terrain->atmosphere.enabled ? (float)terrain->atmosphere.color[2] : (float)terrain->light.sky[2])
                     },
                     .sky_zenith = {
-                        (float)terrain->light.sky[0],
-                        (float)terrain->light.sky[1],
-                        (float)terrain->light.sky[2]
+                        above_clouds ? zenith_rgb[0] : (float)terrain->light.sky[0],
+                        above_clouds ? zenith_rgb[1] : (float)terrain->light.sky[1],
+                        above_clouds ? zenith_rgb[2] : (float)terrain->light.sky[2]
                     },
                     .ground_tint = {
-                        (float)terrain->light.ground[0],
-                        (float)terrain->light.ground[1],
-                        (float)terrain->light.ground[2]
+                        above_clouds ? fminf(1.0f, horizon_rgb[0] * 1.45f) : (float)terrain->light.ground[0],
+                        above_clouds ? fminf(1.0f, horizon_rgb[1] * 1.45f) : (float)terrain->light.ground[1],
+                        above_clouds ? fminf(1.0f, horizon_rgb[2] * 1.45f) : (float)terrain->light.ground[2]
                     },
-                    .fog_density = (outdoor && terrain->atmosphere.enabled) ? basis.camera_density[3] : 0.0f,
-                    .fog_height = (outdoor && terrain->atmosphere.enabled) ? basis.right_height[3] : 0.0f,
-                    .star_sky = terrain->star_sky
+                    .fog_density = (!above_clouds && outdoor && terrain->atmosphere.enabled) ? basis.camera_density[3] : 0.0f,
+                    .fog_height = (!above_clouds && outdoor && terrain->atmosphere.enabled) ? basis.right_height[3] : 0.0f,
+                    .star_sky = terrain->star_sky,
+                    .above_clouds = above_clouds
                 };
                 if (!tv_gpu_scene_hybrid_rt(view.gpu, &rt)) return 0;
             }
@@ -612,20 +664,22 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     batch.texture_cell = atlas ? atlas->cell : 0;
     if (space == TV_SPACE_CAVE) {
         if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) return 0;
-    } else if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
-    for (sy = sky_top; space != TV_SPACE_CAVE && !terrain->star_sky && sy <= sky_bottom; ++sy) {
-        for (sx = sky_left; sx <= sky_right; ++sx) {
-            SDL_FRect sky_rect = {sx * sky_width - sky_offset,
-                                 sy * height + sky_vertical_offset, sky_width, height};
-            SDL_FPoint center = {width / 2 - sky_rect.x, height / 2 - sky_rect.y};
-            if (!SDL_RenderTextureRotated(renderer, tv_texture_resolve(sky), NULL, &sky_rect,
-                                 camera->roll * 180.0 / 3.141592653589793,
-                                 &center, SDL_FLIP_NONE)) {
-                fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
+    } else if (!view.gpu) {
+        if (terrain->star_sky && !tv_flight_draw_stars(renderer, camera)) return 0;
+        for (sy = sky_top; !terrain->star_sky && sy <= sky_bottom; ++sy) {
+            for (sx = sky_left; sx <= sky_right; ++sx) {
+                SDL_FRect sky_rect = {sx * sky_width - sky_offset,
+                                     sy * height + sky_vertical_offset, sky_width, height};
+                SDL_FPoint center = {width / 2 - sky_rect.x, height / 2 - sky_rect.y};
+                if (!SDL_RenderTextureRotated(renderer, tv_texture_resolve(sky), NULL, &sky_rect,
+                                     camera->roll * 180.0 / 3.141592653589793,
+                                     &center, SDL_FLIP_NONE)) {
+                    fprintf(stderr, "Cannot draw sky: %s\n", SDL_GetError()); return 0;
+                }
             }
         }
     }
-    if (gpu_terrain) {
+    if (gpu_terrain && !above_clouds) {
         /* Queue the GPU terrain front-to-back in Chebyshev rings around the
            camera: Early-Z then rejects hidden tiles at 8x MSAA instead of
            paying the full MRT bandwidth for the distant terrain first. */
@@ -661,9 +715,11 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     }
                 }
     }
-    for (z = (int)floor(camera->z) - range; z <= (int)floor(camera->z) + range; ++z) {
-        for (x = (int)floor(camera->x) - range; x <= (int)floor(camera->x) + range; ++x) {
-            if (!tv_flight_surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, range)) goto done;
+    if (!above_clouds) {
+        for (z = (int)floor(camera->z) - range; z <= (int)floor(camera->z) + range; ++z) {
+            for (x = (int)floor(camera->x) - range; x <= (int)floor(camera->x) + range; ++x) {
+                if (!tv_flight_surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, range)) goto done;
+            }
         }
     }
     for (i = 0; i < objects->object_count; ++i) {
@@ -673,6 +729,18 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         double dx = tv_world_offset_to_map(obj->x, def->offset_x) - camera->x;
         double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
         double radius;
+        if (!obj->strength) continue;
+        if (above_clouds) {
+            TvFighter scratch;
+            const TvFighter *pose = tv_world_object_pose(terrain, objects, fighters, tanks,
+                                                         i, cave_boss, &scratch);
+            double obj_y = pose
+                ? pose->y
+                : tv_terrain_height(terrain, tv_world_offset_to_map(obj->x, def->offset_x),
+                                    tv_world_offset_to_map(obj->z, def->offset_z))
+                  + def->offset_y / 1048576.0;
+            if (obj_y < TV_CLOUD_DECK_ALTITUDE - 0.35) continue;
+        }
         if (fighters && fighters[i].enabled) {
             dx = fighters[i].x - camera->x;
             dz = fighters[i].z - camera->z;
@@ -682,7 +750,6 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
-        if (!obj->strength) continue;
         radius = tv_model_scene_object_radius(models, obj);
         if (!tv_flight_surface_item_add(&items, &count, &capacity, camera,
                               camera->x + dx, camera->z + dz, radius, i, 1, range)) goto done;
@@ -698,13 +765,14 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         const TvPickup *p = &pickups->items[i];
         double dx, dz;
         if (!p->active) continue;
+        if (above_clouds && p->y < TV_CLOUD_DECK_ALTITUDE - 0.35) continue;
         dx = p->x - camera->x; dz = p->z - camera->z;
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
         if (!tv_flight_surface_item_add(&items, &count, &capacity, camera,
                               camera->x + dx, camera->z + dz, p->radius, i, 4, range)) goto done;
     }
-    if (mission) {
+    if (mission && !above_clouds) {
         for (i = 0; i < mission->waypoint_count; ++i) {
             const TvWaypoint *point = &mission->waypoints[i];
             double dx, dz;
@@ -835,7 +903,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
     }
     if (!tv_flight_batch_flush(&batch)) goto done;
-    if (overlay && view.gpu && space != TV_SPACE_CAVE) {
+    if (overlay && view.gpu && space != TV_SPACE_CAVE && !above_clouds) {
         /* The GPU scene draws the surface overlay once per frame with the
            full range window instead of once per terrain tile. */
         TvFlightCamera whole = *camera;
@@ -851,7 +919,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         projectile_view.light = NULL;
         if (!tv_draw_player_projectiles(renderer, models, terrain, &projectile_view, weapon)) goto done;
     }
-    if (view.gpu && space != TV_SPACE_CAVE && tv_gpu_scene_raytracing() > 0 && models && player) {
+    if (view.gpu && space != TV_SPACE_CAVE && !above_clouds && tv_gpu_scene_raytracing() > 0 && models && player) {
         static const float sun_w[3] = {-0.48f, 0.80f, 0.36f};
         /* SHIP.BIN is scaled down ~7x relative to enemy fighters to fit near the
            chase camera; submit a full-aircraft-scale (4.5x) shadow-only copy so
@@ -861,7 +929,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     if (effects) {
         tv_effects_projectiles(effects, weapon, view.gpu ? shots->shots : NULL,
                                view.gpu ? shots->count : 0, terrain);
-        if (view.gpu && !tv_effects_draw(effects, renderer, &view, 1)) goto done;
+        if (view.gpu && !tv_effects_draw(effects, renderer, &view, 0)) goto done;
     }
     if (view.gpu && !tv_gpu_scene_end(view.gpu)) goto done;
     ok = 1;

@@ -586,20 +586,134 @@ int tv_tunnel_advance(TvTunnelFlight *flight, TvFlightCamera *camera,
     return 1;
 }
 
+/* Authentic GAME.EXE 0x37bd0..0x37fef tunnel segment lighting:
+   - Synthetic test segments with ambient==0, light_intensity==0, light_mode==0
+     keep full unmodulated brightness (255) so synthetic UV tests stay exact.
+   - Real tunnel segments use ambient (0..65535), light_intensity (0..65535),
+     light_face (-1 or wall index), and light_mode:
+       0 = steady ON
+       1 = 50% duty blink (1.0 game sec ON / 1.0 game sec OFF)
+       2 = 75% ON / 25% OFF dying-fluorescent blink (2.0 game sec cycle)
+       3 = 25% ON / 75% OFF strobe flash (2.0 game sec cycle)
+       4 = rapid electrical flicker (~15 Hz buzz) */
+static int tunnel_segment_has_lighting(const TvTunnelSegment *s)
+{
+    return s && (s->ambient > 0 || s->light_intensity > 0 || s->light_mode > 0);
+}
+
+static int tunnel_light_is_on(const TvTunnelFlight *flight, const TvTunnelSegment *s, int k)
+{
+    double t;
+    if (!s || s->light_face < 0 || s->light_face >= s->face_count) return 0;
+    if (s->light_mode <= 0) return 1;
+    t = flight->time / TV_TUNNEL_GAME_SECOND;
+    switch (s->light_mode) {
+    case 1:
+        /* GAME.EXE 0x37d57: bit 16 of fixed-point timer (1s ON, 1s OFF). */
+        return (((int)floor(t)) & 1) == 0;
+    case 2:
+        /* GAME.EXE 0x37d86: (timer & 0x18000) != 0 -> 75% ON, 25% OFF. */
+        return (((int)floor(t * 2.0)) & 3) != 0;
+    case 3:
+        /* GAME.EXE 0x37db1: (timer & 0x18000) == 0 -> 25% ON, 75% OFF. */
+        return (((int)floor(t * 2.0)) & 3) == 0;
+    case 4: {
+        /* GAME.EXE 0x37dd8: rapid electrical flicker with per-segment phase. */
+        int tick = (int)floor(t * 15.0 + (double)k * 2.3);
+        unsigned h = (unsigned)tick * 2654435761u ^ ((unsigned)k * 40503u);
+        return ((tick & 1) == 0) && ((h >> 28) != 0u);
+    }
+    default:
+        return 1;
+    }
+}
+
+static double tunnel_electric_flash(const TvTunnelFlight *flight, int k)
+{
+    double flash = 0.0;
+    for (int j = k; j <= k + 1; ++j) {
+        if (j < 0 || (size_t)j >= flight->tunnel.count) continue;
+        if (flight->tunnel.segments[j].obstacle == 25
+            && fmod(obstacle_phase(flight, (size_t)j, 1), 1.0) < 0.5) {
+            int tick = (int)floor(flight->time * 24.0) + j * 13;
+            unsigned h = (unsigned)tick * 1103515245u + 12345u;
+            flash += 0.08 + 0.12 * (((h >> 16) & 255u) / 255.0);
+        }
+    }
+    return fmin(0.25, flash);
+}
+
+static double tunnel_segment_ambient(const TvTunnelFlight *flight, const TvTunnelSegment *s, int k)
+{
+    if (!tunnel_segment_has_lighting(s)) return 1.0;
+    /* Keep dark sections atmospheric & moody without pitch-black clipping. */
+    double raw = fmax(0.0, fmin(1.0, s->ambient / 65535.0));
+    double amb = 0.08 + raw * 0.88 + tunnel_electric_flash(flight, k);
+    return fmin(1.0, amb);
+}
+
+static double tunnel_segment_brightness(const TvTunnelFlight *flight, const TvTunnelSegment *s, int k)
+{
+    double amb = tunnel_segment_ambient(flight, s, k);
+    if (!tunnel_segment_has_lighting(s)) return 1.0;
+    if (tunnel_light_is_on(flight, s, k)) {
+        double li = fmax(0.0, fmin(1.0, s->light_intensity / 65535.0));
+        return fmin(1.0, amb + (1.0 - amb) * li * 0.65);
+    }
+    return amb;
+}
+
+static void ring_face_inward_normal(const TvTunnelSegment *s, int face, double *nx, double *ny)
+{
+    double ax, ay, bx, by, mx, my, cx = s->x0 / 4096.0, cy = s->y0 / 4096.0;
+    double ex, ey, px, py, len;
+    ring_vertex(s, 0, face, &ax, &ay);
+    ring_vertex(s, 0, (face + 1) % s->face_count, &bx, &by);
+    ex = bx - ax; ey = by - ay;
+    px = -ey; py = ex;
+    mx = 0.5 * (ax + bx); my = 0.5 * (ay + by);
+    if (px * (cx - mx) + py * (cy - my) < 0.0) { px = -px; py = -py; }
+    len = hypot(px, py);
+    if (len > 1e-9) { *nx = px / len; *ny = py / len; }
+    else { *nx = 0.0; *ny = 1.0; }
+}
+
+static SDL_Color tunnel_shade_color(SDL_Color base, double factor)
+{
+    double f = fmax(0.0, fmin(1.0, factor));
+    return (SDL_Color){
+        (Uint8)lround(base.r * f),
+        (Uint8)lround(base.g * f),
+        (Uint8)lround(base.b * f),
+        base.a
+    };
+}
+
+static int obstacle_quad_lit(const TvTunnelFlight *flight, SDL_Renderer *renderer,
+                             const TvFlightCamera *camera, const TvTunnelSegment *s, int k,
+                             const double points[4][3], const float uv[4][2], double angle,
+                             SDL_Texture *texture, int emissive)
+{
+    TvFlightVertex v[4];
+    double c = cos(angle), sn = sin(angle);
+    SDL_Color col = emissive
+        ? (SDL_Color){255, 255, 255, 255}
+        : tunnel_shade_color((SDL_Color){255, 255, 255, 255},
+                             fmax(0.22, tunnel_segment_brightness(flight, s, k)));
+    int i;
+    for (i = 0; i < 4; ++i)
+        v[i] = (TvFlightVertex){s->x0 / 4096.0 + points[i][0] * c - points[i][1] * sn,
+            s->y0 / 4096.0 + points[i][0] * sn + points[i][1] * c, k + points[i][2],
+            uv[i][0] / 256, uv[i][1] / 256};
+    return tv_flight_tunnel_polygon(renderer, texture, camera, v, 4, col);
+}
+
 static int obstacle_quad(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                          const TvFlightCamera *camera, const TvTunnelSegment *s, int k,
                          const double points[4][3], const float uv[4][2], double angle,
                          SDL_Texture *texture)
 {
-    TvFlightVertex v[4];
-    double c = cos(angle), sn = sin(angle);
-    int i;
-    (void)flight;
-    for (i = 0; i < 4; ++i)
-        v[i] = (TvFlightVertex){s->x0 / 4096.0 + points[i][0] * c - points[i][1] * sn,
-            s->y0 / 4096.0 + points[i][0] * sn + points[i][1] * c, k + points[i][2],
-            uv[i][0] / 256, uv[i][1] / 256};
-    return tv_flight_tunnel_polygon(renderer, texture, camera, v, 4, (SDL_Color){255,255,255,255});
+    return obstacle_quad_lit(flight, renderer, camera, s, k, points, uv, angle, texture, 0);
 }
 
 static int obstacle_rect(const TvTunnelFlight *flight, SDL_Renderer *renderer,
@@ -609,6 +723,8 @@ static int obstacle_rect(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     TvFlightVertex v[4];
     double x[4] = {x0, x1, x1, x0}, y[4] = {y0, y0, y1, y1};
     double c = cos(angle), sn = sin(angle);
+    SDL_Color col = tunnel_shade_color((SDL_Color){255, 255, 255, 255},
+                                       fmax(0.22, tunnel_segment_brightness(flight, s, k)));
     int i;
     if (x1 <= x0 || y1 <= y0) return 1;
     for (i = 0; i < 4; ++i)
@@ -617,7 +733,7 @@ static int obstacle_rect(const TvTunnelFlight *flight, SDL_Renderer *renderer,
             (x[i] + s->start_rx / 4096.0) / (2 * s->start_rx / 4096.0),
             (y[i] + s->start_ry / 4096.0) / (2 * s->start_ry / 4096.0)};
     return tv_flight_tunnel_polygon(renderer, flight->textures[s->obstacle_texture],
-                                         camera, v, 4, (SDL_Color){255,255,255,255});
+                                         camera, v, 4, col);
 }
 
 static int obstacle_plate(const TvTunnelFlight *flight, SDL_Renderer *renderer,
@@ -662,10 +778,11 @@ static int obstacle_plate(const TvTunnelFlight *flight, SDL_Renderer *renderer,
         }
     }
     tv_flight_sort_items(order, 6);
+    double seg_bright = fmax(0.22, tunnel_segment_brightness(flight, s, k));
     for (i = 0; i < 6; ++i) {
         size_t face = order[i].object_index;
         TvFlightVertex vertices[4];
-        Uint8 shade = face < 2 ? 255 : 192;
+        Uint8 shade = (Uint8)lround((face < 2 ? 255 : 192) * seg_bright);
         for (j = 0; j < 4; ++j)
             vertices[j] = (TvFlightVertex){
                 s->x0 / 4096.0 + faces[face][j][0] * c - faces[face][j][1] * sn,
@@ -726,8 +843,10 @@ static int draw_iris_housing(const TvTunnelFlight *flight, SDL_Renderer *rendere
                 v[3 - end] = (TvFlightVertex){s->x0 / 4096.0 + radius * cos(angle),
                     s->y0 / 4096.0 + radius * sin(angle), k + depth, t, 1};
             }
+            SDL_Color hcol = tunnel_shade_color((SDL_Color){192, 192, 192, 255},
+                                                fmax(0.22, tunnel_segment_brightness(flight, s, k)));
             if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->obstacle_texture],
-                    camera, v, 4, (SDL_Color){192, 192, 192, 255})) return 0;
+                    camera, v, 4, hcol)) return 0;
         }
     }
     return 1;
@@ -779,15 +898,17 @@ static int draw_obstacle_model(const TvTunnelFlight *flight, SDL_Renderer *rende
         order[i].distance_squared /= face->corner_count;
     }
     tv_flight_sort_items(order, model->face_count);
+    double obs_bright = fmax(0.22, tunnel_segment_brightness(flight, s, k));
     for (i = 0; i < model->face_count; ++i) {
         const TvModelFace *face = &model->faces[order[i].object_index];
         TvFlightVertex polygon[8];
-        SDL_Color color = {255, 255, 255, 255};
+        SDL_Color color = tunnel_shade_color((SDL_Color){255, 255, 255, 255}, obs_bright);
         SDL_Texture *texture = face->textured ? flight->textures[s->obstacle_texture] : NULL;
         if (!face->textured) {
             unsigned index = face->color < 0 ? (unsigned)(-(int64_t)face->color & 255) : 16;
-            color = (SDL_Color){flight->palette[index * 3], flight->palette[index * 3 + 1],
-                                flight->palette[index * 3 + 2], 255};
+            color = tunnel_shade_color((SDL_Color){flight->palette[index * 3],
+                                                   flight->palette[index * 3 + 1],
+                                                   flight->palette[index * 3 + 2], 255}, obs_bright);
         }
         for (j = 0; j < face->corner_count; ++j) {
             polygon[j] = vertices[face->corners[j].vertex];
@@ -870,8 +991,8 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
         if (p < 0.5) {
             const double points[4][3] = {{rx,ry,0},{-rx,ry,0},{-rx,-ry,0},{rx,-ry,0}};
             const float uv[4][2] = {{1,1},{255,1},{255,255},{1,255}};
-            if (!obstacle_quad(flight, renderer, camera, s, k, points, uv, 0,
-                               flight->electric[(int)(p * 8)])) return 0;
+            if (!obstacle_quad_lit(flight, renderer, camera, s, k, points, uv, 0,
+                                   flight->electric[(int)(p * 8)], 1)) return 0;
         }
         break;
     }
@@ -881,23 +1002,35 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     return 1;
 }
 
-static void wall_texture_coordinates(const TvTunnelSegment *segment, int face, TvFlightVertex vertices[4])
+static void wall_texture_coordinates(const TvTunnelSegment *segment, int face, int light_on,
+                                     TvFlightVertex vertices[4])
 {
     if (face != segment->light_face) return;
-    /* Light faces use pixels 1..127 of the lit quarter of the atlas. */
+    /* GAME.EXE 0x37f55..0x37fe9: light faces use pixels 1..127 of the top-left
+       quarter when ON, and pixels 129..255 of the top-right quarter when OFF. */
+    float u_base = light_on ? 1.0f : 129.0f;
     for (int i = 0; i < 4; ++i) {
-        vertices[i].u = (1 + 126 * vertices[i].u) / 256;
-        vertices[i].v = (1 + 126 * vertices[i].v) / 256;
+        vertices[i].u = (u_base + 126.0f * vertices[i].u) / 256.0f;
+        vertices[i].v = (1.0f + 126.0f * vertices[i].v) / 256.0f;
     }
 }
 
 static int draw_tunnel_walls(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                              const TvFlightCamera *camera, const TvTunnelSegment *s, int k)
 {
+    int has_lighting = tunnel_segment_has_lighting(s);
+    int light_on = tunnel_light_is_on(flight, s, k);
+    double amb = tunnel_segment_ambient(flight, s, k);
+    double light_int = has_lighting ? fmax(0.0, fmin(1.0, s->light_intensity / 65535.0)) : 0.0;
+    double lnx = 0.0, lny = 1.0;
     int i;
+    if (light_on && s->light_face >= 0 && s->light_face < s->face_count)
+        ring_face_inward_normal(s, s->light_face, &lnx, &lny);
     for (i = 0; i < s->face_count; ++i) {
         double ax, ay, bx, by, cx, cy, dx, dy;
         TvFlightVertex vertices[4];
+        SDL_Color color = {255, 255, 255, 255};
+        TvFlightCamera wall_cam = *camera;
         ring_vertex(s, 0, i, &ax, &ay);
         ring_vertex(s, 0, (i + 1) % s->face_count, &bx, &by);
         ring_vertex(s, 1, (i + 1) % s->face_count, &cx, &cy);
@@ -906,9 +1039,26 @@ static int draw_tunnel_walls(const TvTunnelFlight *flight, SDL_Renderer *rendere
         vertices[1] = (TvFlightVertex){bx, by, k, 1, 0};
         vertices[2] = (TvFlightVertex){cx, cy, k + 1, 1, 1};
         vertices[3] = (TvFlightVertex){dx, dy, k + 1, 0, 1};
-        wall_texture_coordinates(s, i, vertices);
-        if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->faces[i]], camera, vertices, 4,
-                                       (SDL_Color){255, 255, 255, 255})) return 0;
+        wall_texture_coordinates(s, i, light_on, vertices);
+        if (has_lighting) {
+            double shade = amb;
+            if (light_on && s->light_face >= 0 && s->light_face < s->face_count) {
+                if (i == s->light_face) {
+                    /* Lit fixture panel itself glows bright; mark unlit/emissive so
+                       it stays luminous even in dark ambient segments. */
+                    shade = 0.82 + 0.18 * light_int;
+                    wall_cam.light = NULL;
+                } else {
+                    double fnx, fny, ndotl;
+                    ring_face_inward_normal(s, i, &fnx, &fny);
+                    ndotl = fmax(0.0, -(fnx * lnx + fny * lny));
+                    shade = amb + (1.0 - amb) * light_int * (0.20 + 0.80 * ndotl);
+                }
+            }
+            color = tunnel_shade_color(color, shade);
+        }
+        if (!tv_flight_tunnel_polygon(renderer, flight->textures[s->faces[i]], &wall_cam, vertices, 4,
+                                       color)) return 0;
     }
     return 1;
 }
@@ -961,30 +1111,52 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
             float fx = (float)(sy * cp), fy = (float)sp, fz = (float)(cy * cp);
             TvGpuPointLight lights[TV_GPU_MAX_LIGHTS];
             size_t light_count = 0;
-            /* Forward ship headlamp inside tunnel. */
+            /* Atmospheric forward ship searchlight inside tunnel: illuminates dark
+               stretches and obstacles ahead without washing out low-ambient mood. */
             lights[light_count++] = (TvGpuPointLight){
-                {0.f, 0.12f, 0.7f, 7.5f}, {1.0f, 0.94f, 0.84f, 1.55f}
+                {0.f, 0.08f, 0.55f, 5.2f}, {1.0f, 0.94f, 0.84f, 0.95f}
             };
             for (k = first; k <= last && light_count < TV_GPU_MAX_LIGHTS; ++k) {
                 const TvTunnelSegment *seg = &flight->tunnel.segments[k];
-                if (seg->light_face < 0 || seg->light_face >= seg->face_count) continue;
-                double ax, ay, bx, by;
-                ring_vertex(seg, 0, seg->light_face, &ax, &ay);
-                ring_vertex(seg, 0, (seg->light_face + 1) % seg->face_count, &bx, &by);
-                double lx = 0.5 * (ax + bx) - camera->x;
-                double ly = 0.5 * (ay + by) - camera->y;
-                double lz = (k + 0.5) - camera->z;
-                lights[light_count++] = (TvGpuPointLight){
-                    {(float)(lx * rx + ly * ry + lz * rz),
-                     (float)(lx * ux + ly * uy + lz * uz),
-                     (float)(lx * fx + ly * fy + lz * fz), 4.2f},
-                    {0.85f, 0.92f, 1.0f, 1.35f}
-                };
+                if (seg->light_face >= 0 && seg->light_face < seg->face_count
+                    && tunnel_light_is_on(flight, seg, k)) {
+                    double ax, ay, bx, by;
+                    float li = tunnel_segment_has_lighting(seg)
+                        ? (float)fmax(0.25, fmin(1.0, seg->light_intensity / 65535.0))
+                        : 1.0f;
+                    ring_vertex(seg, 0, seg->light_face, &ax, &ay);
+                    ring_vertex(seg, 0, (seg->light_face + 1) % seg->face_count, &bx, &by);
+                    double lx = 0.5 * (ax + bx) - camera->x;
+                    double ly = 0.5 * (ay + by) - camera->y;
+                    double lz = (k + 0.5) - camera->z;
+                    lights[light_count++] = (TvGpuPointLight){
+                        {(float)(lx * rx + ly * ry + lz * rz),
+                         (float)(lx * ux + ly * uy + lz * uz),
+                         (float)(lx * fx + ly * fy + lz * fz), 4.0f},
+                        {1.0f, 0.92f, 0.78f, 1.50f * li}
+                    };
+                }
+                if (seg->obstacle == 25 && light_count < TV_GPU_MAX_LIGHTS
+                    && fmod(obstacle_phase(flight, (size_t)k, 1), 1.0) < 0.5) {
+                    double lx = seg->x0 / 4096.0 - camera->x;
+                    double ly = seg->y0 / 4096.0 - camera->y;
+                    double lz = (k + 0.05) - camera->z;
+                    lights[light_count++] = (TvGpuPointLight){
+                        {(float)(lx * rx + ly * ry + lz * rz),
+                         (float)(lx * ux + ly * uy + lz * uz),
+                         (float)(lx * fx + ly * fy + lz * fz), 3.6f},
+                        {0.42f, 0.78f, 1.0f, 1.85f}
+                    };
+                }
             }
             if (!tv_gpu_scene_lights(gpu, lights, light_count)) goto error;
             {
                 int rt_quality = tv_gpu_scene_raytracing();
                 if (rt_quality > 0) {
+                    int cur_seg = (int)floor(camera->z);
+                    if (cur_seg < 0) cur_seg = 0;
+                    if (cur_seg >= (int)flight->tunnel.count) cur_seg = (int)flight->tunnel.count - 1;
+                    float seg_b = (float)tunnel_segment_brightness(flight, &flight->tunnel.segments[cur_seg], cur_seg);
                     TvFlightProjection proj = tv_flight_projection(&active_cam);
                     TvGpuHybridRt rt = {
                         .quality = rt_quality,
@@ -996,9 +1168,9 @@ int tv_tunnel_draw_contents(const TvTunnelFlight *flight, SDL_Renderer *renderer
                         .forward = {fx, fy, fz},
                         .sun_world = {0.f, 1.f, 0.f},
                         .sun_weight = 0.f,
-                        .sky_horizon = {0.55f, 0.65f, 0.78f},
-                        .sky_zenith = {0.55f, 0.65f, 0.78f},
-                        .ground_tint = {0.28f, 0.30f, 0.36f}
+                        .sky_horizon = {0.55f * seg_b, 0.65f * seg_b, 0.78f * seg_b},
+                        .sky_zenith = {0.55f * seg_b, 0.65f * seg_b, 0.78f * seg_b},
+                        .ground_tint = {0.28f * seg_b, 0.30f * seg_b, 0.36f * seg_b}
                     };
                     if (!tv_gpu_scene_hybrid_rt(gpu, &rt)) goto error;
                 }
@@ -1158,7 +1330,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                             (corner == 1 || corner == 2) ? 1.0f : 0.0f,
                             end ? 1.0f : 0.0f};
                     }
-                    wall_texture_coordinates(part, face, v);
+                    wall_texture_coordinates(part, face, tunnel_light_is_on(flight, part, k), v);
                     first[0] = v[0]; first[1] = v[1]; first[2] = v[2];
                     second[0] = v[0]; second[1] = v[2]; second[2] = v[3];
                     if (!draw_through_opening(renderer, flight->textures[part->faces[face]],
@@ -1208,7 +1380,8 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                         (corner == 1 || corner == 2) ? 1.0f : 0.0f,
                         corner >= 2 ? 1.0f : 0.0f};
                 }
-                wall_texture_coordinates(part, face, vertices);
+                wall_texture_coordinates(part, face,
+                    tunnel_light_is_on(flight, part, (int)flight->tunnel.count - 1 - k), vertices);
                 first[0] = vertices[0]; first[1] = vertices[1]; first[2] = vertices[2];
                 second[0] = vertices[0]; second[1] = vertices[2]; second[2] = vertices[3];
                 if (!draw_through_opening(renderer, flight->textures[part->faces[face]],

@@ -734,6 +734,7 @@ load_level:
                                  || check_performance || check_widescreen || check_cinematics
                                  || check_startup || check_frontend || check_boss || check_level || check_portals || check_models || check_terrain_buffer || output),
                                  software_check, &window, &renderer)) goto done;
+        SDL_HideCursor();
         {
             int prepare = 1;
 #ifdef TV_FLIGHT_CHECK
@@ -815,7 +816,7 @@ load_level:
         if (!models) goto done;
     }
     if (!menu_start) {
-    if (!tv_sky_load(path, level_name, renderer, terrain, &sky)) goto done;
+    if (!tv_sky_load_mode(path, level_name, renderer, terrain, front.texture_mode, &sky)) goto done;
     PROFILE_STEP("level: sky loaded");
     terrain->light.enabled = skylight_enabled;
     if (!sunlight_enabled) terrain->light.sunlight = 0;
@@ -1897,6 +1898,16 @@ run_loop:
                             atlas = rebuilt;
                             if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas))
                                 goto done;
+                            if (sky && !terrain->star_sky) {
+                                SDL_Texture *new_sky = NULL;
+                                if (tv_sky_load_mode(path, level_name, renderer, terrain,
+                                                     front.texture_mode, &new_sky)) {
+                                    terrain->light.enabled = skylight_enabled;
+                                    if (!sunlight_enabled) terrain->light.sunlight = 0;
+                                    tv_texture_destroy(sky);
+                                    sky = new_sky;
+                                }
+                            }
                         } else {
                             front.texture_mode = was_texture;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Textures unavailable",
@@ -2247,6 +2258,8 @@ run_loop:
                 if (!tv_update_weapon_targets(weapon_targets, &objects, fighters, tanks, terrain, models,
                                            tv_cave_boss_id(&mission, &route, world_space))) goto done;
                 tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
+                if (world_space != TV_SPACE_CAVE && camera.y > TV_FLIGHT_MAX_ALTITUDE)
+                    camera.y = TV_FLIGHT_MAX_ALTITUDE;
                 int portal_blocked = !check_tunnel && tv_route_tunnel_blocked(&route, &mission, &objects,
                     tunnel.portals.portals[current_tunnel].level);
                 if (!portal_blocked && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {

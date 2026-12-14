@@ -7,6 +7,11 @@
 #include "terrain.h"
 #include "gpu_scene.h"
 
+/* Original DOS GAME.EXE cloud deck altitude (dseg[0x7888] = 0x800000 = 8.0 tiles)
+   and outdoor flight ceiling (0x12bb4: 2 * 0x800000 = 16.0 tiles). */
+#define TV_CLOUD_DECK_ALTITUDE 8.0
+#define TV_FLIGHT_MAX_ALTITUDE 16.0
+
 typedef struct {
     double rotation[4];
     int initialized;

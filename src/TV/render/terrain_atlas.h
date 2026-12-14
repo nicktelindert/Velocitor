@@ -26,7 +26,11 @@ void tv_terrain_atlas_free(TvTerrainAtlas *atlas);
    GPU terrain upload share it. */
 float tv_terrain_atlas_cell(void);
 /* Loads the sky bitmap and palette from the level archive into `*sky` and
-   applies the sky palette to the terrain. */
+   applies the sky palette to the terrain. `ai_textures` selects Original
+   64x64 (0), High 256x256 (1), or Ultra 512x512 (2) with seamless periodic
+   wrap padding and per-level cache. */
+int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *renderer,
+                     TvTerrain *terrain, int ai_textures, SDL_Texture **sky);
 int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer,
                 TvTerrain *terrain, SDL_Texture **sky);
 

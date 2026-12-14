@@ -1186,6 +1186,117 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         SDL_DestroyTexture(cyan);
         puts("GPU Hybrid RT (Option 1+): dynamic sun shadows, SSR reflections, heightfield emissive GI, and cave/tunnel passes verified");
     }
+
+    /* 3D Perspective Sky, Cloud Deck & Above-the-Clouds Dome verification: */
+    {
+        SDL_Surface *sky_surf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+        CHECK(sky_surf);
+        for (int y = 0; y < 64; ++y) {
+            unsigned char *row = (unsigned char *)sky_surf->pixels + (size_t)y * sky_surf->pitch;
+            for (int x = 0; x < 64; ++x) {
+                /* High-contrast periodic cloud pattern. */
+                double s = 0.5 + 0.5 * sin(x * 6.28318530718 / 32.0) * cos(y * 6.28318530718 / 32.0);
+                row[x * 4 + 0] = (unsigned char)(140 + s * 105);
+                row[x * 4 + 1] = (unsigned char)(155 + s * 95);
+                row[x * 4 + 2] = (unsigned char)(195 + s * 60);
+                row[x * 4 + 3] = 255;
+            }
+        }
+        SDL_Texture *sky_tex = tv_gpu_texture_from_surface_mips(renderer, sky_surf);
+        SDL_DestroySurface(sky_surf);
+        CHECK(sky_tex);
+
+        TvFlightCamera sky_cam = {.width = 256, .height = 192, .gpu = camera.gpu};
+        TvFlightProjection proj = tv_flight_projection(&sky_cam);
+        unsigned char img[256 * 192 * 4];
+
+        /* 1. Below clouds: upper half shows textured 3D cloud ceiling, lower half horizon color. */
+        TvGpuSky sk = {
+            .focal = (float)proj.focal,
+            .camera_pos = {10.f, 2.f, 10.f},
+            .cloud_altitude = 8.f,
+            .right = {1.f, 0.f, 0.f}, .up = {0.f, 1.f, 0.f}, .forward = {0.f, 0.f, 1.f},
+            .sun_world = {-0.48f, 0.80f, 0.36f}, .sun_weight = 0.35f,
+            .zenith = {0.75f, 0.75f, 1.0f},
+            .horizon = {0.87f, 0.87f, 0.88f},
+            .tile_scale = 20.f,
+            .cloud_mist = 0.f,
+            .draw_stars = 0,
+            .star_only = 0
+        };
+        CHECK(begin(renderer, &sky_cam));
+        CHECK(tv_gpu_scene_sky(sky_cam.gpu, sky_tex, &sk));
+        CHECK(tv_gpu_scene_end(sky_cam.gpu));
+        CHECK(tv_render_read_rgba(renderer, NULL, img, 256 * 4));
+        int top_min = 255, top_max = 0;
+        for (int x = 16; x < 240; ++x) {
+            int r = img[(16 * 256 + x) * 4 + 0];
+            if (r < top_min) top_min = r;
+            if (r > top_max) top_max = r;
+        }
+        CHECK(top_max - top_min >= 20); /* perspective cloud texture visible overhead */
+        /* Below horizon row is smooth horizon tint. */
+        CHECK(abs((int)img[(160 * 256 + 128) * 4 + 0] - (int)lround(0.87 * 255)) <= 3);
+
+        /* 2. Cloud immersion transition right at y = 8.0 (cloud_mist = 1.0). */
+        sk.camera_pos[1] = 8.0f;
+        sk.cloud_mist = 1.0f;
+        CHECK(begin(renderer, &sky_cam));
+        CHECK(tv_gpu_scene_sky(sky_cam.gpu, sky_tex, &sk));
+        CHECK(tv_gpu_scene_end(sky_cam.gpu));
+        CHECK(tv_render_read_rgba(renderer, NULL, img, 256 * 4));
+        CHECK(abs((int)img[(16 * 256 + 128) * 4 + 0] - (int)lround(0.87 * 255)) <= 3);
+        CHECK(abs((int)img[(170 * 256 + 128) * 4 + 0] - (int)lround(0.87 * 255)) <= 3);
+
+        /* 3. Above clouds: lower half shows textured 3D cloud sea, upper half shows horizon->zenith gradient. */
+        sk.camera_pos[1] = 11.5f;
+        sk.cloud_mist = 0.0f;
+        CHECK(begin(renderer, &sky_cam));
+        CHECK(tv_gpu_scene_sky(sky_cam.gpu, sky_tex, &sk));
+        CHECK(tv_gpu_scene_end(sky_cam.gpu));
+        CHECK(tv_render_read_rgba(renderer, NULL, img, 256 * 4));
+        int bot_min = 255, bot_max = 0;
+        for (int x = 16; x < 240; ++x) {
+            int r = img[(176 * 256 + x) * 4 + 0];
+            if (r < bot_min) bot_min = r;
+            if (r > bot_max) bot_max = r;
+        }
+        CHECK(bot_max - bot_min >= 20); /* cloud sea texture visible below */
+        /* Upper sky grades cleanly toward blue zenith (B > R near top). */
+        CHECK(img[(10 * 256 + 128) * 4 + 2] > img[(10 * 256 + 128) * 4 + 0] + 30);
+
+        /* 4. Above clouds on black-zenith level (LAVA): stars visible above crimson horizon. */
+        sk.zenith[0] = 0.f; sk.zenith[1] = 0.f; sk.zenith[2] = 0.f;
+        sk.horizon[0] = 0.36f; sk.horizon[1] = 0.05f; sk.horizon[2] = 0.0f;
+        sk.draw_stars = 1;
+        CHECK(begin(renderer, &sky_cam));
+        CHECK(tv_gpu_scene_sky(sky_cam.gpu, sky_tex, &sk));
+        CHECK(tv_gpu_scene_end(sky_cam.gpu));
+        CHECK(tv_render_read_rgba(renderer, NULL, img, 256 * 4));
+        int dark_px = 0, star_px = 0;
+        for (int y = 0; y < 56; ++y) for (int x = 0; x < 256; ++x) {
+            const unsigned char *p = img + (y * 256 + x) * 4;
+            if (p[0] < 12 && p[1] < 12 && p[2] < 12) ++dark_px;
+            if (p[0] > 90 && p[1] > 90 && p[2] > 90) ++star_px;
+        }
+        CHECK(dark_px > 5000 && star_px >= 5);
+
+        /* 5. Space level (star_only): stars across full sphere on black background. */
+        sk.star_only = 1;
+        CHECK(begin(renderer, &sky_cam));
+        CHECK(tv_gpu_scene_sky(sky_cam.gpu, sky_tex, &sk));
+        CHECK(tv_gpu_scene_end(sky_cam.gpu));
+        CHECK(tv_render_read_rgba(renderer, NULL, img, 256 * 4));
+        int space_stars = 0;
+        for (int i = 0; i < 256 * 192; ++i) {
+            const unsigned char *p = img + i * 4;
+            if (p[0] > 90 && p[1] > 90 && p[2] > 90) ++space_stars;
+        }
+        CHECK(space_stars >= 15);
+
+        SDL_DestroyTexture(sky_tex);
+        puts("GPU 3D Sky & Clouds: below-cloud ceiling, cloud-layer immersion, above-cloud sea + zenith gradient, LAVA stars, and space starfield verified");
+    }
     return 1;
 }
 

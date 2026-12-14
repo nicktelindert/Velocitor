@@ -54,7 +54,7 @@ bool build_tbn(vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec3 n, float sign_det,
 float sample_rel_height(vec2 p, float tex_layer, vec2 duv1, vec2 duv2, float local_mean)
 {
     float h = textureGrad(height_map, vec3(p, tex_layer), duv1, duv2).r;
-    return clamp(0.5 + (h - local_mean) * 2.2, 0.0, 1.0);
+    return clamp(0.5 + (h - local_mean) * 2.5, 0.0, 1.0);
 }
 
 vec2 parallax_uv(vec2 base_uv, float tex_layer, vec2 duv1, vec2 duv2,
@@ -62,8 +62,8 @@ vec2 parallax_uv(vec2 base_uv, float tex_layer, vec2 duv1, vec2 duv2,
                  float local_mean, float border_fade, out float out_rel_h)
 {
     float NdotV = dot(V, n);
-    float dist_fade = smoothstep(20.0, 3.5, view_z);
-    float scale = 0.055 * dist_fade * smoothstep(0.15, 0.45, NdotV) * border_fade;
+    float dist_fade = smoothstep(22.0, 3.0, view_z);
+    float scale = 0.068 * dist_fade * smoothstep(0.15, 0.45, NdotV) * border_fade;
     float start_h = sample_rel_height(base_uv, tex_layer, duv1, duv2, local_mean);
     if (scale < 0.0005) {
         out_rel_h = start_h;
@@ -71,7 +71,7 @@ vec2 parallax_uv(vec2 base_uv, float tex_layer, vec2 duv1, vec2 duv2,
     }
     vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.30);
     float edge = min(min(base_uv.x, 1.0 - base_uv.x), min(base_uv.y, 1.0 - base_uv.y));
-    float max_allowed = min(0.06, max(edge - 0.004, 0.0) * 0.75);
+    float max_allowed = min(0.072, max(edge - 0.004, 0.0) * 0.78);
     vec2 max_shift = -v_dir * scale;
     float shift_len = length(max_shift);
     if (shift_len > max_allowed && shift_len > 1e-6)
@@ -81,7 +81,7 @@ vec2 parallax_uv(vec2 base_uv, float tex_layer, vec2 duv1, vec2 duv2,
         return base_uv;
     }
 
-    int steps = int(mix(6.0, 10.0, dist_fade));
+    int steps = int(mix(6.0, 12.0, dist_fade));
     float layer_step = 1.0 / float(steps);
     vec2 uv_step = max_shift * layer_step;
     vec2 cur_uv = base_uv;
@@ -90,7 +90,7 @@ vec2 parallax_uv(vec2 base_uv, float tex_layer, vec2 duv1, vec2 duv2,
     vec2 prev_uv = cur_uv;
     float prev_diff = cur_h - cur_depth;
 
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 12; ++i) {
         if (i >= steps || cur_depth >= cur_h) break;
         prev_uv = cur_uv;
         prev_diff = cur_h - cur_depth;
@@ -117,7 +117,7 @@ float height_self_shadow(vec2 sample_uv, float tex_layer, vec2 duv1, vec2 duv2,
     float max_allowed = min(0.055, max(edge - 0.004, 0.0) * 0.75);
     if (max_allowed < 0.0005) return 1.0;
     vec2 l_dir = vec2(dot(L, T), dot(L, B)) / max(NdotL, 0.40);
-    vec2 max_step = l_dir * (0.045 * fade);
+    vec2 max_step = l_dir * (0.052 * fade);
     float step_len = length(max_step);
     if (step_len > max_allowed && step_len > 1e-6)
         max_step *= (max_allowed / step_len);
@@ -127,10 +127,10 @@ float height_self_shadow(vec2 sample_uv, float tex_layer, vec2 duv1, vec2 duv2,
         float t = float(i) * 0.25;
         vec2 suv = sample_uv + max_step * t;
         float h = sample_rel_height(suv, tex_layer, duv1, duv2, local_mean);
-        float ray_h = start_h + t * 0.60;
-        shadow = max(shadow, clamp((h - ray_h) * 3.0, 0.0, 1.0));
+        float ray_h = start_h + t * 0.55;
+        shadow = max(shadow, clamp((h - ray_h) * 3.2, 0.0, 1.0));
     }
-    return 1.0 - shadow * 0.45 * fade;
+    return 1.0 - shadow * 0.55 * fade;
 }
 
 float ggx_specular(vec3 N, vec3 V, vec3 L, float roughness)
@@ -168,7 +168,7 @@ vec3 eval_dynamic_lights(vec3 lin_albedo, vec3 N, vec3 V, float roughness, vec3 
         vec3 L = to_l / d;
         float ndl = max(dot(N, L), 0.0);
         if (ndl <= 0.0) continue;
-        float spec = ggx_specular(N, V, L, roughness) * 1.4;
+        float spec = ggx_specular(N, V, L, roughness) * 1.65;
         accum += scene.lights[i].color_intensity.rgb * atten * (lin_albedo * ndl * 0.95 + vec3(spec));
     }
     return accum;
@@ -255,7 +255,7 @@ void main()
         float rel_h = 0.5;
         vec3 V = normalize(-view);
         if (has_height) {
-            local_mean = textureLod(height_map, vec3(uv, layer), 3.5).r;
+            local_mean = mix(0.5, textureLod(height_map, vec3(uv, layer), 5.0).r, 0.45);
             sample_uv = parallax_uv(uv, layer, duv1, duv2, V,
                                     T, B, n, view.z, local_mean, border_fade, rel_h);
         }
@@ -264,7 +264,7 @@ void main()
         vec3 N = n;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, layer), duv1, duv2).xyz * 2.0 - 1.0;
-            ts.xy *= 1.6;
+            ts.xy *= 1.85;
             ts.z = max(ts.z, 0.08);
             ts = normalize(ts);
             N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n * ts.z);
@@ -272,7 +272,7 @@ void main()
         float roughness = 0.82;
         if ((flags & 2) != 0) {
             float raw_r = textureGrad(roughness_map, vec3(sample_uv, layer), duv1, duv2).r;
-            roughness = mix(0.16, 0.95, smoothstep(0.12, 0.65, raw_r));
+            roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
         }
         mat_n = N;
         mat_r = (ao_receiver >= 0.5 && ao_receiver <= 1.5) ? roughness : 1.0;
@@ -287,7 +287,7 @@ void main()
         if (scene.up_view.w > 0.5 && scene.shadow_meta.x > 0.5) {
             shadow *= eval_sun_shadow(view, n, normalize(scene.sun_view.xyz));
         }
-        float cavity = has_height ? clamp(0.76 + rel_h * 0.48, 0.76, 1.12) : 1.0;
+        float cavity = has_height ? clamp(0.70 + rel_h * 0.56, 0.70, 1.15) : 1.0;
         vec3 lin_albedo = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
         vec3 tint_lin = pow(max(tint.rgb, vec3(0.0)), vec3(2.2));
         vec3 lit_lin;

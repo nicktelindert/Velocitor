@@ -867,14 +867,63 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
     return atlas;
 }
 
-int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture **sky)
+static SDL_Surface *build_wrapped_sky_surface(const SDL_Surface *src, int pad)
+{
+    int w = src->w, h = src->h;
+    int pw = w + 2 * pad, ph = h + 2 * pad;
+    SDL_Surface *out = SDL_CreateSurface(pw, ph, SDL_PIXELFORMAT_RGBA32);
+    if (!out) return NULL;
+    for (int y = 0; y < ph; ++y) {
+        int sy = wrap_index(y - pad, h);
+        const unsigned char *srow = (const unsigned char *)src->pixels + (size_t)sy * src->pitch;
+        unsigned char *drow = (unsigned char *)out->pixels + (size_t)y * out->pitch;
+        for (int x = 0; x < pw; ++x) {
+            int sx = wrap_index(x - pad, w);
+            memcpy(drow + (size_t)x * 4u, srow + (size_t)sx * 4u, 4);
+        }
+    }
+    return out;
+}
+
+static SDL_Surface *crop_surface(const SDL_Surface *src, int ox, int oy, int w, int h)
+{
+    SDL_Surface *out = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!out) return NULL;
+    for (int y = 0; y < h; ++y) {
+        const unsigned char *srow = (const unsigned char *)src->pixels
+            + (size_t)(oy + y) * src->pitch + (size_t)ox * 4u;
+        unsigned char *drow = (unsigned char *)out->pixels + (size_t)y * out->pitch;
+        memcpy(drow, srow, (size_t)w * 4u);
+    }
+    return out;
+}
+
+static SDL_Surface *upscale_sky_4x_wrapped(const SDL_Surface *src)
+{
+    const int pad = 16;
+    SDL_Surface *padded = build_wrapped_sky_surface(src, pad);
+    SDL_Surface *up = NULL, *cropped = NULL;
+    if (!padded) return NULL;
+    up = tv_ai_scale_level_4x(padded);
+    SDL_DestroySurface(padded);
+    if (!up) return NULL;
+    if (up->w == (src->w + 2 * pad) * 4 && up->h == (src->h + 2 * pad) * 4)
+        cropped = crop_surface(up, pad * 4, pad * 4, src->w * 4, src->h * 4);
+    SDL_DestroySurface(up);
+    return cropped;
+}
+
+int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *renderer,
+                     TvTerrain *terrain, int ai_textures, SDL_Texture **sky)
 {
     TvPod pod = {0};
     TextFile level = {0};
     char name[33], line[128], sky_name[33] = {0}, palette_name[33] = {0};
     unsigned char pixels[4096], palette[768];
     const TvPodEntry *entry;
+    SDL_Surface *surf = NULL;
     int i, ok = 0;
+    int mode = (ai_textures >= 2) ? 2 : (ai_textures == 1 ? 1 : 0);
     if (!tv_pod_read(path, &pod)) { fprintf(stderr, "Cannot open sky archive: %s\n", path); goto done; }
     if (!tv_resource_name(name, "LEVELS\\", level_name)
         || !tv_read_text(path, &pod, name, &level)) goto done;
@@ -907,13 +956,73 @@ int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer
         || !tv_pod_read_entry(path, entry, palette, sizeof(palette))) {
         fprintf(stderr, "Cannot load sky palette: %s\n", palette_name); goto done;
     }
+    terrain->star_sky = 0;
     tv_terrain_apply_sky_palette(terrain, palette);
     memcpy(palette + 240 * 3, palette + 192 * 3, 16 * 3);
     tv_terrain_skylight(terrain, pixels, palette);
-    *sky = tv_texture_indexed(renderer, pixels, 64, 64, palette, 0, 1);
-    ok = *sky != NULL;
+
+    if (mode > 0 && !tv_ai_scale_level_4x_available()) mode = 0;
+    {
+        const int target = mode == 2 ? 512 : mode == 1 ? 256 : 64;
+        const char *prefix = mode == 2 ? "sky_ultra_" : mode == 1 ? "sky_up_" : "sky_orig_";
+        const char *sky_base = !SDL_strncasecmp(sky_name, "ART\\", 4) ? sky_name + 4 : sky_name;
+        TvBc7Image cached = {0};
+        if (mode > 0 && level_name && *level_name
+            && tv_texture_cache_load_bc7(level_name, prefix, sky_base, &cached)) {
+            if (cached.width == target && cached.height == target)
+                surf = tv_bc7_decode_surface(&cached);
+            tv_bc7_free(&cached);
+        }
+        if (!surf) {
+            SDL_Surface *base = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+            if (!base) goto done;
+            for (int y = 0; y < 64; ++y) {
+                unsigned char *dst = (unsigned char *)base->pixels + (size_t)y * base->pitch;
+                for (int x = 0; x < 64; ++x) {
+                    unsigned idx = pixels[y * 64 + x];
+                    dst[x * 4 + 0] = palette[idx * 3 + 0];
+                    dst[x * 4 + 1] = palette[idx * 3 + 1];
+                    dst[x * 4 + 2] = palette[idx * 3 + 2];
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            if (mode == 0) {
+                surf = base;
+            } else {
+                SDL_Surface *up1 = upscale_sky_4x_wrapped(base);
+                SDL_DestroySurface(base);
+                if (!up1) goto done;
+                if (mode == 1) {
+                    surf = up1;
+                } else {
+                    SDL_Surface *up2 = upscale_sky_4x_wrapped(up1);
+                    SDL_DestroySurface(up1);
+                    if (!up2) goto done;
+                    surf = tv_ai_scale_downsample_half(up2);
+                    SDL_DestroySurface(up2);
+                    if (!surf) goto done;
+                }
+                if (level_name && *level_name) {
+                    TvBc7Image encoded = {0};
+                    if (tv_bc7_encode_surface(surf, &encoded)) {
+                        tv_texture_cache_store_bc7(level_name, prefix, sky_base, &encoded);
+                        tv_bc7_free(&encoded);
+                    }
+                }
+            }
+        }
+        *sky = tv_gpu_texture_from_surface_mips(renderer, surf);
+        if (*sky) SDL_SetTextureScaleMode(*sky, SDL_SCALEMODE_LINEAR);
+        ok = *sky != NULL;
+    }
 done:
+    if (surf) SDL_DestroySurface(surf);
     free(level.data);
     tv_pod_free(&pod);
     return ok;
+}
+
+int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer, TvTerrain *terrain, SDL_Texture **sky)
+{
+    return tv_sky_load_mode(path, level_name, renderer, terrain, 0, sky);
 }

@@ -57,6 +57,23 @@ typedef struct {
 } TvGpuPointLight;
 
 typedef struct {
+    float focal;              /* projection focal length (> 0) */
+    float camera_pos[3];      /* world-space camera position (x, y, z) */
+    float cloud_altitude;     /* cloud deck height in tiles (GAME.EXE: 8.0) */
+    float right[3];           /* world-space camera right axis */
+    float up[3];              /* world-space camera up axis */
+    float forward[3];         /* world-space camera forward axis */
+    float sun_world[3];       /* unit world-space sun direction */
+    float sun_weight;         /* outdoor sunlight weight [0..1] */
+    float zenith[3];          /* upper sky palette[240] RGB (sRGB 0..1) */
+    float horizon[3];         /* horizon/cloud palette[255] RGB (sRGB 0..1) */
+    float tile_scale;         /* world tiles per sky texture repeat */
+    float cloud_mist;         /* smooth cloud-layer immersion factor [0..1] */
+    int draw_stars;           /* 1 to render upper-sky stars (black zenith / LAVA) */
+    int star_only;            /* 1 for STARS.VOX space levels (no cloud deck) */
+} TvGpuSky;
+
+typedef struct {
     int quality;              /* 0 = off, 1 = medium, 2 = high */
     int space_mode;           /* 0 = outdoor, 1 = cave, 2 = tunnel */
     float focal;              /* projection focal length (> 0) */
@@ -73,6 +90,7 @@ typedef struct {
     float fog_density;        /* outdoor fog density for distant fallback */
     float fog_height;         /* outdoor fog reference height */
     int star_sky;             /* 1 for night/space levels */
+    int above_clouds;         /* 1 when camera is above the opaque cloud deck */
 } TvGpuHybridRt;
 
 // gpu_scene_constants.h
@@ -110,6 +128,9 @@ int tv_gpu_scene_lights(TvGpuScene *scene, const TvGpuPointLight *lights, size_t
    SSR + heightfield/sky reflections, and 1-bounce GI) for this scene;
    begin resets this to off so other render paths stay unchanged. */
 int tv_gpu_scene_hybrid_rt(TvGpuScene *scene, const TvGpuHybridRt *rt);
+/* Configures the 3D perspective sky, cloud deck & above-the-clouds dome
+   drawn at the start of the GPU scene pass; begin resets this to off. */
+int tv_gpu_scene_sky(TvGpuScene *scene, SDL_Texture *texture, const TvGpuSky *sky);
 /* Uploads the periodic terrain heightfield data (width x height, 4 half-floats
    per texel: height, nx, nz, mountain_sun_vis) and tile albedo+emissive map
    (width x height, RGBA8) for off-screen reflection raymarching & 1-bounce GI. */
