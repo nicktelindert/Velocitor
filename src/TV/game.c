@@ -33,6 +33,7 @@
 #include "flight_view.h"
 #include "render_check.h"
 #include "install.h"
+#include "updater.h"
 #include "campaign.h"
 #include "savegame.h"
 #include "movie.h"
@@ -803,6 +804,9 @@ load_level:
         tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
         front.last_save_slot = last_save_slot;
         loading_level = 0;
+        if (frontend_enabled && !check_frontend && !pilot_enabled && !check && !output
+            && front.version[0])
+            tv_updater_start_check(front.version);
     }
     menu_started = 1;
     if (!window) {
@@ -1981,6 +1985,58 @@ run_loop:
                 fprintf(stderr, "Cannot queue menu check input: %s\n", SDL_GetError()); goto done;
             }
         }
+        if (frontend_enabled && front.screen == TV_FRONT_MAIN && !check_frontend) {
+            TvUpdateInfo update_info;
+            if (tv_updater_poll(&update_info)) {
+                char msg[256];
+                SDL_ShowCursor();
+                if (tv_updater_can_self_update()) {
+                    static const SDL_MessageBoxButtonData buttons[2] = {
+                        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Later"},
+                        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Update now"}
+                    };
+                    SDL_MessageBoxData box = {
+                        .flags = SDL_MESSAGEBOX_INFORMATION,
+                        .window = window,
+                        .title = "Update available",
+                        .message = msg,
+                        .numbuttons = 2,
+                        .buttons = buttons
+                    };
+                    int choice = 0;
+                    SDL_snprintf(msg, sizeof(msg),
+                        "Velocitor %s is available (current: %s).\n\n"
+                        "Download and install the update now?",
+                        update_info.version, front.version);
+                    if (SDL_ShowMessageBox(&box, &choice) && choice == 1) {
+                        int uw = 0, uh = 0;
+                        char err[256] = "";
+                        if (SDL_GetCurrentRenderOutputSize(renderer, &uw, &uh)) {
+                            float us = (float)fmin(uw / 1280.0, uh / 720.0);
+                            float tw = (float)strlen("UPDATING VELOCITOR") * 21 * us;
+                            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
+                                && tv_hud_draw_text(renderer, uw / 2.0f - tw / 2, uh / 2.0f - 10 * us,
+                                                    3 * us, "UPDATING VELOCITOR", (SDL_Color){226, 137, 65, 255}))
+                                SDL_RenderPresent(renderer);
+                        }
+                        if (tv_updater_apply(&update_info, err, sizeof(err))) {
+                            running = 0;
+                        } else {
+                            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Update failed",
+                                                     err[0] ? err : "Could not install the update.", window);
+                        }
+                    }
+                } else {
+                    SDL_snprintf(msg, sizeof(msg),
+                        "Velocitor %s is available (current: %s).\n\n"
+                        "Running a local build; download the latest release from GitHub to update.",
+                        update_info.version, front.version);
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Update available", msg, window);
+                }
+                SDL_HideCursor();
+                last = SDL_GetPerformanceCounter();
+            }
+        }
         while (SDL_PollEvent(&event)) {
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 int ww, wh;
@@ -3128,6 +3184,7 @@ release_level:
         }
         goto load_level;
     }
+    tv_updater_shutdown();
     tv_campaign_free(&campaign);
     tv_audio_free(audio);
     free(startup_path);

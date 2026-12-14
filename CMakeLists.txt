@@ -152,6 +152,10 @@ target_include_directories(iso_install_test PRIVATE ${TV_INCLUDE_DIRS} src/phote
 target_link_libraries(iso_install_test PRIVATE PkgConfig::SDL3)
 add_test(NAME iso_install COMMAND iso_install_test)
 set_tests_properties(iso_install PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+add_executable(updater_test tests/updater_test.c src/TV/updater.c)
+target_include_directories(updater_test PRIVATE ${TV_INCLUDE_DIRS})
+target_link_libraries(updater_test PRIVATE PkgConfig::SDL3)
+add_test(NAME updater_test COMMAND updater_test)
 # The AI batch strip layout (the last bug): the strip geometry without game
 # data or model inference.
 add_executable(atlas_layout_test tests/atlas_layout_test.c src/TV/render/terrain_atlas.c)
@@ -185,6 +189,7 @@ set(VELOCITOR_SOURCES
     src/app/app.c
     src/TV/game.c
     src/TV/install.c
+    src/TV/updater.c
     src/photex/resources/iso9660.c
     src/TV/audio/audio.c
     src/TV/gameplay/cave.c
