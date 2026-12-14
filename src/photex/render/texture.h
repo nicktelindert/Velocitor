@@ -28,9 +28,16 @@ int tv_filter_msaa_load(void);
 int tv_filter_anisotropy_load(void);
 /* Hybrid raytracing preset: 0 = Off, 1 = Medium, 2 = High. */
 int tv_raytracing_mode_load(void);
+/* Widescreen display resolution: (0, 0) = Desktop fullscreen, or W x H
+   (4:3 resolutions are rejected and fall back to Desktop). */
+void tv_resolution_load(int *width, int *height);
+/* Outdoor terrain & object draw distance in tiles (8/10/16/24/32, default 10). */
+int tv_draw_distance_load(void);
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
                              int filter_msaa, int filter_anisotropy,
-                             int raytracing_mode);
+                             int raytracing_mode,
+                             int resolution_width, int resolution_height,
+                             int draw_distance);
 /* Single-tile BC7 (.dds) texture cache under <texture-dir>/texture-cache/<level>/:
    prefix is "orig_" for Original 64x64 tiles, "up_" for High 256x256 tiles,
    and "ultra_" for Ultra 512x512 2-pass tiles. */

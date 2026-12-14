@@ -300,24 +300,69 @@ int tv_raytracing_mode_load(void)
     return mode;
 }
 
+/* Persisted widescreen resolution: "desktop" -> (0, 0), or "<W>x<H>" where
+   aspect ratio is strictly wider than 4:3 (W * 10 >= H * 15). */
+void tv_resolution_load(int *width, int *height)
+{
+    char option[32];
+    int w = 0, h = 0;
+    if (width) *width = 0;
+    if (height) *height = 0;
+    if (!read_setting_line(option, 6)) return;
+    if (!strcmp(option, "desktop\n") || !strcmp(option, "\n")) return;
+    if (sscanf(option, "%dx%d", &w, &h) == 2 && w >= 640 && h >= 400
+        && (long long)w * 10 >= (long long)h * 15) {
+        if (width) *width = w;
+        if (height) *height = h;
+    } else {
+        fprintf(stderr, "Invalid resolution in %s\n", TEXTURE_SETTING);
+    }
+}
+
+/* Persisted outdoor draw distance in tiles (8, 10, 16, 24 or 32; default 10). */
+int tv_draw_distance_load(void)
+{
+    char option[32];
+    int dist = 10;
+    if (!read_setting_line(option, 7)) return dist;
+    {
+        int value = atoi(option);
+        if (value == 8 || value == 10 || value == 16 || value == 24 || value == 32) dist = value;
+        else if (strcmp(option, "\n"))
+            fprintf(stderr, "Invalid draw distance in %s\n", TEXTURE_SETTING);
+    }
+    return dist;
+}
+
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
                              int filter_msaa, int filter_anisotropy,
-                             int raytracing_mode)
+                             int raytracing_mode,
+                             int resolution_width, int resolution_height,
+                             int draw_distance)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
     static const char *const tex_names[3] = {"original", "high", "ultra"};
     static const char *const rt_names[3] = {"off", "medium", "high"};
-    char value[160];
+    char res_buf[32], value[224];
     if (!state.directory) return 1;
     if (texture_mode < 0 || texture_mode > 2) texture_mode = 0;
     if (raytracing_mode < 0 || raytracing_mode > 2) raytracing_mode = 0;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n",
+    if (resolution_width > 0 && resolution_height > 0
+        && (long long)resolution_width * 10 >= (long long)resolution_height * 15)
+        snprintf(res_buf, sizeof(res_buf), "%dx%d", resolution_width, resolution_height);
+    else
+        SDL_strlcpy(res_buf, "desktop", sizeof(res_buf));
+    if (draw_distance != 8 && draw_distance != 10 && draw_distance != 16
+        && draw_distance != 24 && draw_distance != 32)
+        draw_distance = 10;
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
              tex_names[texture_mode],
              filter_msaa, filter_anisotropy,
-             rt_names[raytracing_mode]);
+             rt_names[raytracing_mode],
+             res_buf, draw_distance);
     return save_setting(TEXTURE_SETTING, value);
 }
 

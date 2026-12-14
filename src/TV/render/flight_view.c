@@ -403,11 +403,22 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     TvFlightBatch batch;
     size_t count = 0, capacity = 0, i;
     int x, z, ok = 0;
-    int range = space == TV_SPACE_CAVE ? 7 : RANGE;
+    int range = space == TV_SPACE_CAVE ? 7 : tv_flight_draw_distance();
     TvFlightProjection projection = tv_flight_projection(camera);
     int width = (int)projection.width, height = (int)projection.height;
     int has_clouds = (space != TV_SPACE_CAVE && !terrain->star_sky);
     int above_clouds = has_clouds && camera->y >= TV_CLOUD_DECK_ALTITUDE;
+    /* When flying high (e.g. diving out of the cloud deck or high altitude on
+       star-sky worlds), expand the visible tile radius proportionally to height
+       above the ground so the repeating terrain never shows a hard square edge
+       in the downward frustum. */
+    if (space != TV_SPACE_CAVE && !above_clouds) {
+        double ground_y = tv_terrain_height(terrain, camera->x, camera->z);
+        double alt = fmax(0.0, camera->y - ground_y);
+        int alt_range = (int)ceil(alt * 2.3) + 4;
+        if (alt_range > range) range = alt_range;
+        if (range > 40) range = 40;
+    }
     float cloud_mist = 0.0f;
     if (has_clouds) {
         double dist_to_deck = fabs(camera->y - TV_CLOUD_DECK_ALTITUDE);
@@ -450,6 +461,8 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         && !tv_gpu_scene_ambient_occlusion(view.gpu, (float)projection.focal)) return 0;
     if (view.gpu && space != TV_SPACE_CAVE && (terrain->atmosphere.enabled || cloud_mist > 0.0f)) {
         TvGpuFog fog = tv_flight_atmosphere(&view, terrain);
+        if (fog.color_distance[3] < (float)range * 0.9f)
+            fog.color_distance[3] = (float)range * 0.9f;
         if (!terrain->atmosphere.enabled) {
             fog.camera_density[3] = 0.0f;
         } else if (has_clouds && camera->y > TV_CLOUD_DECK_ALTITUDE - 0.2) {
@@ -715,10 +728,11 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     }
                 }
     }
-    if (!above_clouds) {
-        for (z = (int)floor(camera->z) - range; z <= (int)floor(camera->z) + range; ++z) {
-            for (x = (int)floor(camera->x) - range; x <= (int)floor(camera->x) + range; ++x) {
-                if (!tv_flight_surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, range)) goto done;
+    if (!above_clouds && !gpu_terrain) {
+        int cpu_range = range > 20 ? 20 : range;
+        for (z = (int)floor(camera->z) - cpu_range; z <= (int)floor(camera->z) + cpu_range; ++z) {
+            for (x = (int)floor(camera->x) - cpu_range; x <= (int)floor(camera->x) + cpu_range; ++x) {
+                if (!tv_flight_surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, cpu_range)) goto done;
             }
         }
     }

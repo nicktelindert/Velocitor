@@ -135,10 +135,68 @@ int tv_frontend_record_score(TvFrontend *f, int32_t air, int32_t ground, int32_t
     return rank;
 }
 
+/* Widescreen-only display resolutions (no 4:3): (0, 0) = Desktop fullscreen. */
+static const struct { int w, h; } widescreen_resolutions[] = {
+    {0, 0},
+    {1280, 720},
+    {1280, 800},
+    {1366, 768},
+    {1600, 900},
+    {1920, 1080},
+    {1920, 1200},
+    {2560, 1440},
+    {2560, 1600},
+    {3840, 2160}
+};
+
+static const int draw_distances[] = {8, 10, 16, 24, 32};
+
+static void cycle_resolution(TvFrontend *f, int direction)
+{
+    int count = (int)(sizeof(widescreen_resolutions) / sizeof(*widescreen_resolutions));
+    int index = 0;
+    for (int i = 0; i < count; ++i) {
+        if (widescreen_resolutions[i].w == f->resolution_width
+            && widescreen_resolutions[i].h == f->resolution_height) {
+            index = i;
+            break;
+        }
+    }
+    for (int step = 0; step < count; ++step) {
+        index = (index + (direction < 0 ? count - 1 : 1)) % count;
+        int w = widescreen_resolutions[index].w;
+        int h = widescreen_resolutions[index].h;
+        if (w == 0 || f->desktop_width <= 0 || f->desktop_height <= 0
+            || (w <= f->desktop_width && h <= f->desktop_height)) {
+            f->resolution_width = w;
+            f->resolution_height = h;
+            return;
+        }
+    }
+    f->resolution_width = 0;
+    f->resolution_height = 0;
+}
+
+static void cycle_draw_distance(TvFrontend *f, int direction)
+{
+    int count = (int)(sizeof(draw_distances) / sizeof(*draw_distances));
+    int index = 1; /* Normal (10) */
+    for (int i = 0; i < count; ++i) {
+        if (draw_distances[i] == f->draw_distance) {
+            index = i;
+            break;
+        }
+    }
+    index = (index + (direction < 0 ? count - 1 : 1)) % count;
+    f->draw_distance = draw_distances[index];
+}
+
 void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
 {
     *f = (TvFrontend){.screen = TV_FRONT_PUBLISHER, .objects = objects,
-        .sound_volume = 100, .music_volume = 100, .fullscreen = 1,
+        .sound_volume = 100, .music_volume = 100,
+        .resolution_width = 0, .resolution_height = 0,
+        .draw_distance = TV_FLIGHT_TERRAIN_RADIUS,
         .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0,
         .raytracing_mode = 0, .last_save_slot = -1, .score_rank = -1};
     tv_scores_default(&f->scores);
@@ -293,7 +351,7 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
     /* The options grew by the two native-resolution filter lines (bug list
        3): MSAA and anisotropic filtering. */
-    case TV_FRONT_OPTIONS: return 10;
+    case TV_FRONT_OPTIONS: return 11;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
@@ -494,21 +552,23 @@ static TvFrontendAction choose(TvFrontend *f)
     case TV_FRONT_OPTIONS:
         if (f->selection == 0) f->sound_volume = (f->sound_volume + 25) % 125;
         else if (f->selection == 1) f->music_volume = (f->music_volume + 25) % 125;
-        else if (f->selection == 2) f->fullscreen = !f->fullscreen;
+        else if (f->selection == 2) cycle_resolution(f, 1);
         else if (f->selection == 3)  /* Textures: Original, High, Ultra. */
             f->texture_mode = (f->texture_mode + 1) % 3;
         else if (f->selection == 4)  /* The front end: original 4:3 or stretched. */
             f->ui_mode = !f->ui_mode;
         else if (f->selection == 5)  /* The flight HUD: classic or wide. */
             f->hud_mode = !f->hud_mode;
-        else if (f->selection == 6)  /* The MSAA sample count: 1, 2, 4, 8. */
+        else if (f->selection == 6)  /* Outdoor draw distance: 8..32 tiles. */
+            cycle_draw_distance(f, 1);
+        else if (f->selection == 7)  /* The MSAA sample count: 1, 2, 4, 8. */
             f->filter_msaa = f->filter_msaa >= 8 ? 1 : f->filter_msaa * 2;
-        else if (f->selection == 7)  /* The anisotropic filtering: 0, 2, 4, 8, 16. */
+        else if (f->selection == 8)  /* The anisotropic filtering: 0, 2, 4, 8, 16. */
             f->filter_anisotropy = f->filter_anisotropy >= 16 ? 0
                 : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2;
-        else if (f->selection == 8)  /* Hybrid raytracing: Off, Medium, High. */
+        else if (f->selection == 9)  /* Hybrid raytracing: Off, Medium, High. */
             f->raytracing_mode = (f->raytracing_mode + 1) % 3;
-        else if (f->selection == 9) tv_frontend_controls(f);
+        else if (f->selection == 10) tv_frontend_controls(f);
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:
         if (!f->selection) return TV_FRONT_EXIT;
@@ -712,6 +772,25 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
                         ? TV_HELP_PAGES - 1 : 1)) % TV_HELP_PAGES;
     } else if (count && (key == SDLK_UP || key == SDLK_DOWN || (key == SDLK_TAB && f->screen == TV_FRONT_PILOT))) {
         f->selection = (f->selection + (key == SDLK_UP ? count - 1 : 1)) % count;
+    } else if (f->screen == TV_FRONT_OPTIONS && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        int dir = key == SDLK_LEFT ? -1 : 1;
+        if (f->selection == 0) f->sound_volume = (f->sound_volume + (dir < 0 ? 100 : 25)) % 125;
+        else if (f->selection == 1) f->music_volume = (f->music_volume + (dir < 0 ? 100 : 25)) % 125;
+        else if (f->selection == 2) cycle_resolution(f, dir);
+        else if (f->selection == 3) f->texture_mode = (f->texture_mode + (dir < 0 ? 2 : 1)) % 3;
+        else if (f->selection == 4) f->ui_mode = !f->ui_mode;
+        else if (f->selection == 5) f->hud_mode = !f->hud_mode;
+        else if (f->selection == 6) cycle_draw_distance(f, dir);
+        else if (f->selection == 7)
+            f->filter_msaa = dir < 0 ? (f->filter_msaa <= 1 ? 8 : f->filter_msaa / 2)
+                                     : (f->filter_msaa >= 8 ? 1 : f->filter_msaa * 2);
+        else if (f->selection == 8)
+            f->filter_anisotropy = dir < 0
+                ? (f->filter_anisotropy <= 0 ? 16 : f->filter_anisotropy <= 2 ? 0 : f->filter_anisotropy / 2)
+                : (f->filter_anisotropy >= 16 ? 0 : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2);
+        else if (f->selection == 9) f->raytracing_mode = (f->raytracing_mode + (dir < 0 ? 2 : 1)) % 3;
+        else return TV_FRONT_NONE;
+        return TV_FRONT_SETTINGS;
     } else if (f->screen == TV_FRONT_LEVELS && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
         change_level(f, key == SDLK_LEFT ? -1 : 1);
     } else if (f->screen == TV_FRONT_BRIEFING && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {

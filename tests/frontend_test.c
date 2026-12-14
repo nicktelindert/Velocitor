@@ -296,7 +296,11 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.music_volume);
     key(&f, SDLK_DOWN);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.fullscreen);
+    CHECK(f.resolution_width == 0 && f.resolution_height == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS
+          && f.resolution_width == 1280 && f.resolution_height == 720);
+    CHECK(key(&f, SDLK_LEFT) == TV_FRONT_SETTINGS
+          && f.resolution_width == 0 && f.resolution_height == 0);
     key(&f, SDLK_DOWN);
     CHECK(f.texture_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 1);
@@ -310,6 +314,13 @@ static int state_tests(void)
     CHECK(f.hud_mode == 1);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 1);
+    key(&f, SDLK_DOWN);
+    CHECK(f.draw_distance == 10);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 16);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 24);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 32);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 10);
     key(&f, SDLK_DOWN);
     /* The filter levels: MSAA cycles 8 -> 1 -> 2 -> 4 -> 8, the anisotropic
        filtering (opt-in, default 0) 0 -> 2 -> 4 -> 8 -> 16 -> 0. */
@@ -334,7 +345,7 @@ static int state_tests(void)
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 9);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 10);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);

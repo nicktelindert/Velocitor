@@ -68,6 +68,40 @@ static void read_level_music(const char *pod_path, const char *level_name,
     tv_pod_free(&pod);
 }
 
+/* Applies a widescreen display resolution: (0, 0) = borderless desktop
+   fullscreen; otherwise exact fullscreen mode if supported, or a centred
+   widescreen window of that size. */
+static int apply_window_resolution(SDL_Window *window, int width, int height)
+{
+    if (!window) return 1;
+    if (width <= 0 || height <= 0) {
+        if (!SDL_SetWindowFullscreenMode(window, NULL)
+            || !SDL_SetWindowFullscreen(window, true)) {
+            fprintf(stderr, "Cannot switch to desktop fullscreen: %s\n", SDL_GetError());
+            return 0;
+        }
+        return 1;
+    }
+    {
+        SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        SDL_DisplayMode mode;
+        if (display && SDL_GetClosestFullscreenDisplayMode(display, width, height, 0.0f, true, &mode)
+            && mode.w == width && mode.h == height) {
+            if (SDL_SetWindowFullscreenMode(window, &mode)
+                && SDL_SetWindowFullscreen(window, true))
+                return 1;
+        }
+    }
+    if (!SDL_SetWindowFullscreen(window, false)
+        || !SDL_SetWindowSize(window, width, height)
+        || !SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED)) {
+        fprintf(stderr, "Cannot switch window resolution to %dx%d: %s\n",
+                width, height, SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
 /* The last path separator of a string, for either separator style. */
 static const char *last_separator(const char *path)
 {
@@ -359,7 +393,8 @@ int tv_game_run(int argc, char **argv)
     int menu_started = 0, menu_start = 0;
     int check_startup = 0;
     int check_portals = 0, check_models = 0, check_terrain_buffer = 0;
-    int saved_sound = 100, saved_music = 100, saved_fullscreen = 1;
+    int saved_sound = 100, saved_music = 100;
+    int desktop_width = 0, desktop_height = 0;
     char previous_briefing[64] = "";
     char *startup_path = NULL;
     char save_dir[512] = "";
@@ -717,7 +752,8 @@ load_level:
     front.test_campaign = test_mode ? &campaign : NULL;
     front.sound_volume = saved_sound;
     front.music_volume = saved_music;
-    front.fullscreen = saved_fullscreen;
+    front.desktop_width = desktop_width;
+    front.desktop_height = desktop_height;
     front.has_next = tv_campaign_has_next(&campaign);
     tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
     front.last_save_slot = last_save_slot;
@@ -761,7 +797,8 @@ load_level:
         front.test_campaign = test_mode ? &campaign : NULL;
         front.sound_volume = saved_sound;
         front.music_volume = saved_music;
-        front.fullscreen = saved_fullscreen;
+        front.desktop_width = desktop_width;
+        front.desktop_height = desktop_height;
         front.has_next = tv_campaign_has_next(&campaign);
         tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
         front.last_save_slot = last_save_slot;
@@ -785,6 +822,14 @@ load_level:
                                  software_check, &window, &renderer)) goto done;
         SDL_HideCursor();
         {
+            SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+            const SDL_DisplayMode *desktop = display ? SDL_GetDesktopDisplayMode(display) : NULL;
+            if (desktop) {
+                desktop_width = desktop->w;
+                desktop_height = desktop->h;
+            }
+        }
+        {
             int prepare = 1;
 #ifdef TV_FLIGHT_CHECK
             prepare = pilot_enabled || texture_cache != NULL || !standalone_check;
@@ -792,10 +837,20 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
-                /* The MSAA/anisotropy filter levels and raytracing preset load
-                   from the persisted settings. */
+                /* The MSAA/anisotropy filter levels, raytracing preset and draw
+                   distance load from the persisted settings. */
                 tv_flight_view_set_filter(tv_filter_msaa_load(), tv_filter_anisotropy_load());
                 tv_flight_view_set_raytracing(tv_raytracing_mode_load());
+                tv_flight_set_draw_distance(tv_draw_distance_load());
+                if (!(check || check_tunnel || check_afterburner || check_performance
+                      || check_widescreen || check_cinematics || check_startup
+                      || check_frontend || check_boss || check_level || check_portals
+                      || check_models || check_terrain_buffer || check_fullscreen || output)) {
+                    int res_w = 0, res_h = 0;
+                    tv_resolution_load(&res_w, &res_h);
+                    if (res_w > 0 && res_h > 0)
+                        apply_window_resolution(window, res_w, res_h);
+                }
                 SDL_free(preferences);
                 if (ready) ready = tv_texture_start();
                  if (!ready) {
@@ -816,6 +871,10 @@ load_level:
     front.filter_msaa = tv_flight_view_filter_msaa();
     front.filter_anisotropy = tv_flight_view_filter_anisotropy();
     front.raytracing_mode = tv_flight_view_raytracing();
+    front.draw_distance = tv_flight_draw_distance();
+    tv_resolution_load(&front.resolution_width, &front.resolution_height);
+    front.desktop_width = desktop_width;
+    front.desktop_height = desktop_height;
     {
         /* Session overrides for the A/B captures, like TV_AI_SCALE. */
         const char *mode = SDL_getenv("TV_UI_MODE");
@@ -1925,10 +1984,12 @@ run_loop:
         while (SDL_PollEvent(&event)) {
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 int ww, wh;
-                int was_fullscreen = front.fullscreen;
+                int was_res_w = front.resolution_width;
+                int was_res_h = front.resolution_height;
                 int was_texture = front.texture_mode;
                 int was_ui = front.ui_mode;
                 int was_hud = front.hud_mode;
+                int was_draw_dist = front.draw_distance;
                 int was_msaa = front.filter_msaa;
                 int was_anisotropy = front.filter_anisotropy;
                 int was_rt = front.raytracing_mode;
@@ -2009,16 +2070,24 @@ run_loop:
                 if (action == TV_FRONT_SETTINGS) {
                     if (front.ui_mode != was_ui
                         || front.hud_mode != was_hud || front.texture_mode != was_texture
+                        || front.draw_distance != was_draw_dist
+                        || front.resolution_width != was_res_w
+                        || front.resolution_height != was_res_h
                         || front.filter_msaa != was_msaa
                         || front.filter_anisotropy != was_anisotropy
                         || front.raytracing_mode != was_rt) {
                         if (!tv_texture_settings_save(front.ui_mode, front.hud_mode,
                                                  front.texture_mode, front.filter_msaa,
                                                  front.filter_anisotropy,
-                                                 front.raytracing_mode)) {
+                                                 front.raytracing_mode,
+                                                 front.resolution_width, front.resolution_height,
+                                                 front.draw_distance)) {
                             front.texture_mode = was_texture;
                             front.ui_mode = was_ui;
                             front.hud_mode = was_hud;
+                            front.draw_distance = was_draw_dist;
+                            front.resolution_width = was_res_w;
+                            front.resolution_height = was_res_h;
                             front.filter_msaa = was_msaa;
                             front.filter_anisotropy = was_anisotropy;
                             front.raytracing_mode = was_rt;
@@ -2028,6 +2097,7 @@ run_loop:
                         }
                         tv_flight_view_set_filter(front.filter_msaa, front.filter_anisotropy);
                         tv_flight_view_set_raytracing(front.raytracing_mode);
+                        tv_flight_set_draw_distance(front.draw_distance);
                     }
                     if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas
@@ -2059,10 +2129,9 @@ run_loop:
                         tv_model_scene_set_cache_context(level_name, front.texture_mode);
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
-                    if (front.fullscreen != was_fullscreen
-                        && !SDL_SetWindowFullscreen(window, front.fullscreen != 0)) {
-                        fprintf(stderr, "Cannot change display mode: %s\n", SDL_GetError()); goto done;
-                    }
+                    if ((front.resolution_width != was_res_w || front.resolution_height != was_res_h)
+                        && !apply_window_resolution(window, front.resolution_width, front.resolution_height))
+                        goto done;
                 }
                 continue;
             }
@@ -2993,7 +3062,6 @@ release_level:
     if (gpu_scene) tv_gpu_scene_terrain_clear(gpu_scene);
     saved_sound = front.sound_volume;
     saved_music = front.music_volume;
-    saved_fullscreen = front.fullscreen;
     free(before); free(after); free(fighters); free(tanks); free(shots.shots);
     free(weapon_targets);
     free(tunnel_targets);
@@ -3050,7 +3118,8 @@ release_level:
             front.test_campaign = test_mode ? &campaign : NULL;
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
-            front.fullscreen = saved_fullscreen;
+            front.desktop_width = desktop_width;
+            front.desktop_height = desktop_height;
                 if (!tv_frontend_load(&front, startup_path, path, "ARTIC.LVL", renderer)) goto done;
             front.screen = TV_FRONT_LEVEL_ERROR;
             SDL_strlcpy(front.load_error, level_name, sizeof(front.load_error));

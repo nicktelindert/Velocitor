@@ -54,22 +54,39 @@ fail:
     return 0;
 }
 
+static int flight_draw_distance = TV_FLIGHT_TERRAIN_RADIUS;
+
+void tv_flight_set_draw_distance(int radius)
+{
+    if (radius < 6) radius = 6;
+    if (radius > 48) radius = 48;
+    flight_draw_distance = radius;
+}
+
+int tv_flight_draw_distance(void)
+{
+    return flight_draw_distance;
+}
+
 TvGpuFog tv_flight_atmosphere(const TvFlightCamera *camera, const TvTerrain *terrain)
 {
     double cy = cos(camera->yaw), sy = sin(camera->yaw);
     double cp = cos(camera->pitch), sp = sin(camera->pitch);
     double cr = cos(camera->roll), sr = sin(camera->roll);
+    float dist_scale = (float)flight_draw_distance / (float)TV_FLIGHT_TERRAIN_RADIUS;
+    float fog_density = dist_scale == 1.0f ? .32f : (.32f / powf(dist_scale, 0.78f));
+    float fog_distance = 8.f * dist_scale;
     TvGpuFog fog = {
         .camera_density = {(float)(camera->x - floor(camera->x / 256) * 256),
                            (float)camera->y,
-                           (float)(camera->z - floor(camera->z / 256) * 256), .32f},
+                           (float)(camera->z - floor(camera->z / 256) * 256), fog_density},
         .right_height = {(float)(cy * cr - sy * sp * sr), (float)(cp * sr),
                          (float)(-sy * cr - cy * sp * sr), (float)terrain->atmosphere.height},
         .up_falloff = {(float)(-sy * sp * cr - cy * sr), (float)(cp * cr),
                        (float)(-cy * sp * cr + sy * sr), .65f},
         .forward_haze = {(float)(sy * cp), (float)sp, (float)(cy * cp), .12f},
         .color_distance = {(float)terrain->atmosphere.color[0], (float)terrain->atmosphere.color[1],
-                           (float)terrain->atmosphere.color[2], 8.f},
+                           (float)terrain->atmosphere.color[2], fog_distance},
         .sky_variation = {(float)terrain->light.sky[0], (float)terrain->light.sky[1],
                           (float)terrain->light.sky[2], .22f},
         .sun = {-.48f, .8f, .36f,
@@ -131,8 +148,9 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count)
 
 int tv_flight_tile_in_window(const TvFlightCamera *camera, int x, int z)
 {
-    return abs(x - (int)floor(camera->x)) <= TV_FLIGHT_TERRAIN_RADIUS
-        && abs(z - (int)floor(camera->z)) <= TV_FLIGHT_TERRAIN_RADIUS;
+    int radius = flight_draw_distance;
+    return abs(x - (int)floor(camera->x)) <= radius
+        && abs(z - (int)floor(camera->z)) <= radius;
 }
 
 double tv_flight_adjust_speed(double speed, double input, double dt)

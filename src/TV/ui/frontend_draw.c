@@ -410,23 +410,31 @@ static float vga_text_width(const char *text)
     return (float)strlen(text) * (SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * 0.68f);
 }
 
-/* Eight settings lines plus Controls: the options menu items in original
+/* Ten settings lines plus Controls: the options menu items in original
    Title Case, preserving all custom engine options. */
-static void option_lines(const TvFrontend *f, char option[10][96], const char *items[10])
+static void option_lines(const TvFrontend *f, char option[12][96], const char *items[12])
 {
     static const char *const tex_labels[3] = {"Original", "High", "Ultra"};
     static const char *const rt_labels[3] = {"Off", "Medium", "High"};
+    const char *dist_label = f->draw_distance <= 8 ? "Near"
+        : f->draw_distance <= 10 ? "Normal"
+        : f->draw_distance <= 16 ? "Far"
+        : f->draw_distance <= 24 ? "Very Far" : "Ultra";
     int tm = f->texture_mode >= 0 && f->texture_mode <= 2 ? f->texture_mode : 0;
     int rt = f->raytracing_mode >= 0 && f->raytracing_mode <= 2 ? f->raytracing_mode : 0;
     snprintf(option[0], 96, "Sound FX: %d%%", f->sound_volume);
     snprintf(option[1], 96, "Music: %d%%", f->music_volume);
-    snprintf(option[2], 96, "Display: %s", f->fullscreen ? "Full" : "Window");
+    if (f->resolution_width > 0 && f->resolution_height > 0)
+        snprintf(option[2], 96, "Resolution: %dx%d", f->resolution_width, f->resolution_height);
+    else
+        snprintf(option[2], 96, "Resolution: Desktop");
     snprintf(option[3], 96, "Textures: %s", tex_labels[tm]);
     snprintf(option[4], 96, "UI: %s", f->ui_mode ? "Stretch" : "Original");
     snprintf(option[5], 96, "HUD: %s", f->hud_mode ? "Wide" : "Classic");
-    snprintf(option[6], 96, "MSAA: %dx", f->filter_msaa);
-    snprintf(option[7], 96, "Anisotropy: %dx", f->filter_anisotropy);
-    snprintf(option[8], 96, "Raytracing: %s", rt_labels[rt]);
+    snprintf(option[6], 96, "Draw Distance: %s", dist_label);
+    snprintf(option[7], 96, "MSAA: %dx", f->filter_msaa);
+    snprintf(option[8], 96, "Anisotropy: %dx", f->filter_anisotropy);
+    snprintf(option[9], 96, "Raytracing: %s", rt_labels[rt]);
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
@@ -436,7 +444,8 @@ static void option_lines(const TvFrontend *f, char option[10][96], const char *i
     items[6] = option[6];
     items[7] = option[7];
     items[8] = option[8];
-    items[9] = "Controls";
+    items[9] = option[9];
+    items[10] = "Controls";
 }
 
 /* Reproduces the DOS front end (GAME.EXE 0x30590 / 0x30700): tight,
@@ -451,8 +460,8 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     SDL_Color frame = palette_color(palette, 16), text = palette_color(palette, 7);
     const float band_h = 28, pad_x = 6, pad_bottom = 4;
     float line_gap, text_scale;
-    SDL_Texture *heading, *lines[10] = {0};
-    int heading_width = 0, line_width[10] = {0};
+    SDL_Texture *heading, *lines[12] = {0};
+    int heading_width = 0, line_width[12] = {0};
     float kx, ky, offset, x0, max_width = 0, box_x, box_y, box_w, line_y, box_h;
     int i, ok = 0;
     if (f->ui_mode) {
@@ -981,7 +990,7 @@ static int cockpit_text(TvFrontend *f, SDL_Renderer *r, int width, int height,
 
 /* Fills title, items and optional hint for the current original_menu screen.
    Returns the item count, or 0 when the screen has no menu content. */
-static int menu_content(const TvFrontend *f, char option[10][96], const char *items[10],
+static int menu_content(const TvFrontend *f, char option[12][96], const char *items[12],
                         const char **title, const char **hint)
 {
     *hint = NULL;
@@ -996,7 +1005,7 @@ static int menu_content(const TvFrontend *f, char option[10][96], const char *it
     case TV_FRONT_OPTIONS:
         *title = "Options Menu";
         option_lines(f, option, items);
-        return 10;
+        return 11;
     case TV_FRONT_PLAY: {
         int count = 0;
         *title = "Play Game";
@@ -1049,8 +1058,8 @@ static int menu_content(const TvFrontend *f, char option[10][96], const char *it
 
 static int menu_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    char option[10][96];
-    const char *items[10];
+    char option[12][96];
+    const char *items[12];
     const char *title, *hint;
     int count = menu_content(f, option, items, &title, &hint);
     if (!count) return 0;

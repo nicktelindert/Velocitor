@@ -57,7 +57,14 @@ typedef struct {
     TvFrontendScreen screen;
     TvFrontendScreen controls_parent;
     int selection, page, has_game, controls_selection;
-    int sound_volume, music_volume, fullscreen;
+    int sound_volume, music_volume;
+    /* Widescreen display resolution (no 4:3): (0, 0) = Desktop fullscreen,
+       or a widescreen W x H preset. desktop_width/height cap the list to
+       the active display when non-zero. */
+    int resolution_width, resolution_height;
+    int desktop_width, desktop_height;
+    /* Outdoor terrain & object draw distance in tiles (8/10/16/24/32). */
+    int draw_distance;
     /* The native-resolution filter levels (bug list 3): the MSAA sample
        count (1/2/4/8) and the anisotropic filtering level (0..16) that the
        GPU scene renders with while the frame upscale is off. */
