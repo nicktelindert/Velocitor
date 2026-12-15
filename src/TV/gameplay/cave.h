@@ -3,7 +3,7 @@
 
 #include "flight.h"
 
-#define TV_CAVE_CLEARANCE (1.0 / 256.0)
+#define TV_CAVE_CLEARANCE 0.03
 
 typedef enum {
     TV_CAVE_NO_CONTACT,

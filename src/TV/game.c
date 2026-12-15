@@ -2975,6 +2975,41 @@ run_loop:
                                       : third_person ? tv_flight_chase_step(&chase, &camera, dt) : camera;
         effect_camera.width = camera.width;
         effect_camera.height = camera.height;
+        if (!cinematic && !tunnel.active && world_space == TV_SPACE_CAVE) {
+            /* Keep cave near-clip tight (matching tunnels) and constrain the camera
+               between the cave floor, ceiling, and solid rock walls so low flight
+               never clips under the floor into the black background. */
+            if (effect_camera.near_clip <= 0 || effect_camera.near_clip > 0.01)
+                effect_camera.near_clip = 0.01;
+            if (third_person) {
+                double dx = effect_camera.x - camera.x;
+                double dz = effect_camera.z - camera.z;
+                dx -= floor((dx + 128.0) / 256.0) * 256.0;
+                dz -= floor((dz + 128.0) / 256.0) * 256.0;
+                for (int step = 0; step < 8; ++step) {
+                    double ground = tv_terrain_height(terrain, effect_camera.x, effect_camera.z);
+                    double roof = tv_cave_ceiling(terrain, effect_camera.x, effect_camera.z);
+                    if (!tv_cave_solid_tile(terrain, (int)floor(effect_camera.x), (int)floor(effect_camera.z))
+                        && roof - ground > 0.06)
+                        break;
+                    dx *= 0.65;
+                    dz *= 0.65;
+                    effect_camera.x = camera.x + dx;
+                    effect_camera.z = camera.z + dz;
+                }
+            }
+            {
+                double floor_y = tv_terrain_height(terrain, effect_camera.x, effect_camera.z) + 0.025;
+                double roof_y = tv_cave_ceiling(terrain, effect_camera.x, effect_camera.z) - 0.025;
+                if (floor_y < roof_y) {
+                    if (effect_camera.y < floor_y) effect_camera.y = floor_y;
+                    if (effect_camera.y > roof_y) effect_camera.y = roof_y;
+                }
+            }
+        } else if (!cinematic && !tunnel.active && third_person) {
+            double floor_y = tv_terrain_height(terrain, effect_camera.x, effect_camera.z) + 0.04;
+            if (effect_camera.y < floor_y) effect_camera.y = floor_y;
+        }
         if (cinema.flash > 0) {
             effect_camera.pitch += sin(cinema.time * 173) * .035 * cinema.flash / .25;
             effect_camera.roll += cos(cinema.time * 127) * .035 * cinema.flash / .25;
