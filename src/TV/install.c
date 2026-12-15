@@ -5,7 +5,7 @@
    loads it from there, supporting DOS folders, Boosted Edition COMMON.POD
    (POD5), and ISO9660 disc images via native SDL3 dialogs. */
 #include "install.h"
-#include "../photex/resources/iso9660.h"
+#include "../engine/resources/iso9660.h"
 
 #include <stdio.h>
 #include <stdlib.h>

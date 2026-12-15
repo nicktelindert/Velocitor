@@ -435,8 +435,29 @@ done:
     return ok;
 }
 
+static int tv_texture_series(const char *name, const char *prefix)
+{
+    size_t length = strlen(prefix);
+    if (SDL_strncasecmp(name, prefix, length)) return 0;
+    name += length;
+    if (*name < '0' || *name > '9') return 0;
+    while (*name >= '0' && *name <= '9') ++name;
+    return !SDL_strcasecmp(name, ".RAW");
+}
+
+/* Terminal Velocity natural ground texture families for smooth terrain. */
+static int tv_natural_ground_texture(const char *name)
+{
+    if (!SDL_strncasecmp(name, "ART\\", 4)) name += 4;
+    return tv_texture_series(name, "MARK") || tv_texture_series(name, "CANYON")
+        || tv_texture_series(name, "LAVA") || tv_texture_series(name, "TEXT")
+        || tv_texture_series(name, "ASTRO")
+        || !SDL_strcasecmp(name, "GOODSAND.RAW") || !SDL_strcasecmp(name, "GBUBBLE.RAW");
+}
+
 int tv_game_run(int argc, char **argv)
 {
+    tv_terrain_set_ground_predicate(tv_natural_ground_texture);
     const char *path = "TV/CDROM.POD", *output = NULL;
     /* The game data root switches to the OS-shared data directory unless
        --pod points elsewhere (bug list feature 2); `pod_path` owns the
@@ -1994,7 +2015,7 @@ run_loop:
                 weapon.bomb_pending = 1;
                 TvPickup restore = {.x = camera.x, .y = camera.y, .z = camera.z,
                     .radius = .1, .type = 6, .active = 1};
-                if (!photex_pickups_insert(&surface_pickups, &restore)) goto done;
+                if (!engine_pickups_insert(&surface_pickups, &restore)) goto done;
                 frontend_stage = 40;
             } else if (frontend_stage == 40 && front.screen == TV_FRONT_GAME_OVER && front.time > .1) {
                 if (health.shields != 0 || front.has_game || afterburner.active || shots.count

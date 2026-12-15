@@ -2,27 +2,27 @@
 
 #include <string.h>
 
-void photex_particles_clear(PhotexParticles *system)
+void engine_particles_clear(EngineParticles *system)
 {
     memset(system, 0, sizeof(*system));
 }
 
-void photex_particles_add(PhotexParticles *system, const PhotexParticle *particle)
+void engine_particles_add(EngineParticles *system, const EngineParticle *particle)
 {
     size_t index;
-    if (system->count < PHOTEX_PARTICLE_LIMIT) {
+    if (system->count < ENGINE_PARTICLE_LIMIT) {
         index = system->count++;
     } else {
-        index = system->replacement++ % PHOTEX_PARTICLE_LIMIT;
+        index = system->replacement++ % ENGINE_PARTICLE_LIMIT;
     }
     system->particles[index] = *particle;
 }
 
-void photex_particles_step(PhotexParticles *system, double dt)
+void engine_particles_step(EngineParticles *system, double dt)
 {
     size_t write = 0;
     for (size_t i = 0; i < system->count; ++i) {
-        PhotexParticle p = system->particles[i];
+        EngineParticle p = system->particles[i];
         double active_dt = dt;
         /* Negative age delays activation without advancing the particle's motion. */
         if (p.age < 0) active_dt = p.age + dt > 0 ? p.age + dt : 0;

@@ -2,10 +2,10 @@
 #define TV_RENDER_CHECK_H
 
 #include <SDL3/SDL.h>
-#include "../../photex/resources/tv_data.h"
-#include "../../photex/world/tunnel.h"
-#include "../../photex/world/objects.h"
-#include "../../photex/world/pickup.h"
+#include "../../engine/resources/tv_data.h"
+#include "../../engine/world/tunnel.h"
+#include "../../engine/world/objects.h"
+#include "../../engine/world/pickup.h"
 #include "../gameplay/game_pickup.h"
 #include "flight_view.h"
 #include "model_render.h"

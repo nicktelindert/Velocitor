@@ -89,56 +89,56 @@ foreach(shader IN LISTS TV_SHADERS)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/${shader}" VERBATIM)
     list(APPEND FLIGHT_SHADER_HEADERS "${shader_header}")
 endforeach()
-set(PHOTEX_INCLUDE_DIRS
-    src/photex/resources src/photex/world src/photex/render src/photex/video src/photex/particle)
+set(ENGINE_INCLUDE_DIRS
+    src/engine/resources src/engine/world src/engine/render src/engine/video src/engine/particle)
 set(TV_INCLUDE_DIRS
     src/TV src/TV/gameplay src/TV/campaign src/TV/ui src/TV/audio src/TV/render)
-add_library(tvgpu src/photex/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
-target_include_directories(tvgpu PUBLIC ${PHOTEX_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_library(tvgpu src/engine/render/gpu_scene.c ${FLIGHT_SHADER_HEADERS})
+target_include_directories(tvgpu PUBLIC ${ENGINE_INCLUDE_DIRS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
 # The AI 2x upscaler is the only scaling path; the xBRZ per-texture
 # enhancement and the FSR1 frame upscale both retired. (ncnn + the
 # Real-ESRGAN animevideov3 x2 model) runs once at load time.
-add_library(tvtexture src/photex/render/texture.c src/photex/render/ai_scale.cpp src/photex/render/bc7_cache.cpp)
-target_include_directories(tvtexture PUBLIC ${PHOTEX_INCLUDE_DIRS})
+add_library(tvtexture src/engine/render/texture.c src/engine/render/ai_scale.cpp src/engine/render/bc7_cache.cpp)
+target_include_directories(tvtexture PUBLIC ${ENGINE_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn bc7enc Threads::Threads)
-add_library(photex_particles src/photex/particle/particle.c)
-target_include_directories(photex_particles PUBLIC src/photex/particle)
+add_library(engine_particles src/engine/particle/particle.c)
+target_include_directories(engine_particles PUBLIC src/engine/particle)
 
 add_library(tvdata
-    src/photex/resources/pod.c
-    src/photex/world/mission.c
-    src/photex/resources/model.c
-    src/photex/world/objects.c
-    src/photex/world/terrain.c
-    src/photex/resources/text_resource.c
-    src/photex/world/tunnel.c
-    src/photex/resources/vox.c
+    src/engine/resources/pod.c
+    src/engine/world/mission.c
+    src/engine/resources/model.c
+    src/engine/world/objects.c
+    src/engine/world/terrain.c
+    src/engine/resources/text_resource.c
+    src/engine/world/tunnel.c
+    src/engine/resources/vox.c
 )
 
-target_include_directories(tvdata PUBLIC ${PHOTEX_INCLUDE_DIRS})
+target_include_directories(tvdata PUBLIC ${ENGINE_INCLUDE_DIRS})
 # terrain.c compares resource names with SDL_strcasecmp.
 target_link_libraries(tvdata PUBLIC PkgConfig::SDL3 ${TV_LIBM})
-add_library(photex_pickups src/photex/world/pickup.c)
-target_include_directories(photex_pickups PUBLIC ${PHOTEX_INCLUDE_DIRS})
-target_link_libraries(photex_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
+add_library(engine_pickups src/engine/world/pickup.c)
+target_include_directories(engine_pickups PUBLIC ${ENGINE_INCLUDE_DIRS})
+target_link_libraries(engine_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
     src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
-target_link_libraries(tvgame PUBLIC photex_pickups)
+target_link_libraries(tvgame PUBLIC engine_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
 add_executable(ai_scale_probe tools/ai_scale_probe.c)
 target_link_libraries(ai_scale_probe PRIVATE tvdata tvtexture PNG::PNG)
 # The batch strip layout check against standalone cell upscaling: needs the
 # game data and the model, so it is a local tool and never a suite test.
 add_executable(atlas_batch_probe tools/atlas_batch_probe.c src/TV/render/terrain_atlas.c)
-target_include_directories(atlas_batch_probe PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_include_directories(atlas_batch_probe PRIVATE ${TV_INCLUDE_DIRS} src/engine/resources)
 target_link_libraries(atlas_batch_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 # The AI-vs-original atlas comparison: dumps PNGs and pixel statistics for
 # the visual check. Local tool only; never a suite test.
 add_executable(atlas_diff_probe tools/atlas_diff_probe.c src/TV/render/terrain_atlas.c)
-target_include_directories(atlas_diff_probe PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_include_directories(atlas_diff_probe PRIVATE ${TV_INCLUDE_DIRS} src/engine/resources)
 target_link_libraries(atlas_diff_probe PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_executable(hud_atlas tools/hud_atlas.c)
 target_link_libraries(hud_atlas PRIVATE PNG::PNG ${TV_LIBM})
@@ -147,8 +147,8 @@ target_link_libraries(texture_test PRIVATE tvtexture)
 add_test(NAME texture_settings COMMAND texture_test)
 set_tests_properties(texture_settings PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 # The ISO9660 reader and the install flow (bug list feature 2).
-add_executable(iso_install_test tests/iso_install_test.c src/TV/install.c src/photex/resources/iso9660.c)
-target_include_directories(iso_install_test PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+add_executable(iso_install_test tests/iso_install_test.c src/TV/install.c src/engine/resources/iso9660.c)
+target_include_directories(iso_install_test PRIVATE ${TV_INCLUDE_DIRS} src/engine/resources)
 target_link_libraries(iso_install_test PRIVATE PkgConfig::SDL3)
 add_test(NAME iso_install COMMAND iso_install_test)
 set_tests_properties(iso_install PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
@@ -159,7 +159,7 @@ add_test(NAME updater_test COMMAND updater_test)
 # The AI batch strip layout (the last bug): the strip geometry without game
 # data or model inference.
 add_executable(atlas_layout_test tests/atlas_layout_test.c src/TV/render/terrain_atlas.c)
-target_include_directories(atlas_layout_test PRIVATE ${TV_INCLUDE_DIRS} src/photex/resources)
+target_include_directories(atlas_layout_test PRIVATE ${TV_INCLUDE_DIRS} src/engine/resources)
 target_link_libraries(atlas_layout_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_test(NAME atlas_layout COMMAND atlas_layout_test)
 set_tests_properties(atlas_layout PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
@@ -190,7 +190,7 @@ set(VELOCITOR_SOURCES
     src/TV/game.c
     src/TV/install.c
     src/TV/updater.c
-    src/photex/resources/iso9660.c
+    src/engine/resources/iso9660.c
     src/TV/audio/audio.c
     src/TV/gameplay/cave.c
     src/TV/gameplay/enemy_shots.c
@@ -213,21 +213,21 @@ set(VELOCITOR_SOURCES
     src/TV/ui/credits.c
     src/TV/ui/hud.c
     src/TV/ui/notice.c
-    src/photex/video/movie.c)
+    src/engine/video/movie.c)
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app)
-target_link_libraries(velocitor PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
+target_link_libraries(velocitor PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
 target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gameplay/test_pilot_frontend.c src/TV/render/test_recording.c)
 target_include_directories(velocitor_check PRIVATE src/app)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
-target_link_libraries(velocitor_check PRIVATE tvgame tvtexture photex_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
+target_link_libraries(velocitor_check PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor_check>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/recording_cli.cmake")
 
-add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/photex/video/movie.c)
+add_executable(test_recording_test tests/test_recording_test.c src/TV/audio/audio.c src/TV/render/test_recording.c src/engine/video/movie.c)
 target_include_directories(test_recording_test PRIVATE ${TV_INCLUDE_DIRS})
 target_link_libraries(test_recording_test PRIVATE tvdata tvtexture PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_executable(flight_test tests/flight_test.c)
@@ -249,7 +249,7 @@ add_test(NAME cinematic_test COMMAND cinematic_test)
 add_executable(frontend_test tests/frontend_test.c src/TV/ui/frontend.c src/TV/ui/frontend_assets.c src/TV/ui/frontend_draw.c src/TV/ui/credits.c src/TV/ui/hud.c src/TV/gameplay/route.c src/TV/gameplay/test_pilot_frontend.c)
 target_link_libraries(frontend_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
 add_test(NAME frontend_test COMMAND frontend_test)
-add_executable(movie_test tests/movie_test.c src/photex/video/movie.c)
+add_executable(movie_test tests/movie_test.c src/engine/video/movie.c)
 target_link_libraries(movie_test PRIVATE tvdata PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME movie_test COMMAND movie_test)
 set_tests_properties(movie_test PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
@@ -266,9 +266,9 @@ add_test(NAME weapon_test COMMAND weapon_test)
 add_executable(pickup_test tests/pickup_test.c)
 target_link_libraries(pickup_test PRIVATE tvgame PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME pickup_test COMMAND pickup_test)
-add_executable(photex_pickup_test tests/photex_pickup_test.c)
-target_link_libraries(photex_pickup_test PRIVATE photex_pickups)
-add_test(NAME photex_pickup_test COMMAND photex_pickup_test)
+add_executable(engine_pickup_test tests/engine_pickup_test.c)
+target_link_libraries(engine_pickup_test PRIVATE engine_pickups)
+add_test(NAME engine_pickup_test COMMAND engine_pickup_test)
 add_executable(game_combat_test tests/game_combat_test.c)
 target_sources(game_combat_test PRIVATE src/TV/gameplay/enemy_shots.c src/TV/gameplay/tank.c
     src/TV/gameplay/fighter.c src/TV/gameplay/cave.c)
@@ -276,7 +276,7 @@ target_link_libraries(game_combat_test PRIVATE tvgame)
 add_test(NAME game_combat_test COMMAND game_combat_test)
 add_executable(effects_test tests/effects_test.c src/TV/render/effects.c
     src/TV/render/explosion_frames.c)
-target_link_libraries(effects_test PRIVATE tvdata tvgame tvtexture photex_particles PkgConfig::SDL3 ${TV_LIBM})
+target_link_libraries(effects_test PRIVATE tvdata tvgame tvtexture engine_particles PkgConfig::SDL3 ${TV_LIBM})
 add_test(NAME effects_test COMMAND effects_test)
 set_tests_properties(effects_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")

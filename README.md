@@ -95,7 +95,7 @@ The game is now feature complete since 0.5.1 but you might encounter some bugs. 
 
 ## License
 
-Velocitor's own code, including the re-implementation of Photex, is available under the
+Velocitor's own code, including the game engine, is available under the
 [GNU GPL-3.0](LICENSE). Original Terminal Velocity content remains the property
 of its respective rights holders and is not covered by this license.
 External software has its own terms; see

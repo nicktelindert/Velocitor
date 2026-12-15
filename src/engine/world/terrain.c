@@ -96,31 +96,20 @@ static double cubic(double a, double b, double c, double d, double t)
                                         + t * (3 * (b - c) + d - a)));
 }
 
-/* Ground texture families that form rolling natural terrain: arctic MARK,
-   canyon CANYON, lava LAVA, wetland TEXT, asteroid ASTRO, the desert
-   GOODSAND ground and the organic GBUBBLE mine ground. Every other texture
-   marks constructed ground - base floors, pads, roads, walls, tunnel holes -
-   which must keep its original shape so structures and cave entrances sit
-   exactly where the original data puts them. Unknown textures stay
-   unrounded: missing a natural tile only costs some smoothing, while
-   rounding a constructed tile would visibly deform structures. */
-static int texture_series(const char *name, const char *prefix)
+/* Game-supplied predicate identifying natural rolling ground textures (as
+   opposed to constructed pads, roads, walls or tunnel entrances, which keep
+   their exact grid height). When unset, unknown textures stay unrounded. */
+static TvTerrainGroundPredicate ground_predicate;
+
+void tv_terrain_set_ground_predicate(TvTerrainGroundPredicate predicate)
 {
-    size_t length = strlen(prefix);
-    if (SDL_strncasecmp(name, prefix, length)) return 0;
-    name += length;
-    if (*name < '0' || *name > '9') return 0;
-    while (*name >= '0' && *name <= '9') ++name;
-    return !SDL_strcasecmp(name, ".RAW");
+    ground_predicate = predicate;
 }
 
 static int natural_ground_texture(const char *name)
 {
-    if (!SDL_strncasecmp(name, "ART\\", 4)) name += 4;
-    return texture_series(name, "MARK") || texture_series(name, "CANYON")
-        || texture_series(name, "LAVA") || texture_series(name, "TEXT")
-        || texture_series(name, "ASTRO")
-        || !SDL_strcasecmp(name, "GOODSAND.RAW") || !SDL_strcasecmp(name, "GBUBBLE.RAW");
+    if (!ground_predicate || !name || !name[0]) return 0;
+    return ground_predicate(name) != 0;
 }
 
 /* Whether a texture index is natural ground. Out-of-range indices count as

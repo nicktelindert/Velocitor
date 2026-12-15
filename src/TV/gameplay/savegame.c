@@ -876,7 +876,7 @@ int tv_savegame_apply(const TvSaveState *state, TvFlightCamera *camera,
                 .type = s->type,
                 .active = s->active != 0
             };
-            if (!photex_pickups_insert(pickups, &p)) return 0;
+            if (!engine_pickups_insert(pickups, &p)) return 0;
         }
     }
 

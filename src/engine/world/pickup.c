@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-int photex_pickups_load(const char *path, const char *level, size_t type_count, TvPickups *pickups)
+int engine_pickups_load(const char *path, const char *level, size_t type_count, TvPickups *pickups)
 {
     TvPod pod = {0};
     TextFile descriptor = {0}, data = {0};
@@ -79,7 +79,7 @@ static double wrap_delta(double value)
     return value - floor((value + 128.0) / 256.0) * 256.0;
 }
 
-int photex_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
+int engine_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
                                 const TvFlightCamera *player, int surface,
                                 TvPickupApply apply, void *context)
 {
@@ -128,7 +128,7 @@ int photex_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previo
     return 0;
 }
 
-int photex_pickups_insert(TvPickups *pickups, const TvPickup *pickup)
+int engine_pickups_insert(TvPickups *pickups, const TvPickup *pickup)
 {
     TvPickup *grown;
     size_t i;

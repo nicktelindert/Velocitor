@@ -5,7 +5,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "../../src/TV/install.h"
-#include "../../src/photex/resources/iso9660.h"
+#include "../../src/engine/resources/iso9660.h"
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -5,9 +5,9 @@
    Usage: atlas_diff_probe [pod] [level] [cache.png] [out-prefix] */
 #include <SDL3/SDL_main.h>
 #include "../src/TV/render/terrain_atlas.h"
-#include "../src/photex/render/ai_scale.h"
-#include "../src/photex/render/texture.h"
-#include "../src/photex/world/terrain.h"
+#include "../src/engine/render/ai_scale.h"
+#include "../src/engine/render/texture.h"
+#include "../src/engine/world/terrain.h"
 
 #include <png.h>
 #include <math.h>

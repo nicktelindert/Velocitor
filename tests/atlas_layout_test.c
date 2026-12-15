@@ -5,7 +5,7 @@
    game data or model inference. */
 #include <SDL3/SDL_main.h>
 #include "../../src/TV/render/terrain_atlas.h"
-#include "../../src/photex/render/ai_scale.h"
+#include "../../src/engine/render/ai_scale.h"
 
 #include <stdio.h>
 #include <stdlib.h>
