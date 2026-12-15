@@ -2250,31 +2250,39 @@ run_loop:
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 SDL_Event fev = event;
                 int from_gamepad = 0;
+                int osk_handled = 0;
+                TvFrontendAction osk_action = TV_FRONT_NONE;
                 if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    SDL_Keycode mapped = SDLK_UNKNOWN;
-                    switch (event.gbutton.button) {
-                    case SDL_GAMEPAD_BUTTON_DPAD_UP:    mapped = SDLK_UP; break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  mapped = SDLK_DOWN; break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  mapped = SDLK_LEFT; break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: mapped = SDLK_RIGHT; break;
-                    case SDL_GAMEPAD_BUTTON_SOUTH:      mapped = SDLK_RETURN; break;
-                    case SDL_GAMEPAD_BUTTON_EAST:
-                    case SDL_GAMEPAD_BUTTON_START:      mapped = SDLK_ESCAPE; break;
-                    case SDL_GAMEPAD_BUTTON_BACK:       mapped = SDLK_F1; break;
-                    default: break;
+                    if (tv_frontend_osk_button(&front, (SDL_GamepadButton)event.gbutton.button, &osk_action)) {
+                        osk_handled = 1;
+                    } else {
+                        SDL_Keycode mapped = SDLK_UNKNOWN;
+                        switch (event.gbutton.button) {
+                        case SDL_GAMEPAD_BUTTON_DPAD_UP:    mapped = SDLK_UP; break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  mapped = SDLK_DOWN; break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  mapped = SDLK_LEFT; break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: mapped = SDLK_RIGHT; break;
+                        case SDL_GAMEPAD_BUTTON_SOUTH:      mapped = SDLK_RETURN; break;
+                        case SDL_GAMEPAD_BUTTON_EAST:
+                        case SDL_GAMEPAD_BUTTON_START:      mapped = SDLK_ESCAPE; break;
+                        case SDL_GAMEPAD_BUTTON_BACK:       mapped = SDLK_F1; break;
+                        default: break;
+                        }
+                        if (mapped == SDLK_UNKNOWN) continue;
+                        memset(&fev, 0, sizeof(fev));
+                        fev.type = SDL_EVENT_KEY_DOWN;
+                        fev.key.key = mapped;
+                        from_gamepad = 1;
                     }
-                    if (mapped == SDLK_UNKNOWN) continue;
-                    memset(&fev, 0, sizeof(fev));
-                    fev.type = SDL_EVENT_KEY_DOWN;
-                    fev.key.key = mapped;
-                    from_gamepad = 1;
                 } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
                     SDL_Keycode mapped = SDLK_UNKNOWN;
                     double v = event.gaxis.value / 32767.0;
+                    int dx = 0, dy = 0;
                     if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
                         int dir = v > 0.55 ? 1 : (v < -0.55 ? -1 : (fabs(v) < 0.30 ? 0 : gamepad_stick_x));
                         if (dir != gamepad_stick_x) {
                             gamepad_stick_x = dir;
+                            dx = dir;
                             if (dir > 0) mapped = SDLK_RIGHT;
                             else if (dir < 0) mapped = SDLK_LEFT;
                         }
@@ -2282,10 +2290,13 @@ run_loop:
                         int dir = v > 0.55 ? 1 : (v < -0.55 ? -1 : (fabs(v) < 0.30 ? 0 : gamepad_stick_y));
                         if (dir != gamepad_stick_y) {
                             gamepad_stick_y = dir;
+                            dy = dir;
                             if (dir > 0) mapped = SDLK_DOWN;
                             else if (dir < 0) mapped = SDLK_UP;
                         }
                     }
+                    if ((dx || dy) && tv_frontend_osk_move(&front, dx, dy))
+                        continue;
                     if (mapped == SDLK_UNKNOWN) continue;
                     memset(&fev, 0, sizeof(fev));
                     fev.type = SDL_EVENT_KEY_DOWN;
@@ -2305,9 +2316,13 @@ run_loop:
                 TvFrontendScreen was_screen = front.screen;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
-                if (from_gamepad) front.held_key = SDLK_UNKNOWN;
-                action = tv_frontend_event(&front, &fev, ww, wh);
-                if (from_gamepad) front.held_key = SDLK_UNKNOWN;
+                if (osk_handled) {
+                    action = osk_action;
+                } else {
+                    if (from_gamepad) front.held_key = SDLK_UNKNOWN;
+                    action = tv_frontend_event(&front, &fev, ww, wh);
+                    if (from_gamepad) front.held_key = SDLK_UNKNOWN;
+                }
                 if (!check_frontend && was_screen == TV_FRONT_GAME_OVER && front.screen == TV_FRONT_MAIN) {
                     tv_frontend_record_score(&front,
                         campaign_air + (int32_t)game_over_partial.air,

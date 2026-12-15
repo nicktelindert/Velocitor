@@ -870,6 +870,65 @@ static int save_load_screen(TvFrontend *f, SDL_Renderer *r, int width, int heigh
 /* Original pilot registration (GAME.EXE 0x4b750): the BRIEF cockpit frame
    with the rotating player ship in the upper monitor and the two prompts
    in the crisp 8x8 VGA font at x=62, y=148/156/164/172 in mixed case. */
+/* Sleek cockpit On-Screen Keyboard (OSK) for controller text entry on Pilot
+   Registration, Save Game description, and Top Ace Words of Wisdom. */
+static int draw_osk_overlay(const TvFrontend *f, SDL_Renderer *r,
+                            float x0, float y0, float sx, float sy,
+                            float panel_x, float panel_y)
+{
+    static const char *const upper_labels[4][10] = {
+        {"A","B","C","D","E","F","G","H","I","J"},
+        {"K","L","M","N","O","P","Q","R","S","T"},
+        {"U","V","W","X","Y","Z","0","1","2","3"},
+        {"4","5","6","7","8","9","-","SP","BS","OK"}
+    };
+    static const char *const lower_labels[4][10] = {
+        {"a","b","c","d","e","f","g","h","i","j"},
+        {"k","l","m","n","o","p","q","r","s","t"},
+        {"u","v","w","x","y","z","0","1","2","3"},
+        {"4","5","6","7","8","9","-","SP","BS","OK"}
+    };
+    const float panel_w = 204.0f, panel_h = 74.0f;
+    const float cell_w = 19.0f, cell_h = 13.0f;
+    const float grid_x = panel_x + 7.0f, grid_y = panel_y + 7.0f;
+    SDL_FRect bg = {x0 + panel_x * sx, y0 + panel_y * sy, panel_w * sx, panel_h * sy};
+    SDL_FRect border = {bg.x - sx, bg.y - sy, bg.w + 2.0f * sx, bg.h + 2.0f * sy};
+    if (!SDL_SetRenderScale(r, 1, 1)) return 0;
+    if (!SDL_SetRenderDrawColor(r, 140, 172, 140, 255) || !SDL_RenderFillRect(r, &border)) return 0;
+    if (!SDL_SetRenderDrawColor(r, 10, 16, 18, 240) || !SDL_RenderFillRect(r, &bg)) return 0;
+
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 10; ++col) {
+            const char *lbl = f->osk_lower ? lower_labels[row][col] : upper_labels[row][col];
+            int sel = (row == f->osk_row && col == f->osk_col);
+            float cx = grid_x + col * cell_w;
+            float cy = grid_y + row * cell_h;
+            if (sel) {
+                SDL_FRect hi = {x0 + (cx - 1.5f) * sx, y0 + (cy - 1.5f) * sy,
+                                (cell_w - 1.0f) * sx, (cell_h - 1.5f) * sy};
+                if (!SDL_SetRenderScale(r, 1, 1)
+                    || !SDL_SetRenderDrawColor(r, 226, 137, 65, 255)
+                    || !SDL_RenderFillRect(r, &hi))
+                    return 0;
+            }
+            float lw = vga_text_width(lbl);
+            float tx = cx + (cell_w - 2.0f - lw) * 0.5f;
+            SDL_Color ink = sel ? (SDL_Color){10, 12, 14, 255}
+                          : (row == 3 && col >= 7) ? orange : white;
+            if (!vga_text(r, x0, y0, sx, sy, tx, cy + 1.0f, lbl, ink)) return 0;
+        }
+    }
+    {
+        const char *hint = f->osk_lower
+            ? "A:TYPE X:DEL Y:ABC START:OK"
+            : "A:TYPE X:DEL Y:abc START:OK";
+        float hx = panel_x + (panel_w - vga_text_width(hint)) * 0.5f;
+        if (!vga_text(r, x0, y0, sx, sy, hx, panel_y + panel_h - 11.0f, hint, green))
+            return 0;
+    }
+    return 1;
+}
+
 static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
                         TvFrontendPreview preview, void *context)
 {
@@ -889,10 +948,10 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (!background(f, r, BRIEF, width, height, 1, aspect)) return 0;
     if (preview && !preview(context, r, f, ship_view)) return 0;
     snprintf(name, sizeof(name), "%s%s",
-             f->draft.name[0] ? f->draft.name : "John Doe",
+             f->draft.name[0] ? f->draft.name : (f->osk_open ? "" : "John Doe"),
              f->selection == 0 ? "_" : "");
     snprintf(callsign, sizeof(callsign), "%s%s",
-             f->draft.callsign[0] ? f->draft.callsign : "Ice Man",
+             f->draft.callsign[0] ? f->draft.callsign : (f->osk_open ? "" : "Ice Man"),
              f->selection == 1 ? "_" : "");
     items[0] = "Enter your name, pilot";
     items[1] = name;
@@ -903,6 +962,15 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
         SDL_Color color = ((i == 1 && f->selection == 0) || (i == 3 && f->selection == 1))
             ? white : (i == 0 || i == 2 ? green : dim_green);
         if (!vga_text(r, img_x, img_y, scale_x, scale_y, 62.0f, 148.0f + i * 8.0f, items[i], color))
+            goto done;
+    }
+    if (f->osk_open) {
+        if (!draw_osk_overlay(f, r, img_x, img_y, scale_x, scale_y, 58.0f, 26.0f))
+            goto done;
+    } else {
+        const char *hint = "X: ON-SCREEN KEYBOARD   A: ACCEPT";
+        float hx = (320.0f - vga_text_width(hint)) * 0.5f;
+        if (!vga_text(r, img_x, img_y, scale_x, scale_y, hx, 184.0f, hint, dim_green))
             goto done;
     }
     ok = 1;
