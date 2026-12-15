@@ -51,8 +51,15 @@ fail:
     return 0;
 }
 
+static int test_natural_ground(const char *name)
+{
+    if (!strncmp(name, "ART\\", 4)) name += 4;
+    return !strncmp(name, "MARK", 4);
+}
+
 int main(void)
 {
+    tv_terrain_set_ground_predicate(test_natural_ground);
     static const unsigned char level[] = "4\r\ninfo.txt\r\nmap.raw\r\nmap.clr\r\npal.act\r\nmap.tex\r\n";
     static const unsigned char list[] = "2\r\nmark0.raw\r\napanel1.raw\r\n";
     unsigned char map[65536] = {0}, tiles[65536] = {0};

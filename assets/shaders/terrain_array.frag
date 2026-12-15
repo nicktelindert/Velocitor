@@ -66,15 +66,17 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
 {
     float NdotV = dot(V, n);
     float dist_fade = smoothstep(22.0, 3.0, view_z);
-    float scale = 0.068 * dist_fade * smoothstep(0.15, 0.45, NdotV) * border_fade;
+    /* Fade POM cleanly at grazing angles and use offset-limited view tangent
+       so textures never warp/swim when skimming low over mountain crests. */
+    float scale = 0.042 * dist_fade * smoothstep(0.28, 0.68, NdotV) * border_fade;
     float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
     if (scale < 0.0005) {
         out_rel_h = start_h;
         return base_uv;
     }
-    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.30);
+    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.60);
     float edge = min(min(base_uv.x, 1.0 - base_uv.x), min(base_uv.y, 1.0 - base_uv.y));
-    float max_allowed = min(0.072, max(edge - 0.004, 0.0) * 0.78);
+    float max_allowed = min(0.042, max(edge - 0.004, 0.0) * 0.72);
     vec2 max_shift = -v_dir * scale;
     float shift_len = length(max_shift);
     if (shift_len > max_allowed && shift_len > 1e-6)

@@ -6,8 +6,8 @@
 #include <SDL3/SDL_main.h>
 #include "../src/TV/render/terrain_atlas.h"
 #include "../src/TV/render/flight_view.h"
-#include "../src/photex/render/ai_scale.h"
-#include "../src/photex/world/terrain.h"
+#include "../src/engine/render/ai_scale.h"
+#include "../src/engine/world/terrain.h"
 
 #include <math.h>
 #include <stdio.h>

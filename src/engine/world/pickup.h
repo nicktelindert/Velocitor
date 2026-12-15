@@ -15,11 +15,11 @@ typedef struct {
 
 typedef int (*TvPickupApply)(void *context, int type);
 
-int photex_pickups_load(const char *path, const char *level, size_t type_count, TvPickups *pickups);
+int engine_pickups_load(const char *path, const char *level, size_t type_count, TvPickups *pickups);
 void tv_pickups_free(TvPickups *pickups);
-int photex_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
+int engine_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
                                 const TvFlightCamera *player, int surface,
                                 TvPickupApply apply, void *context);
-int photex_pickups_insert(TvPickups *pickups, const TvPickup *pickup);
+int engine_pickups_insert(TvPickups *pickups, const TvPickup *pickup);
 
 #endif

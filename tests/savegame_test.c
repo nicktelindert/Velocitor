@@ -261,7 +261,32 @@ static int test_score_table_dos_format(const char *primary, const char *fallback
     CHECK(tv_scores_submit(&reloaded, "Beta", "Hawk", 5, 5, 2) == 1);
     CHECK(reloaded.entries[1].score == 8 && !strcmp(reloaded.entries[2].callsign, "Ice Man"));
     CHECK(tv_scores_submit(&reloaded, "Zero", "Newbie", 1, 0, 1) == -1);
-    remove(path);
+
+    /* Case-insensitive loading: uppercase SCORE.DAT and SAVE6.DAT copied from MS-DOS. */
+    {
+        char upper_score[1024], upper_save[1024], resolved[1024];
+        snprintf(upper_score, sizeof(upper_score), "%s/SCORE.DAT", primary);
+        CHECK(rename(path, upper_score) == 0);
+        TvScoreTable from_upper;
+        tv_scores_load(primary, fallback, &from_upper);
+        CHECK(!strcmp(from_upper.wisdom, "Fly fast!"));
+        CHECK(!strcmp(from_upper.entries[0].callsign, "Viper") && from_upper.entries[0].score == 17);
+        remove(upper_score);
+
+        unsigned char dummy_hdr[TV_SAVE_HEADER_SIZE];
+        memset(dummy_hdr, 0, sizeof(dummy_hdr));
+        strcpy((char *)(dummy_hdr + 0x28), "DOS Upper");
+        snprintf(upper_save, sizeof(upper_save), "%s/SAVE6.DAT", primary);
+        FILE *sfp = fopen(upper_save, "wb");
+        CHECK(sfp != NULL);
+        CHECK(fwrite(dummy_hdr, 1, sizeof(dummy_hdr), sfp) == sizeof(dummy_hdr));
+        fclose(sfp);
+        CHECK(tv_savegame_resolve_read(primary, fallback, 6, resolved, sizeof(resolved)));
+        TvSaveSlotInfo info;
+        CHECK(tv_savegame_read_header(resolved, &info) && !strcmp(info.description, "DOS Upper"));
+        CHECK(tv_savegame_delete(primary, fallback, 6));
+        CHECK(!tv_savegame_resolve_read(primary, fallback, 6, resolved, sizeof(resolved)));
+    }
     return 0;
 }
 

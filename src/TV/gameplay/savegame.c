@@ -50,7 +50,9 @@ enum {
 };
 
 static const double TWO_PI = 6.28318530717958647692;
-static const char *const vox_names[3] = {"share.vox", "retail1.vox", "retail2.vox"};
+static const char *const vox_names[TV_CAMPAIGN_MAX_EPISODES] = {
+    "share.vox", "retail1.vox", "retail2.vox", "geiger.vox"
+};
 
 static int32_t read_le32(const unsigned char *p)
 {
@@ -98,6 +100,7 @@ static size_t episode_from_vox(const char *vox)
     base = base ? base + 1 : vox;
     if (!SDL_strcasecmp(base, "retail1.vox")) return 1;
     if (!SDL_strcasecmp(base, "retail2.vox")) return 2;
+    if (!SDL_strcasecmp(base, "geiger.vox")) return TV_CAMPAIGN_HIDDEN_EPISODE;
     return 0;
 }
 
@@ -213,26 +216,65 @@ static int file_exists_and_valid_size(const char *path)
     return ok;
 }
 
+typedef struct {
+    const char *target_name;
+    char found_name[128];
+} CiMatchCtx;
+
+static SDL_EnumerationResult SDLCALL ci_match_cb(void *userdata, const char *dirname, const char *fname)
+{
+    CiMatchCtx *ctx = userdata;
+    (void)dirname;
+    if (SDL_strcasecmp(fname, ctx->target_name) == 0) {
+        SDL_strlcpy(ctx->found_name, fname, sizeof(ctx->found_name));
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static int resolve_slot_in_dir(const char *dir, int slot, char *out, size_t out_size)
+{
+    char target[32], candidate[1024];
+    size_t len;
+    int sep;
+    if (!dir || !dir[0]) return 0;
+    len = strlen(dir);
+    sep = dir[len - 1] == '/' || dir[len - 1] == '\\';
+
+    /* Fast path: lowercase save%d.dat, then uppercase SAVE%d.DAT. */
+    SDL_snprintf(target, sizeof(target), "save%d.dat", slot);
+    SDL_snprintf(candidate, sizeof(candidate), "%s%s%s", dir, sep ? "" : "/", target);
+    if (file_exists_and_valid_size(candidate)) {
+        SDL_strlcpy(out, candidate, out_size);
+        return 1;
+    }
+    SDL_snprintf(candidate, sizeof(candidate), "%s%sSAVE%d.DAT", dir, sep ? "" : "/", slot);
+    if (file_exists_and_valid_size(candidate)) {
+        SDL_strlcpy(out, candidate, out_size);
+        return 1;
+    }
+    /* Fallback: scan directory for any mixed-case variant (e.g. Save0.Dat). */
+    CiMatchCtx ctx = {target, ""};
+    SDL_EnumerateDirectory(dir, ci_match_cb, &ctx);
+    if (ctx.found_name[0]) {
+        SDL_snprintf(candidate, sizeof(candidate), "%s%s%s", dir, sep ? "" : "/", ctx.found_name);
+        if (file_exists_and_valid_size(candidate)) {
+            SDL_strlcpy(out, candidate, out_size);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int tv_savegame_resolve_read(const char *primary_dir, const char *fallback_dir,
                              int slot, char *out, size_t out_size)
 {
-    char candidate[1024];
     if (slot < 0 || slot >= TV_SAVE_SLOTS || !out || !out_size) return 0;
-    if (primary_dir && primary_dir[0]) {
-        tv_savegame_slot_path(primary_dir, slot, candidate, sizeof(candidate));
-        if (file_exists_and_valid_size(candidate)) {
-            SDL_strlcpy(out, candidate, out_size);
-            return 1;
-        }
-    }
+    if (resolve_slot_in_dir(primary_dir, slot, out, out_size)) return 1;
     if (fallback_dir && fallback_dir[0]
-        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)) {
-        tv_savegame_slot_path(fallback_dir, slot, candidate, sizeof(candidate));
-        if (file_exists_and_valid_size(candidate)) {
-            SDL_strlcpy(out, candidate, out_size);
-            return 1;
-        }
-    }
+        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)
+        && resolve_slot_in_dir(fallback_dir, slot, out, out_size))
+        return 1;
     out[0] = '\0';
     return 0;
 }
@@ -279,20 +321,29 @@ void tv_savegame_list(const char *primary_dir, const char *fallback_dir,
     }
 }
 
-int tv_savegame_delete(const char *primary_dir, const char *fallback_dir, int slot)
+static int delete_slot_in_dir(const char *dir, int slot)
 {
     char path[1024];
     int removed = 0;
+    if (!dir || !dir[0]) return 0;
+    tv_savegame_slot_path(dir, slot, path, sizeof(path));
+    if (remove(path) == 0) removed = 1;
+    while (resolve_slot_in_dir(dir, slot, path, sizeof(path))) {
+        if (remove(path) == 0) removed = 1;
+        else break;
+    }
+    return removed;
+}
+
+int tv_savegame_delete(const char *primary_dir, const char *fallback_dir, int slot)
+{
+    int removed = 0;
     if (slot < 0 || slot >= TV_SAVE_SLOTS) return 0;
-    if (primary_dir && primary_dir[0]) {
-        tv_savegame_slot_path(primary_dir, slot, path, sizeof(path));
-        if (remove(path) == 0) removed = 1;
-    }
+    if (delete_slot_in_dir(primary_dir, slot)) removed = 1;
     if (fallback_dir && fallback_dir[0]
-        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)) {
-        tv_savegame_slot_path(fallback_dir, slot, path, sizeof(path));
-        if (remove(path) == 0) removed = 1;
-    }
+        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)
+        && delete_slot_in_dir(fallback_dir, slot))
+        removed = 1;
     return removed;
 }
 
@@ -314,7 +365,7 @@ int tv_savegame_write_file(const char *path, const TvSaveState *state)
     write_cstr(buf + OFF_HEADER_DESC, 20, state->info.description);
     write_cstr(buf + OFF_HEADER_VOX, 40,
                state->info.vox_file[0] ? state->info.vox_file
-               : vox_names[state->info.episode < 3 ? state->info.episode : 0]);
+               : vox_names[state->info.episode < TV_CAMPAIGN_MAX_EPISODES ? state->info.episode : 0]);
     write_le32(buf + OFF_HEADER_LEVEL, state->info.level_index);
     write_le32(buf + OFF_HEADER_PLANET, state->info.planet);
     write_le32(buf + OFF_HEADER_STAGE, state->info.stage);
@@ -583,7 +634,7 @@ void tv_savegame_capture(TvSaveState *state, const TvCampaign *campaign,
     SDL_strlcpy(state->info.description, description ? description : "",
                 sizeof(state->info.description));
     if (campaign) {
-        state->info.episode = campaign->episode < 3 ? campaign->episode : 0;
+        state->info.episode = campaign->episode < TV_CAMPAIGN_MAX_EPISODES ? campaign->episode : 0;
         state->info.level_index = (int32_t)campaign->level;
     }
     SDL_strlcpy(state->info.vox_file, vox_names[state->info.episode], sizeof(state->info.vox_file));
@@ -825,7 +876,7 @@ int tv_savegame_apply(const TvSaveState *state, TvFlightCamera *camera,
                 .type = s->type,
                 .active = s->active != 0
             };
-            if (!photex_pickups_insert(pickups, &p)) return 0;
+            if (!engine_pickups_insert(pickups, &p)) return 0;
         }
     }
 

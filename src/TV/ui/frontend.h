@@ -81,6 +81,7 @@ typedef struct {
        1 = wide (the widescreen atlas HUD). */
     int hud_mode;
     int has_next;
+    int has_hidden_episode;
     char level_name[64], briefing_file[64];
     char version[32];
     char load_error[64];

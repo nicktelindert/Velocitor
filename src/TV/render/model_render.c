@@ -987,6 +987,28 @@ int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const ch
     if (!tv_model_load(model_path, model_pod, name, &scene->briefing)) {
         fprintf(stderr, "Cannot load briefing model: %s\n", name); goto done;
     }
+    /* Replace globe.bin's split-hemisphere UVs with seamless spherical UVs
+       (mirrored longitude |atan2|/pi stays in [0, 1] with zero vertical or
+       equator seam even under CLAMP_TO_EDGE sampling). */
+    if (SDL_strcasecmp(name, "globe.bin") == 0) {
+        const double pi = 3.14159265358979323846;
+        for (i = 0; i < scene->briefing.face_count; ++i) {
+            TvModelFace *face = &scene->briefing.faces[i];
+            if (!face->textured || face->corner_count == 0) continue;
+            for (size_t k = 0; k < face->corner_count; ++k) {
+                const TvModelVertex *v = &scene->briefing.vertices[face->corners[k].vertex];
+                double r = sqrt((double)v->x * v->x + (double)v->y * v->y + (double)v->z * v->z);
+                double ny = r > 1e-6 ? (double)v->y / r : 0.0;
+                double u, tv;
+                if (ny < -1.0) ny = -1.0;
+                if (ny > 1.0) ny = 1.0;
+                u = fabs(atan2((double)v->x, (double)v->z)) / pi;
+                tv = 0.5 - asin(ny) / pi;
+                face->corners[k].u = (int32_t)llround(u * 16777216.0);
+                face->corners[k].v = (int32_t)llround(tv * 16777216.0);
+            }
+        }
+    }
     for (i = 0; i < scene->briefing.face_count; ++i) {
         TvModelFace *face = &scene->briefing.faces[i];
         if (!face->textured) continue;

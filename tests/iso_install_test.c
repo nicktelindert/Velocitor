@@ -5,7 +5,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "../../src/TV/install.h"
-#include "../../src/photex/resources/iso9660.h"
+#include "../../src/engine/resources/iso9660.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,30 +156,16 @@ int main(void)
         tv_iso_close(iso);
     }
 
-    /* --- The data presence: an empty root, then the markers. --- */
+    /* --- 1. ISO extraction into data_root via tv_install_from_iso --- */
     {
         char data_root[1024], marker[1024];
-        SDL_IOStream *out;
-        /* The data root redirects into the scratch directory, so the flow
-           installs there instead of the player's real data directory. */
-        snprintf(data_root, sizeof(data_root), "%s/data", work);
+        snprintf(data_root, sizeof(data_root), "%s/data-iso", work);
         CHECK(SDL_CreateDirectory(data_root));
         setenv("TV_DATA_OVERRIDE", data_root, 1);
         CHECK(!tv_install_data_at(data_root));
-        /* The install flow prompts on stdin; feed it the ISO path and a
-           blank line so the loop ends after the one install. */
-        snprintf(marker, sizeof(marker), "%s/install-input", work);
-        out = SDL_IOFromFile(marker, "wb");
-        CHECK(out);
-        {
-            char input[1024];
-            int length = snprintf(input, sizeof(input), "1\n%s\n\n", directory);
-            CHECK(SDL_WriteIO(out, input, (size_t)length) == (size_t)length);
-        }
-        CHECK(SDL_CloseIO(out));
-        CHECK(freopen(marker, "r", stdin));
-        CHECK(tv_install_run(NULL));
+        CHECK(tv_install_from_iso(directory, data_root));
         CHECK(tv_install_data_at(data_root));
+        CHECK(tv_install_data_present());
         snprintf(marker, sizeof(marker), "%s/CDROM.POD", data_root);
         io = SDL_IOFromFile(marker, "rb");
         CHECK(io);
@@ -192,6 +178,97 @@ int main(void)
         CHECK(SDL_CloseIO(io));
     }
 
-    puts("ISO reader, TVINST extraction and folder install checks passed.");
+    /* --- 2. Recursive folder install (nested lowercase DOS + VOX + TVI) --- */
+    {
+        char src_root[1024], nested[1024], nested_tvi[1024], file_path[1024], dst[1024];
+        SDL_PathInfo info;
+        snprintf(src_root, sizeof(src_root), "%s/dos-parent", work);
+        snprintf(nested, sizeof(nested), "%s/Games/TV", src_root);
+        snprintf(nested_tvi, sizeof(nested_tvi), "%s/tvi", nested);
+        snprintf(dst, sizeof(dst), "%s/data-dos", work);
+        CHECK(SDL_CreateDirectory(nested_tvi));
+        snprintf(file_path, sizeof(file_path), "%s/cdrom.pod", nested);
+        io = SDL_IOFromFile(file_path, "wb"); CHECK(io && SDL_WriteIO(io, "CDROM", 5) == 5 && SDL_CloseIO(io));
+        snprintf(file_path, sizeof(file_path), "%s/startup.pod", nested);
+        io = SDL_IOFromFile(file_path, "wb"); CHECK(io && SDL_WriteIO(io, "START", 5) == 5 && SDL_CloseIO(io));
+        snprintf(file_path, sizeof(file_path), "%s/geiger.vox", nested);
+        io = SDL_IOFromFile(file_path, "wb"); CHECK(io && SDL_WriteIO(io, "VOX", 3) == 3 && SDL_CloseIO(io));
+        snprintf(file_path, sizeof(file_path), "%s/lvar.tvi", nested_tvi);
+        io = SDL_IOFromFile(file_path, "wb"); CHECK(io && SDL_WriteIO(io, "TVI", 3) == 3 && SDL_CloseIO(io));
+
+        CHECK(tv_install_from_folder(src_root, dst));
+        CHECK(tv_install_data_at(dst));
+        snprintf(file_path, sizeof(file_path), "%s/GEIGER.VOX", dst);
+        CHECK(SDL_GetPathInfo(file_path, &info) && info.type == SDL_PATHTYPE_FILE);
+        snprintf(file_path, sizeof(file_path), "%s/TVI/LVAR.TVI", dst);
+        CHECK(SDL_GetPathInfo(file_path, &info) && info.type == SDL_PATHTYPE_FILE);
+    }
+
+    /* --- 3. Recursive Boosted Edition POD5 (COMMON.POD) extraction --- */
+    {
+        char src_root[1024], nested[1024], pod5_path[1024], dst[1024], check_path[1024];
+        SDL_PathInfo info;
+        unsigned char hdr[288];
+        static const char *names[4] = {
+            "data\\cdrom.pod", "data\\startup.pod", "data\\geiger.vox", "data\\lvar.tvi"
+        };
+        static const char *payloads[4] = { "BOOSTCD", "BOOSTST", "VOX!", "TVI!" };
+        char names_blob[256];
+        Uint32 name_offs[4], data_offs[4], data_sizes[4];
+        size_t npos = 0, dpos = 288;
+
+        for (int k = 0; k < 4; ++k) {
+            name_offs[k] = (Uint32)npos;
+            size_t len = strlen(names[k]) + 1;
+            memcpy(names_blob + npos, names[k], len);
+            npos += len;
+            data_offs[k] = (Uint32)dpos;
+            data_sizes[k] = (Uint32)strlen(payloads[k]);
+            dpos += data_sizes[k];
+        }
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "POD5", 4);
+        {
+            Uint32 cnt = 4, dir_off = (Uint32)dpos, names_sz = (Uint32)npos;
+            memcpy(hdr + 88, &cnt, 4);
+            memcpy(hdr + 264, &dir_off, 4);
+            memcpy(hdr + 272, &names_sz, 4);
+        }
+
+        snprintf(src_root, sizeof(src_root), "%s/boosted-parent", work);
+        snprintf(nested, sizeof(nested), "%s/Steam/TVBoosted", src_root);
+        snprintf(dst, sizeof(dst), "%s/data-boosted", work);
+        CHECK(SDL_CreateDirectory(nested));
+        snprintf(pod5_path, sizeof(pod5_path), "%s/common.pod", nested);
+        io = SDL_IOFromFile(pod5_path, "wb");
+        CHECK(io);
+        CHECK(SDL_WriteIO(io, hdr, sizeof(hdr)) == sizeof(hdr));
+        for (int k = 0; k < 4; ++k)
+            CHECK(SDL_WriteIO(io, payloads[k], data_sizes[k]) == data_sizes[k]);
+        for (int k = 0; k < 4; ++k) {
+            Uint32 rec[7] = { name_offs[k], data_sizes[k], data_offs[k], data_sizes[k], 0, 0, 0 };
+            CHECK(SDL_WriteIO(io, rec, sizeof(rec)) == sizeof(rec));
+        }
+        CHECK(SDL_WriteIO(io, names_blob, npos) == npos);
+        CHECK(SDL_CloseIO(io));
+
+        CHECK(tv_install_from_folder(src_root, dst));
+        CHECK(tv_install_data_at(dst));
+        snprintf(check_path, sizeof(check_path), "%s/GEIGER.VOX", dst);
+        CHECK(SDL_GetPathInfo(check_path, &info) && info.type == SDL_PATHTYPE_FILE);
+        snprintf(check_path, sizeof(check_path), "%s/TVI/LVAR.TVI", dst);
+        CHECK(SDL_GetPathInfo(check_path, &info) && info.type == SDL_PATHTYPE_FILE);
+    }
+
+    /* --- 4. Empty folder cleanly rejected --- */
+    {
+        char empty_src[1024], empty_dst[1024];
+        snprintf(empty_src, sizeof(empty_src), "%s/empty-src", work);
+        snprintf(empty_dst, sizeof(empty_dst), "%s/empty-dst", work);
+        CHECK(SDL_CreateDirectory(empty_src));
+        CHECK(!tv_install_from_folder(empty_src, empty_dst));
+    }
+
+    puts("ISO reader, recursive DOS/Boosted folder install checks passed.");
     return 0;
 }

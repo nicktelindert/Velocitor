@@ -647,44 +647,69 @@ static int monitor_line_centered(TvFrontend *f, SDL_Renderer *r, int width, int 
     return label(r, x, y0 + y * sy, scale * sx, text, color);
 }
 
-/* Options CONTROLS and the in-flight F1 screen: the current key bindings
-   listed in the cockpit monitor, styled after the original customize list
-   but showing this port's actual bindings. */
+/* Options CONTROLS and the in-flight F1 screen: two-column layout showing
+   both keyboard bindings and the Xbox controller layout in crisp 8x8 VGA
+   text inside the SAVESC.RAW cockpit monitor. */
 static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    static const char *const lines[] = {
-        "UP : UP",
-        "DOWN : DOWN",
-        "LEFT : LEFT",
-        "RIGHT : RIGHT",
-        "FIRE : SPACE",
-        "AFTERBURNER : ALT",
-        "THROTTLE UP : W",
-        "THROTTLE DOWN : S",
-        "SELECT WEAPON : 1 - 7",
-        "CAMERA / CROSSHAIR : C / X",
-        "SAVE / LOAD / QUICK : F2 / F3 / F6"};
-    const int count = (int)(sizeof(lines) / sizeof(*lines));
-    const float scale = .34f, gap = (FONT_HEIGHT + 6) * scale;
-    float y;
+    static const char *const kb_lines[] = {
+        "STEER: ARROWS",
+        "FIRE: SPACE",
+        "AFTERBURN: ALT",
+        "THROTTLE: W / S",
+        "WEAPONS: 1 - 7",
+        "CAM/SIGHT: C / X",
+        "SAVE: F2/F3/F6",
+        "PAUSE/HELP: ESC/F1"
+    };
+    static const char *const pad_lines[] = {
+        "STEER: L-STICK",
+        "FIRE: RT / A",
+        "AFTERBURN: LT / B",
+        "THROTTLE: R-STK/DPAD",
+        "WEAPONS: LB / RB",
+        "CAM/SIGHT: Y / X",
+        "MENU: A / B",
+        "PAUSE/HELP: STR/VIEW"
+    };
+    const int count = (int)(sizeof(kb_lines) / sizeof(*kb_lines));
+    const float col_kb = TV_MONITOR_X + 6.0f;
+    const float col_pad = TV_MONITOR_X + 138.0f;
+    const float header_y = TV_MONITOR_Y + 18.0f;
+    const float row_top = TV_MONITOR_Y + 34.0f;
+    const float row_gap = 10.0f;
+    float sx, sy, x0, y0;
     int i, ok = 1;
     if (!monitor_screen(f, r, width, height)) return 0;
-    y = TV_MONITOR_Y + (TV_MONITOR_H - count * gap) / 2;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    ok = vga_text(r, x0, y0, sx, sy, col_kb, header_y, "KEYBOARD", orange)
+      && vga_text(r, x0, y0, sx, sy, col_pad, header_y, "XBOX CONTROLLER", orange);
     for (i = 0; ok && i < count; ++i) {
-        ok = monitor_line_centered(f, r, width, height, y, scale, lines[i], white);
-        y += gap;
+        float y = row_top + i * row_gap;
+        ok = vga_text(r, x0, y0, sx, sy, col_kb, y, kb_lines[i], white)
+          && vga_text(r, x0, y0, sx, sy, col_pad, y, pad_lines[i], green);
     }
+    if (ok) {
+        const char *hint = "PRESS ANY KEY OR B TO CLOSE";
+        float hx = TV_MONITOR_X + (TV_MONITOR_W - vga_text_width(hint)) * 0.5f;
+        ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 14.0f, hint, dim_green);
+    }
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
     return ok;
 }
 
 /* One credits line centred in the 320x200 overlay space; a name^call-sign
    pair renders in the two columns of the original beta tester list. */
-static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const char *text)
+static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y,
+                        const char *text, SDL_Color color)
 {
     const float scale = .4f;
     char name[64];
     const char *callsign = strchr(text, '^');
     size_t length = callsign ? (size_t)(callsign - text) : strlen(text);
+    if (!text[0]) return 1;
     if (length >= sizeof(name)) length = sizeof(name) - 1;
     memcpy(name, text, length);
     name[length] = '\0';
@@ -692,8 +717,8 @@ static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const
         /* The two columns of the original beta tester list: the names start
            at x=20, the call signs at x=190; each column shrinks to fit. */
         int name_width = 0, sign_width = 0;
-        SDL_Texture *left = menu_line(f, r, name, 0, white, &name_width);
-        SDL_Texture *right = menu_line(f, r, callsign + 1, 0, white, &sign_width);
+        SDL_Texture *left = menu_line(f, r, name, 0, color, &name_width);
+        SDL_Texture *right = menu_line(f, r, callsign + 1, 0, color, &sign_width);
         if (left && right) {
             float name_fit = fminf(scale, 160.f / name_width);
             float sign_fit = fminf(scale, 110.f / sign_width);
@@ -702,23 +727,24 @@ static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const
                 && SDL_RenderTexture(r, right, NULL, &(SDL_FRect){
                        x0 + 190, y, sign_width * sign_fit, (FONT_HEIGHT + 2) * sign_fit});
         }
-        return label(r, x0 + 20, y, scale * 3, name, white)
-            && label(r, x0 + 190, y, scale * 3, callsign + 1, white);
+        return label(r, x0 + 20, y, scale * 3, name, color)
+            && label(r, x0 + 190, y, scale * 3, callsign + 1, color);
     }
     {
         int width = 0;
-        SDL_Texture *line = menu_line(f, r, name, 0, white, &width);
+        SDL_Texture *line = menu_line(f, r, name, 0, color, &width);
         if (line) {
             float fit = fminf(scale, 312.f / width);
             return SDL_RenderTexture(r, line, NULL, &(SDL_FRect){
                 x0 + (320 - width * fit) / 2, y, width * fit, (FONT_HEIGHT + 2) * fit});
         }
-        return label(r, x0 + (320 - strlen(name) * 7 * scale * 3) / 2, y, scale * 3, name, white);
+        return label(r, x0 + (320 - strlen(name) * 7 * scale * 3) / 2, y, scale * 3, name, color);
     }
 }
 
 /* The original credits: the GAME.EXE text scrolls over the CREDITS.RAW
-   artwork, like the 1995 front end. */
+   artwork, like the 1995 front end, using amber-gold for section headings
+   and white for names. */
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     const float gap = TV_CREDITS_LINE_GAP;
@@ -732,8 +758,12 @@ static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height
     for (i = 0; ok && i < tv_credits_line_count; ++i) {
         float y = y0 + 200 - scroll + i * gap;
         if (y > y0 + 200) break;
-        if (y + (FONT_HEIGHT + 2) * .4f > y0)
-            ok = credits_line(f, r, x0, y, tv_credits_lines[i]);
+        if (y + (FONT_HEIGHT + 2) * .4f > y0) {
+            int is_header = (i == 0)
+                || (i > 0 && tv_credits_lines[i - 1][0] == '\0')
+                || (strcmp(tv_credits_lines[i], "Test Pilot^Call Sign") == 0);
+            ok = credits_line(f, r, x0, y, tv_credits_lines[i], is_header ? orange : white);
+        }
     }
     if (!SDL_SetRenderClipRect(r, NULL)) ok = 0;
     return overlay_end(r, ok);
@@ -858,8 +888,11 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (!SDL_SetRenderScale(r, 1, 1)) return 0;
     if (!background(f, r, BRIEF, width, height, 1, aspect)) return 0;
     if (preview && !preview(context, r, f, ship_view)) return 0;
-    snprintf(name, sizeof(name), "%s%s", f->draft.name, f->selection == 0 ? "_" : "");
-    snprintf(callsign, sizeof(callsign), "%s%s", f->draft.callsign,
+    snprintf(name, sizeof(name), "%s%s",
+             f->draft.name[0] ? f->draft.name : "John Doe",
+             f->selection == 0 ? "_" : "");
+    snprintf(callsign, sizeof(callsign), "%s%s",
+             f->draft.callsign[0] ? f->draft.callsign : "Ice Man",
              f->selection == 1 ? "_" : "");
     items[0] = "Enter your name, pilot";
     items[1] = name;
@@ -939,11 +972,15 @@ static int credits_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 static int cockpit_select_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     static const char *const episodes[] = {"Episode One: Tactical Strike",
-        "Episode Two: Heavy Fire", "Episode Three: The Mad God"};
+        "Episode Two: Heavy Fire", "Episode Three: The Mad God", "Hidden Planet"};
     static const char *const difficulty_names[] = {"Easy", "Normal", "Hard", "Terminal"};
+    int ep_count = (f->has_hidden_episode
+        && SDL_strcasecmp(f->profile.name, "Terminal") == 0
+        && (SDL_strcasecmp(f->profile.callsign, "Velocity") == 0
+            || SDL_strcasecmp(f->profile.callsign, "Reality") == 0)) ? 4 : 3;
     if (!monitor_screen(f, r, width, height)) return 0;
     if (f->screen == TV_FRONT_EPISODES)
-        return cockpit_menu(f, r, width, height, "Select Mission", episodes, 3);
+        return cockpit_menu(f, r, width, height, "Select Mission", episodes, ep_count);
     return cockpit_menu(f, r, width, height, "Select Difficulty Level", difficulty_names, 4);
 }
 
@@ -1022,7 +1059,10 @@ static int menu_content(const TvFrontend *f, char option[12][96], const char *it
         if (!entry) return 0;
         *title = "Level Selection";
         *hint = "Left / Right or Enter: Change Selection";
-        snprintf(option[0], sizeof(option[0]), "Episode: %zu / 3", f->selected_episode + 1);
+        if (f->selected_episode == TV_CAMPAIGN_HIDDEN_EPISODE)
+            snprintf(option[0], sizeof(option[0]), "Episode: Hidden Planet");
+        else
+            snprintf(option[0], sizeof(option[0]), "Episode: %zu / 3", f->selected_episode + 1);
         snprintf(option[1], sizeof(option[1]), "Level: %s", entry->level_name);
         items[0] = option[0]; items[1] = option[1];
         items[2] = "Start Level"; items[3] = "Back";
