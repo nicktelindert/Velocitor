@@ -343,12 +343,54 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 0);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_CONTROLS);
-    key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_editable == 1 && f.controls_tab == 0);
+    /* Rebind Pitch Up (row 0) from UP to I, and verify listening cancels on ESC. */
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.controls_listening == 1);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.controls_listening == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.controls_listening == 1);
+    {
+        SDL_Event ev = {.type = SDL_EVENT_KEY_DOWN};
+        ev.key.key = SDLK_I;
+        ev.key.scancode = SDL_SCANCODE_I;
+        f.held_key = SDLK_UNKNOWN;
+        CHECK(tv_frontend_event(&f, &ev, 1280, 720) == TV_FRONT_SETTINGS);
+        f.held_key = SDLK_UNKNOWN;
+    }
+    CHECK(f.controls_listening == 0 && f.controls.keys[TV_ACT_PITCH_UP] == SDL_SCANCODE_I);
+    /* Switch to Controller tab, rebind Fire (row 0) from RT to A, and test trigger LT. */
+    key(&f, SDLK_RIGHT);
+    CHECK(f.controls_tab == 1 && f.selection == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.controls_listening == 1);
+    {
+        TvFrontendAction act = TV_FRONT_NONE;
+        CHECK(tv_frontend_controls_gamepad_button(&f, SDL_GAMEPAD_BUTTON_SOUTH, &act) == 1);
+        CHECK(act == TV_FRONT_SETTINGS && f.controls_listening == 0);
+        CHECK(f.controls.pad[TV_ACT_FIRE] == SDL_GAMEPAD_BUTTON_SOUTH);
+    }
+    /* Toggle Invert Pitch on Controller tab (row TV_PAD_ACTION_COUNT). */
+    f.selection = TV_PAD_ACTION_COUNT;
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.controls.invert_pitch == 1);
+    /* Verify controls.cfg persistence round-trip. */
+    {
+        TvControlBindings loaded;
+        CHECK(tv_controls_save("/tmp/velocitor_ctrl_test", &f.controls));
+        CHECK(tv_controls_load("/tmp/velocitor_ctrl_test", &loaded));
+        CHECK(loaded.keys[TV_ACT_PITCH_UP] == SDL_SCANCODE_I);
+        CHECK(loaded.pad[TV_ACT_FIRE] == SDL_GAMEPAD_BUTTON_SOUTH);
+        CHECK(loaded.invert_pitch == 1);
+    }
+    /* Reset Defaults row restores original bindings. */
+    f.selection = TV_PAD_ACTION_COUNT + 1;
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS);
+    CHECK(f.controls.keys[TV_ACT_PITCH_UP] == SDL_SCANCODE_UP);
+    CHECK(f.controls.pad[TV_ACT_FIRE] == TV_PAD_RT);
+    CHECK(f.controls.invert_pitch == 0);
+    /* ESC returns to Options on Controls row (10). */
+    key(&f, SDLK_ESCAPE);
     CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 10);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
-    CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);
+    CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS && f.controls_editable == 0);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 0);
     key(&f, SDLK_ESCAPE);

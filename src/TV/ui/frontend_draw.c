@@ -647,32 +647,116 @@ static int monitor_line_centered(TvFrontend *f, SDL_Renderer *r, int width, int 
     return label(r, x, y0 + y * sy, scale * sx, text, color);
 }
 
-/* Options CONTROLS and the in-flight F1 screen: two-column layout showing
-   both keyboard bindings and the Xbox controller layout in crisp 8x8 VGA
-   text inside the SAVESC.RAW cockpit monitor. */
+/* Options CONTROLS (interactive remapping) and the in-flight F1 screen
+   (quick reference): crisp 8x8 VGA text inside the SAVESC.RAW cockpit monitor. */
+static int controls_screen_editor(TvFrontend *f, SDL_Renderer *r,
+                                  float x0, float y0, float sx, float sy)
+{
+    const TvControlBindings *cb = &f->controls;
+    const int is_pad = f->controls_tab != 0;
+    const int action_rows = is_pad ? TV_PAD_ACTION_COUNT : TV_ACT_COUNT;
+    const int total_rows = action_rows + 2; /* + Invert Pitch + Reset Defaults */
+    const int visible_rows = is_pad ? 8 : 9;
+    const float tab_y = TV_MONITOR_Y + 7.0f;
+    const float row_top = TV_MONITOR_Y + (is_pad ? 28.0f : 20.0f);
+    const float row_gap = 9.0f;
+    const float col_label = TV_MONITOR_X + 10.0f;
+    const float col_val = TV_MONITOR_X + 148.0f;
+    int start = 0, i, ok = 1;
+    if (f->selection >= visible_rows)
+        start = f->selection - visible_rows + 1;
+    if (start > total_rows - visible_rows)
+        start = total_rows - visible_rows;
+    if (start < 0) start = 0;
+
+    /* Tab bar: [KEYBOARD]  [XBOX CONTROLLER] */
+    {
+        const float kb_x = TV_MONITOR_X + 10.0f, kb_w = 88.0f;
+        const float pad_x = TV_MONITOR_X + 108.0f, pad_w = 132.0f;
+        float ax = is_pad ? pad_x : kb_x, aw = is_pad ? pad_w : kb_w;
+        SDL_FRect tab_rect = {x0 + ax * sx, y0 + (tab_y - 1.5f) * sy, aw * sx, 9.5f * sy};
+        if (!SDL_SetRenderScale(r, 1, 1)
+            || !SDL_SetRenderDrawColor(r, 190, 105, 30, 110)
+            || !SDL_RenderFillRect(r, &tab_rect))
+            return 0;
+        ok = vga_text(r, x0, y0, sx, sy, kb_x + 4.0f, tab_y,
+                      is_pad ? " KEYBOARD " : "[KEYBOARD]", is_pad ? dim_green : white)
+          && vga_text(r, x0, y0, sx, sy, pad_x + 4.0f, tab_y,
+                      is_pad ? "[XBOX CONTROLLER]" : " XBOX CONTROLLER ", is_pad ? white : dim_green);
+    }
+    if (ok && is_pad) {
+        ok = vga_text(r, x0, y0, sx, sy, col_label, TV_MONITOR_Y + 18.5f,
+                      "STEER: L-STK   THROTTLE: R-STK/DPAD", dim_green);
+    }
+
+    /* Action rows + Invert Pitch + Reset Defaults. */
+    for (i = 0; ok && i < visible_rows && start + i < total_rows; ++i) {
+        int idx = start + i;
+        int selected = idx == f->selection;
+        float y = row_top + i * row_gap;
+        char val[32];
+        const char *lbl;
+        SDL_Color lbl_col = selected ? white : green;
+        SDL_Color val_col = selected ? orange : white;
+
+        if (idx < action_rows) {
+            TvControlAction act = (TvControlAction)(is_pad ? TV_PAD_ACTION_FIRST + idx : idx);
+            lbl = tv_controls_action_label(act);
+            if (selected && f->controls_listening) {
+                int blink = ((int)(f->time * 4.0)) & 1;
+                SDL_strlcpy(val, is_pad ? "<PRESS BTN>" : "<PRESS KEY>", sizeof(val));
+                val_col = blink ? white : orange;
+            } else if (is_pad) {
+                tv_controls_pad_name(cb->pad[act], val, sizeof(val));
+            } else {
+                tv_controls_key_name(cb->keys[act], val, sizeof(val));
+            }
+        } else if (idx == action_rows) {
+            lbl = "INVERT PITCH";
+            SDL_strlcpy(val, cb->invert_pitch ? "ON" : "OFF", sizeof(val));
+        } else {
+            lbl = "RESET DEFAULTS";
+            val[0] = '\0';
+            lbl_col = selected ? white : orange;
+        }
+
+        if (selected) {
+            SDL_FRect bar = {x0 + (TV_MONITOR_X + 5.0f) * sx, y0 + (y - 1.0f) * sy,
+                             (TV_MONITOR_W - 14.0f) * sx, 8.5f * sy};
+            if (!SDL_SetRenderScale(r, 1, 1)
+                || !SDL_SetRenderDrawColor(r, 180, 95, 25, 110)
+                || !SDL_RenderFillRect(r, &bar))
+                return 0;
+            ok = vga_text(r, x0, y0, sx, sy, TV_MONITOR_X + 4.0f, y, ">", orange);
+        }
+        if (ok) ok = vga_text(r, x0, y0, sx, sy, col_label, y, lbl, lbl_col);
+        if (ok && val[0]) ok = vga_text(r, x0, y0, sx, sy, col_val, y, val, val_col);
+    }
+
+    /* Scroll indicators when list extends beyond visible window. */
+    if (ok && start > 0)
+        ok = vga_text(r, x0, y0, sx, sy, TV_MONITOR_X + TV_MONITOR_W - 10.0f, row_top, "^", orange);
+    if (ok && start + visible_rows < total_rows)
+        ok = vga_text(r, x0, y0, sx, sy, TV_MONITOR_X + TV_MONITOR_W - 10.0f,
+                      row_top + (visible_rows - 1) * row_gap, "v", orange);
+
+    /* Footer hint. */
+    if (ok) {
+        const char *hint = f->controls_listening
+            ? (is_pad ? "PRESS BUTTON/TRIGGER (START:CANCEL)" : "PRESS NEW KEY (ESC TO CANCEL)")
+            : "ENTER/A:BIND  L/R:TAB  ESC/B:BACK";
+        float hx = TV_MONITOR_X + (TV_MONITOR_W - vga_text_width(hint)) * 0.5f;
+        ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 11.0f, hint,
+                      f->controls_listening ? orange : dim_green);
+    }
+    return ok;
+}
+
 static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    static const char *const kb_lines[] = {
-        "STEER: ARROWS",
-        "FIRE: SPACE",
-        "AFTERBURN: ALT",
-        "THROTTLE: W / S",
-        "WEAPONS: 1 - 7",
-        "CAM/SIGHT: C / X",
-        "SAVE: F2/F3/F6",
-        "PAUSE/HELP: ESC/F1"
-    };
-    static const char *const pad_lines[] = {
-        "STEER: L-STICK",
-        "FIRE: RT / A",
-        "AFTERBURN: LT / B",
-        "THROTTLE: R-STK/DPAD",
-        "WEAPONS: LB / RB",
-        "CAM/SIGHT: Y / X",
-        "MENU: A / B",
-        "PAUSE/HELP: STR/VIEW"
-    };
-    const int count = (int)(sizeof(kb_lines) / sizeof(*kb_lines));
+    const TvControlBindings *cb = &f->controls;
+    char kb_lines[8][32], pad_lines[8][32];
+    char k1[16], k2[16], p1[16], p2[16];
     const float col_kb = TV_MONITOR_X + 6.0f;
     const float col_pad = TV_MONITOR_X + 138.0f;
     const float header_y = TV_MONITOR_Y + 12.0f;
@@ -683,9 +767,54 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     if (!monitor_screen(f, r, width, height)) return 0;
     bezel_transform(width, height, &sx, &sy, &x0, &y0);
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    if (f->controls_editable) {
+        ok = controls_screen_editor(f, r, x0, y0, sx, sy);
+        if (!SDL_SetRenderScale(r, 1, 1)
+            || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
+        return ok;
+    }
+
+    tv_controls_key_name(cb->keys[TV_ACT_PITCH_UP], k1, sizeof(k1));
+    tv_controls_key_name(cb->keys[TV_ACT_TURN_LEFT], k2, sizeof(k2));
+    if (cb->keys[TV_ACT_PITCH_UP] == SDL_SCANCODE_UP && cb->keys[TV_ACT_PITCH_DOWN] == SDL_SCANCODE_DOWN
+        && cb->keys[TV_ACT_TURN_LEFT] == SDL_SCANCODE_LEFT && cb->keys[TV_ACT_TURN_RIGHT] == SDL_SCANCODE_RIGHT)
+        snprintf(kb_lines[0], sizeof(kb_lines[0]), "STEER: ARROWS");
+    else
+        snprintf(kb_lines[0], sizeof(kb_lines[0]), "STEER: %s/%s..", k1, k2);
+    tv_controls_key_name(cb->keys[TV_ACT_FIRE], k1, sizeof(k1));
+    snprintf(kb_lines[1], sizeof(kb_lines[1]), "FIRE: %s", k1);
+    tv_controls_key_name(cb->keys[TV_ACT_AFTERBURNER], k1, sizeof(k1));
+    snprintf(kb_lines[2], sizeof(kb_lines[2]), "AFTERBURN: %s", k1);
+    tv_controls_key_name(cb->keys[TV_ACT_THROTTLE_UP], k1, sizeof(k1));
+    tv_controls_key_name(cb->keys[TV_ACT_THROTTLE_DOWN], k2, sizeof(k2));
+    snprintf(kb_lines[3], sizeof(kb_lines[3]), "THROTTLE: %s / %s", k1, k2);
+    tv_controls_key_name(cb->keys[TV_ACT_PREV_WEAPON], k1, sizeof(k1));
+    tv_controls_key_name(cb->keys[TV_ACT_NEXT_WEAPON], k2, sizeof(k2));
+    snprintf(kb_lines[4], sizeof(kb_lines[4]), "WEAP: 1-7 %s/%s", k1, k2);
+    tv_controls_key_name(cb->keys[TV_ACT_CAMERA], k1, sizeof(k1));
+    tv_controls_key_name(cb->keys[TV_ACT_SIGHT], k2, sizeof(k2));
+    snprintf(kb_lines[5], sizeof(kb_lines[5]), "CAM/SIGHT: %s / %s", k1, k2);
+    snprintf(kb_lines[6], sizeof(kb_lines[6]), "SAVE: F2/F3/F6");
+    snprintf(kb_lines[7], sizeof(kb_lines[7]), "PAUSE/HELP: ESC/F1");
+
+    snprintf(pad_lines[0], sizeof(pad_lines[0]), "STEER: L-STICK");
+    tv_controls_pad_name(cb->pad[TV_ACT_FIRE], p1, sizeof(p1));
+    snprintf(pad_lines[1], sizeof(pad_lines[1]), "FIRE: %s", p1);
+    tv_controls_pad_name(cb->pad[TV_ACT_AFTERBURNER], p1, sizeof(p1));
+    snprintf(pad_lines[2], sizeof(pad_lines[2]), "AFTERBURN: %s", p1);
+    snprintf(pad_lines[3], sizeof(pad_lines[3]), "THROTTLE: R-STK/DPAD");
+    tv_controls_pad_name(cb->pad[TV_ACT_PREV_WEAPON], p1, sizeof(p1));
+    tv_controls_pad_name(cb->pad[TV_ACT_NEXT_WEAPON], p2, sizeof(p2));
+    snprintf(pad_lines[4], sizeof(pad_lines[4]), "WEAPONS: %s / %s", p1, p2);
+    tv_controls_pad_name(cb->pad[TV_ACT_CAMERA], p1, sizeof(p1));
+    tv_controls_pad_name(cb->pad[TV_ACT_SIGHT], p2, sizeof(p2));
+    snprintf(pad_lines[5], sizeof(pad_lines[5]), "CAM/SIGHT: %s / %s", p1, p2);
+    snprintf(pad_lines[6], sizeof(pad_lines[6]), "MENU: A / B");
+    snprintf(pad_lines[7], sizeof(pad_lines[7]), "PAUSE/HELP: STR/VIEW");
+
     ok = vga_text(r, x0, y0, sx, sy, col_kb, header_y, "KEYBOARD", orange)
       && vga_text(r, x0, y0, sx, sy, col_pad, header_y, "XBOX CONTROLLER", orange);
-    for (i = 0; ok && i < count; ++i) {
+    for (i = 0; ok && i < 8; ++i) {
         float y = row_top + i * row_gap;
         ok = vga_text(r, x0, y0, sx, sy, col_kb, y, kb_lines[i], white)
           && vga_text(r, x0, y0, sx, sy, col_pad, y, pad_lines[i], green);

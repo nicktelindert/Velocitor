@@ -20,6 +20,7 @@ static void screen(TvFrontend *f, TvFrontendScreen next)
     f->selection = f->page = 0;
     f->time = f->scroll = 0;
     f->osk_open = 0;
+    f->controls_listening = 0;
 }
 
 void tv_frontend_controls(TvFrontend *f)
@@ -27,11 +28,23 @@ void tv_frontend_controls(TvFrontend *f)
     if (f->screen == TV_FRONT_CONTROLS) return;
     f->controls_parent = f->screen;
     f->controls_selection = f->selection;
+    f->controls_editable = 0;
+    screen(f, TV_FRONT_CONTROLS);
+}
+
+static void open_controls_editor(TvFrontend *f)
+{
+    f->controls_parent = f->screen;
+    f->controls_selection = f->selection;
+    f->controls_editable = 1;
+    f->controls_tab = 0;
     screen(f, TV_FRONT_CONTROLS);
 }
 
 static TvFrontendAction close_controls(TvFrontend *f)
 {
+    f->controls_editable = 0;
+    f->controls_listening = 0;
     screen(f, f->controls_parent);
     f->selection = f->controls_selection;
     return f->screen == TV_FRONT_FLIGHT ? TV_FRONT_RESUME : TV_FRONT_NONE;
@@ -200,6 +213,7 @@ void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
         .draw_distance = TV_FLIGHT_TERRAIN_RADIUS,
         .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0,
         .raytracing_mode = 0, .last_save_slot = -1, .score_rank = -1};
+    tv_controls_defaults(&f->controls);
     tv_scores_default(&f->scores);
     load_version(f);
 }
@@ -361,6 +375,9 @@ static int item_count(const TvFrontend *f)
     /* The options grew by the two native-resolution filter lines (bug list
        3): MSAA and anisotropic filtering. */
     case TV_FRONT_OPTIONS: return 11;
+    case TV_FRONT_CONTROLS:
+        if (!f->controls_editable) return 0;
+        return (f->controls_tab ? TV_PAD_ACTION_COUNT : TV_ACT_COUNT) + 2;
     case TV_FRONT_QUIT: case TV_FRONT_RETURN: case TV_FRONT_RESTART: return 2;
     default: return 0;
     }
@@ -589,7 +606,10 @@ static TvFrontendAction choose(TvFrontend *f)
                 : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2;
         else if (f->selection == 9)  /* Hybrid raytracing: Off, Medium, High. */
             f->raytracing_mode = (f->raytracing_mode + 1) % 3;
-        else if (f->selection == 10) tv_frontend_controls(f);
+        else if (f->selection == 10) {
+            open_controls_editor(f);
+            return TV_FRONT_NONE;
+        }
         return TV_FRONT_SETTINGS;
     case TV_FRONT_QUIT:
         if (!f->selection) return TV_FRONT_EXIT;
@@ -607,7 +627,21 @@ static TvFrontendAction choose(TvFrontend *f)
         screen(f, TV_FRONT_PLAY);
         f->selection = 1;
         break;
-    case TV_FRONT_CONTROLS: return close_controls(f);
+    case TV_FRONT_CONTROLS:
+        if (!f->controls_editable) return close_controls(f);
+        {
+            int action_rows = f->controls_tab ? TV_PAD_ACTION_COUNT : TV_ACT_COUNT;
+            if (f->selection < action_rows) {
+                f->controls_listening = 1;
+                return TV_FRONT_NONE;
+            }
+            if (f->selection == action_rows) {
+                f->controls.invert_pitch = !f->controls.invert_pitch;
+                return TV_FRONT_SETTINGS;
+            }
+            tv_controls_defaults(&f->controls);
+            return TV_FRONT_SETTINGS;
+        }
     case TV_FRONT_CREDITS: screen(f, TV_FRONT_MAIN); break;
     default: return advance(f);
     }
@@ -632,7 +666,9 @@ static TvFrontendAction escape(TvFrontend *f)
     case TV_FRONT_OUTRO: case TV_FRONT_END_MOVIE: break;
     case TV_FRONT_BRIEFING: case TV_FRONT_TACTICAL:
         screen(f, TV_FRONT_FLIGHT); return TV_FRONT_RESUME;
-    case TV_FRONT_CONTROLS: return close_controls(f);
+    case TV_FRONT_CONTROLS:
+        if (f->controls_listening) { f->controls_listening = 0; return TV_FRONT_NONE; }
+        return close_controls(f);
     case TV_FRONT_SAVE:
         if (f->save_confirm_delete) { f->save_confirm_delete = 0; break; }
         if (f->save_editing) { f->save_editing = 0; break; }
@@ -709,6 +745,9 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         && (f->save_editing || f->save_confirm_delete)
         && (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN))
         return TV_FRONT_NONE;
+    if (f->screen == TV_FRONT_CONTROLS && f->controls_editable
+        && (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN))
+        return TV_FRONT_NONE;
     if (e->type == SDL_EVENT_MOUSE_MOTION && count) {
         int i;
         SDL_FPoint point = {(float)e->motion.x, (float)e->motion.y};
@@ -738,6 +777,18 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         return TV_FRONT_NONE;
     key = e->key.key;
     f->held_key = key;
+    if (f->screen == TV_FRONT_CONTROLS && f->controls_editable && f->controls_listening) {
+        if (key == SDLK_ESCAPE) {
+            f->controls_listening = 0;
+            return TV_FRONT_NONE;
+        }
+        if (f->controls_tab == 0 && e->key.scancode != SDL_SCANCODE_UNKNOWN) {
+            tv_controls_bind_key(&f->controls, (TvControlAction)f->selection, e->key.scancode);
+            f->controls_listening = 0;
+            return TV_FRONT_SETTINGS;
+        }
+        return TV_FRONT_NONE;
+    }
     if (f->screen <= TV_FRONT_TITLE) return advance(f);
     if (key == SDLK_F1 && f->screen >= TV_FRONT_MAIN && f->screen <= TV_FRONT_RESTART) {
         if (f->screen == TV_FRONT_CONTROLS) return close_controls(f);
@@ -812,6 +863,15 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
         else if (f->selection == 9) f->raytracing_mode = (f->raytracing_mode + (dir < 0 ? 2 : 1)) % 3;
         else return TV_FRONT_NONE;
         return TV_FRONT_SETTINGS;
+    } else if (f->screen == TV_FRONT_CONTROLS && f->controls_editable
+               && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+        int action_rows = f->controls_tab ? TV_PAD_ACTION_COUNT : TV_ACT_COUNT;
+        if (f->selection == action_rows) {
+            f->controls.invert_pitch = !f->controls.invert_pitch;
+            return TV_FRONT_SETTINGS;
+        }
+        f->controls_tab = !f->controls_tab;
+        f->selection = 0;
     } else if (f->screen == TV_FRONT_LEVELS && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
         change_level(f, key == SDLK_LEFT ? -1 : 1);
     } else if (f->screen == TV_FRONT_BRIEFING && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
@@ -958,4 +1018,65 @@ int tv_frontend_osk_button(TvFrontend *f, SDL_GamepadButton button, TvFrontendAc
     default:
         return 1;
     }
+}
+
+/* --- Interactive Controls Binding Screen (Gamepad helpers) --- */
+
+int tv_frontend_controls_listening(const TvFrontend *f)
+{
+    return f && f->screen == TV_FRONT_CONTROLS && f->controls_editable && f->controls_listening;
+}
+
+int tv_frontend_controls_gamepad_button(TvFrontend *f, SDL_GamepadButton button,
+                                        TvFrontendAction *action_out)
+{
+    if (action_out) *action_out = TV_FRONT_NONE;
+    if (!f || f->screen != TV_FRONT_CONTROLS || !f->controls_editable) return 0;
+    if (!f->controls_listening) {
+        if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+            f->controls_tab = !f->controls_tab;
+            f->selection = 0;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->controls_tab == 0) {
+        if (button == SDL_GAMEPAD_BUTTON_EAST || button == SDL_GAMEPAD_BUTTON_START)
+            f->controls_listening = 0;
+        return 1;
+    }
+    if (button == SDL_GAMEPAD_BUTTON_START) {
+        f->controls_listening = 0;
+        return 1;
+    }
+    if (button == SDL_GAMEPAD_BUTTON_BACK)
+        return 1;
+    if (f->selection >= 0 && f->selection < TV_PAD_ACTION_COUNT) {
+        tv_controls_bind_pad(&f->controls,
+                             (TvControlAction)(TV_PAD_ACTION_FIRST + f->selection),
+                             (int)button);
+        f->controls_listening = 0;
+        if (action_out) *action_out = TV_FRONT_SETTINGS;
+    }
+    return 1;
+}
+
+int tv_frontend_controls_gamepad_axis(TvFrontend *f, SDL_GamepadAxis axis,
+                                      int value, TvFrontendAction *action_out)
+{
+    if (action_out) *action_out = TV_FRONT_NONE;
+    if (!tv_frontend_controls_listening(f) || f->controls_tab != 1) return 0;
+    if ((axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+        && value > 16000) {
+        int bind = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? TV_PAD_LT : TV_PAD_RT;
+        if (f->selection >= 0 && f->selection < TV_PAD_ACTION_COUNT) {
+            tv_controls_bind_pad(&f->controls,
+                                 (TvControlAction)(TV_PAD_ACTION_FIRST + f->selection),
+                                 bind);
+            f->controls_listening = 0;
+            if (action_out) *action_out = TV_FRONT_SETTINGS;
+        }
+        return 1;
+    }
+    return 0;
 }
