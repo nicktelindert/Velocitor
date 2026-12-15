@@ -97,18 +97,50 @@ static int read_score_file(const char *path, TvScoreTable *table)
     return 1;
 }
 
-void tv_scores_load(const char *primary_dir, const char *fallback_dir, TvScoreTable *table)
+typedef struct {
+    const char *target_name;
+    char found_name[128];
+} ScoreCiCtx;
+
+static SDL_EnumerationResult SDLCALL score_ci_cb(void *userdata, const char *dirname, const char *fname)
+{
+    ScoreCiCtx *ctx = userdata;
+    (void)dirname;
+    if (SDL_strcasecmp(fname, ctx->target_name) == 0) {
+        SDL_strlcpy(ctx->found_name, fname, sizeof(ctx->found_name));
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static int read_score_in_dir(const char *dir, TvScoreTable *table)
 {
     char path[1024];
-    if (primary_dir && primary_dir[0]) {
-        tv_scores_path(primary_dir, path, sizeof(path));
-        if (read_score_file(path, table)) return;
+    size_t len;
+    int sep;
+    if (!dir || !dir[0]) return 0;
+    len = strlen(dir);
+    sep = dir[len - 1] == '/' || dir[len - 1] == '\\';
+    SDL_snprintf(path, sizeof(path), "%s%sscore.dat", dir, sep ? "" : "/");
+    if (read_score_file(path, table)) return 1;
+    SDL_snprintf(path, sizeof(path), "%s%sSCORE.DAT", dir, sep ? "" : "/");
+    if (read_score_file(path, table)) return 1;
+    ScoreCiCtx ctx = {"score.dat", ""};
+    SDL_EnumerateDirectory(dir, score_ci_cb, &ctx);
+    if (ctx.found_name[0]) {
+        SDL_snprintf(path, sizeof(path), "%s%s%s", dir, sep ? "" : "/", ctx.found_name);
+        if (read_score_file(path, table)) return 1;
     }
+    return 0;
+}
+
+void tv_scores_load(const char *primary_dir, const char *fallback_dir, TvScoreTable *table)
+{
+    if (read_score_in_dir(primary_dir, table)) return;
     if (fallback_dir && fallback_dir[0]
-        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)) {
-        tv_scores_path(fallback_dir, path, sizeof(path));
-        if (read_score_file(path, table)) return;
-    }
+        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)
+        && read_score_in_dir(fallback_dir, table))
+        return;
     tv_scores_default(table);
 }
 

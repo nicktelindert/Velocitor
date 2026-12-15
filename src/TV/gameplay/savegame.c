@@ -213,26 +213,65 @@ static int file_exists_and_valid_size(const char *path)
     return ok;
 }
 
+typedef struct {
+    const char *target_name;
+    char found_name[128];
+} CiMatchCtx;
+
+static SDL_EnumerationResult SDLCALL ci_match_cb(void *userdata, const char *dirname, const char *fname)
+{
+    CiMatchCtx *ctx = userdata;
+    (void)dirname;
+    if (SDL_strcasecmp(fname, ctx->target_name) == 0) {
+        SDL_strlcpy(ctx->found_name, fname, sizeof(ctx->found_name));
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static int resolve_slot_in_dir(const char *dir, int slot, char *out, size_t out_size)
+{
+    char target[32], candidate[1024];
+    size_t len;
+    int sep;
+    if (!dir || !dir[0]) return 0;
+    len = strlen(dir);
+    sep = dir[len - 1] == '/' || dir[len - 1] == '\\';
+
+    /* Fast path: lowercase save%d.dat, then uppercase SAVE%d.DAT. */
+    SDL_snprintf(target, sizeof(target), "save%d.dat", slot);
+    SDL_snprintf(candidate, sizeof(candidate), "%s%s%s", dir, sep ? "" : "/", target);
+    if (file_exists_and_valid_size(candidate)) {
+        SDL_strlcpy(out, candidate, out_size);
+        return 1;
+    }
+    SDL_snprintf(candidate, sizeof(candidate), "%s%sSAVE%d.DAT", dir, sep ? "" : "/", slot);
+    if (file_exists_and_valid_size(candidate)) {
+        SDL_strlcpy(out, candidate, out_size);
+        return 1;
+    }
+    /* Fallback: scan directory for any mixed-case variant (e.g. Save0.Dat). */
+    CiMatchCtx ctx = {target, ""};
+    SDL_EnumerateDirectory(dir, ci_match_cb, &ctx);
+    if (ctx.found_name[0]) {
+        SDL_snprintf(candidate, sizeof(candidate), "%s%s%s", dir, sep ? "" : "/", ctx.found_name);
+        if (file_exists_and_valid_size(candidate)) {
+            SDL_strlcpy(out, candidate, out_size);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int tv_savegame_resolve_read(const char *primary_dir, const char *fallback_dir,
                              int slot, char *out, size_t out_size)
 {
-    char candidate[1024];
     if (slot < 0 || slot >= TV_SAVE_SLOTS || !out || !out_size) return 0;
-    if (primary_dir && primary_dir[0]) {
-        tv_savegame_slot_path(primary_dir, slot, candidate, sizeof(candidate));
-        if (file_exists_and_valid_size(candidate)) {
-            SDL_strlcpy(out, candidate, out_size);
-            return 1;
-        }
-    }
+    if (resolve_slot_in_dir(primary_dir, slot, out, out_size)) return 1;
     if (fallback_dir && fallback_dir[0]
-        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)) {
-        tv_savegame_slot_path(fallback_dir, slot, candidate, sizeof(candidate));
-        if (file_exists_and_valid_size(candidate)) {
-            SDL_strlcpy(out, candidate, out_size);
-            return 1;
-        }
-    }
+        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)
+        && resolve_slot_in_dir(fallback_dir, slot, out, out_size))
+        return 1;
     out[0] = '\0';
     return 0;
 }
@@ -279,20 +318,29 @@ void tv_savegame_list(const char *primary_dir, const char *fallback_dir,
     }
 }
 
-int tv_savegame_delete(const char *primary_dir, const char *fallback_dir, int slot)
+static int delete_slot_in_dir(const char *dir, int slot)
 {
     char path[1024];
     int removed = 0;
+    if (!dir || !dir[0]) return 0;
+    tv_savegame_slot_path(dir, slot, path, sizeof(path));
+    if (remove(path) == 0) removed = 1;
+    while (resolve_slot_in_dir(dir, slot, path, sizeof(path))) {
+        if (remove(path) == 0) removed = 1;
+        else break;
+    }
+    return removed;
+}
+
+int tv_savegame_delete(const char *primary_dir, const char *fallback_dir, int slot)
+{
+    int removed = 0;
     if (slot < 0 || slot >= TV_SAVE_SLOTS) return 0;
-    if (primary_dir && primary_dir[0]) {
-        tv_savegame_slot_path(primary_dir, slot, path, sizeof(path));
-        if (remove(path) == 0) removed = 1;
-    }
+    if (delete_slot_in_dir(primary_dir, slot)) removed = 1;
     if (fallback_dir && fallback_dir[0]
-        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)) {
-        tv_savegame_slot_path(fallback_dir, slot, path, sizeof(path));
-        if (remove(path) == 0) removed = 1;
-    }
+        && (!primary_dir || strcmp(primary_dir, fallback_dir) != 0)
+        && delete_slot_in_dir(fallback_dir, slot))
+        removed = 1;
     return removed;
 }
 
