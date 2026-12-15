@@ -3,8 +3,15 @@
 
 #include "tv_data.h"
 
+enum {
+    TV_CAMPAIGN_MAIN_EPISODES = 3,
+    TV_CAMPAIGN_HIDDEN_EPISODE = 3,
+    TV_CAMPAIGN_MAX_EPISODES = 4
+};
+
 typedef struct {
-    TvVox episodes[3];
+    TvVox episodes[TV_CAMPAIGN_MAX_EPISODES];
+    int has_hidden;
     size_t episode, level;
 } TvCampaign;
 

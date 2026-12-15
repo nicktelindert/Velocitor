@@ -338,6 +338,14 @@ void tv_frontend_game_over(TvFrontend *f)
     screen(f, TV_FRONT_GAME_OVER);
 }
 
+static int hidden_planet_unlocked(const TvFrontend *f)
+{
+    if (!f->has_hidden_episode) return 0;
+    return SDL_strcasecmp(f->profile.name, "Terminal") == 0
+        && (SDL_strcasecmp(f->profile.callsign, "Velocity") == 0
+            || SDL_strcasecmp(f->profile.callsign, "Reality") == 0);
+}
+
 static int item_count(const TvFrontend *f)
 {
     switch (f->screen) {
@@ -345,7 +353,7 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_PLAY: return (f->has_game ? 5 : 3) + (f->test_campaign != NULL);
     case TV_FRONT_SAVE: case TV_FRONT_LOAD: return TV_SAVE_SLOTS;
     case TV_FRONT_GAME_OVER: return 2;
-    case TV_FRONT_EPISODES: return 3;
+    case TV_FRONT_EPISODES: return hidden_planet_unlocked(f) ? 4 : 3;
     case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
@@ -405,7 +413,9 @@ static TvFrontendAction new_game(TvFrontend *f)
 
 const TvVoxEntry *frontend_selected_level(const TvFrontend *f)
 {
-    if (!f->test_campaign || f->selected_episode >= 3
+    size_t max_ep = (f->test_campaign && f->test_campaign->has_hidden)
+        ? TV_CAMPAIGN_MAX_EPISODES : TV_CAMPAIGN_MAIN_EPISODES;
+    if (!f->test_campaign || f->selected_episode >= max_ep
         || f->selected_level >= f->test_campaign->episodes[f->selected_episode].entry_count) {
         fprintf(stderr, "Invalid test level selection\n");
         return NULL;
@@ -417,7 +427,9 @@ static void change_level(TvFrontend *f, int direction)
 {
     if (!frontend_selected_level(f)) return;
     if (f->selection == 0) {
-        f->selected_episode = (f->selected_episode + (direction < 0 ? 2 : 1)) % 3;
+        size_t ep_count = f->test_campaign->has_hidden
+            ? TV_CAMPAIGN_MAX_EPISODES : TV_CAMPAIGN_MAIN_EPISODES;
+        f->selected_episode = (f->selected_episode + (direction < 0 ? ep_count - 1 : 1)) % ep_count;
         f->selected_level = 0;
     } else if (f->selection == 1) {
         size_t count = f->test_campaign->episodes[f->selected_episode].entry_count;
@@ -444,6 +456,14 @@ static TvFrontendAction choose(TvFrontend *f)
             SDL_strlcpy(f->draft.name, "John Doe", sizeof(f->draft.name));
         if (!f->draft.callsign[0] || strspn(f->draft.callsign, " ") == strlen(f->draft.callsign))
             SDL_strlcpy(f->draft.callsign, "Ice Man", sizeof(f->draft.callsign));
+        /* Secret Hidden Planet episode (GEIGER.VOX): unlocked by registering as
+           Terminal / Velocity (or DOS GAME.EXE's Terminal / Reality). */
+        if (f->has_hidden_episode
+            && SDL_strcasecmp(f->draft.name, "Terminal") == 0
+            && (SDL_strcasecmp(f->draft.callsign, "Velocity") == 0
+                || SDL_strcasecmp(f->draft.callsign, "Reality") == 0)) {
+            f->draft.episode = TV_CAMPAIGN_HIDDEN_EPISODE;
+        }
         f->profile = f->draft;
         f->has_game = 1;
         screen(f, TV_FRONT_STORY);

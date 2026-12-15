@@ -50,7 +50,9 @@ enum {
 };
 
 static const double TWO_PI = 6.28318530717958647692;
-static const char *const vox_names[3] = {"share.vox", "retail1.vox", "retail2.vox"};
+static const char *const vox_names[TV_CAMPAIGN_MAX_EPISODES] = {
+    "share.vox", "retail1.vox", "retail2.vox", "geiger.vox"
+};
 
 static int32_t read_le32(const unsigned char *p)
 {
@@ -98,6 +100,7 @@ static size_t episode_from_vox(const char *vox)
     base = base ? base + 1 : vox;
     if (!SDL_strcasecmp(base, "retail1.vox")) return 1;
     if (!SDL_strcasecmp(base, "retail2.vox")) return 2;
+    if (!SDL_strcasecmp(base, "geiger.vox")) return TV_CAMPAIGN_HIDDEN_EPISODE;
     return 0;
 }
 
@@ -362,7 +365,7 @@ int tv_savegame_write_file(const char *path, const TvSaveState *state)
     write_cstr(buf + OFF_HEADER_DESC, 20, state->info.description);
     write_cstr(buf + OFF_HEADER_VOX, 40,
                state->info.vox_file[0] ? state->info.vox_file
-               : vox_names[state->info.episode < 3 ? state->info.episode : 0]);
+               : vox_names[state->info.episode < TV_CAMPAIGN_MAX_EPISODES ? state->info.episode : 0]);
     write_le32(buf + OFF_HEADER_LEVEL, state->info.level_index);
     write_le32(buf + OFF_HEADER_PLANET, state->info.planet);
     write_le32(buf + OFF_HEADER_STAGE, state->info.stage);
@@ -631,7 +634,7 @@ void tv_savegame_capture(TvSaveState *state, const TvCampaign *campaign,
     SDL_strlcpy(state->info.description, description ? description : "",
                 sizeof(state->info.description));
     if (campaign) {
-        state->info.episode = campaign->episode < 3 ? campaign->episode : 0;
+        state->info.episode = campaign->episode < TV_CAMPAIGN_MAX_EPISODES ? campaign->episode : 0;
         state->info.level_index = (int32_t)campaign->level;
     }
     SDL_strlcpy(state->info.vox_file, vox_names[state->info.episode], sizeof(state->info.vox_file));

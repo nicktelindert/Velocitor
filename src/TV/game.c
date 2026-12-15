@@ -704,7 +704,7 @@ int tv_game_run(int argc, char **argv)
 #ifdef TV_FLIGHT_CHECK
         if (pilot_level) {
             int found = 0;
-            for (size_t episode = 0; episode < 3 && !found; ++episode)
+            for (size_t episode = 0; episode < TV_CAMPAIGN_MAX_EPISODES && !found; ++episode)
                 for (size_t stage = 0; stage < campaign.episodes[episode].entry_count; ++stage)
                     if (!SDL_strcasecmp(pilot_level, campaign.episodes[episode].entries[stage].level_name)) {
                         campaign.episode = episode;
@@ -717,7 +717,7 @@ int tv_game_run(int argc, char **argv)
         } else if (explicit_level) {
             /* --level starts the pilot there as well. */
             int found = 0;
-            for (size_t episode = 0; episode < 3 && !found; ++episode)
+            for (size_t episode = 0; episode < TV_CAMPAIGN_MAX_EPISODES && !found; ++episode)
                 for (size_t stage = 0; stage < campaign.episodes[episode].entry_count; ++stage)
                     if (!SDL_strcasecmp(level_name, campaign.episodes[episode].entries[stage].level_name)) {
                         campaign.episode = episode;
@@ -768,6 +768,7 @@ load_level:
     tv_frontend_init(&front, &objects);
     front.profile = profile;
     front.test_campaign = test_mode ? &campaign : NULL;
+    front.has_hidden_episode = campaign.has_hidden;
     front.sound_volume = saved_sound;
     front.music_volume = saved_music;
     front.desktop_width = desktop_width;
@@ -813,6 +814,7 @@ load_level:
         tv_frontend_init(&front, &objects);
         front.profile = profile;
         front.test_campaign = test_mode ? &campaign : NULL;
+    front.has_hidden_episode = campaign.has_hidden;
         front.sound_volume = saved_sound;
         front.music_volume = saved_music;
         front.desktop_width = desktop_width;
@@ -2124,7 +2126,7 @@ run_loop:
                     if (tv_savegame_resolve_read(save_dir, save_fallback_dir, front.save_slot,
                                                  save_path, sizeof(save_path))
                         && tv_savegame_read_file(save_path, &pending_load)
-                        && pending_load.info.episode < 3
+                        && pending_load.info.episode < TV_CAMPAIGN_MAX_EPISODES
                         && pending_load.info.level_index >= 0
                         && (size_t)pending_load.info.level_index < campaign.episodes[pending_load.info.episode].entry_count) {
                         last_save_slot = front.save_slot;
@@ -2362,7 +2364,7 @@ run_loop:
                 fprintf(stderr, "Cannot advance past the final campaign level\n"); goto done;
             }
             if (load_reason == 3) {
-                if (!test_mode || front.selected_episode >= 3
+                if (!test_mode || front.selected_episode >= TV_CAMPAIGN_MAX_EPISODES
                     || front.selected_level >= campaign.episodes[front.selected_episode].entry_count) {
                     fprintf(stderr, "Cannot load invalid test level selection\n"); goto done;
                 }
@@ -3189,6 +3191,7 @@ release_level:
             tv_frontend_init(&front, &objects);
             front.profile = profile;
             front.test_campaign = test_mode ? &campaign : NULL;
+    front.has_hidden_episode = campaign.has_hidden;
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
             front.desktop_width = desktop_width;

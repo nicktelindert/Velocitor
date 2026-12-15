@@ -939,11 +939,15 @@ static int credits_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 static int cockpit_select_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     static const char *const episodes[] = {"Episode One: Tactical Strike",
-        "Episode Two: Heavy Fire", "Episode Three: The Mad God"};
+        "Episode Two: Heavy Fire", "Episode Three: The Mad God", "Hidden Planet"};
     static const char *const difficulty_names[] = {"Easy", "Normal", "Hard", "Terminal"};
+    int ep_count = (f->has_hidden_episode
+        && SDL_strcasecmp(f->profile.name, "Terminal") == 0
+        && (SDL_strcasecmp(f->profile.callsign, "Velocity") == 0
+            || SDL_strcasecmp(f->profile.callsign, "Reality") == 0)) ? 4 : 3;
     if (!monitor_screen(f, r, width, height)) return 0;
     if (f->screen == TV_FRONT_EPISODES)
-        return cockpit_menu(f, r, width, height, "Select Mission", episodes, 3);
+        return cockpit_menu(f, r, width, height, "Select Mission", episodes, ep_count);
     return cockpit_menu(f, r, width, height, "Select Difficulty Level", difficulty_names, 4);
 }
 
@@ -1022,7 +1026,10 @@ static int menu_content(const TvFrontend *f, char option[12][96], const char *it
         if (!entry) return 0;
         *title = "Level Selection";
         *hint = "Left / Right or Enter: Change Selection";
-        snprintf(option[0], sizeof(option[0]), "Episode: %zu / 3", f->selected_episode + 1);
+        if (f->selected_episode == TV_CAMPAIGN_HIDDEN_EPISODE)
+            snprintf(option[0], sizeof(option[0]), "Episode: Hidden Planet");
+        else
+            snprintf(option[0], sizeof(option[0]), "Episode: %zu / 3", f->selected_episode + 1);
         snprintf(option[1], sizeof(option[1]), "Level: %s", entry->level_name);
         items[0] = option[0]; items[1] = option[1];
         items[2] = "Start Level"; items[3] = "Back";
