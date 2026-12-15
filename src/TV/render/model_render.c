@@ -987,6 +987,40 @@ int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const ch
     if (!tv_model_load(model_path, model_pod, name, &scene->briefing)) {
         fprintf(stderr, "Cannot load briefing model: %s\n", name); goto done;
     }
+    /* Replace globe.bin's split-hemisphere UVs (which leave a visible seam
+       across the equator at HD resolutions) with continuous spherical UVs. */
+    if (SDL_strcasecmp(name, "globe.bin") == 0) {
+        const double pi = 3.14159265358979323846;
+        for (i = 0; i < scene->briefing.face_count; ++i) {
+            TvModelFace *face = &scene->briefing.faces[i];
+            double us[8], vs[8];
+            if (!face->textured || face->corner_count == 0) continue;
+            for (size_t k = 0; k < face->corner_count; ++k) {
+                const TvModelVertex *v = &scene->briefing.vertices[face->corners[k].vertex];
+                double r = sqrt((double)v->x * v->x + (double)v->y * v->y + (double)v->z * v->z);
+                double ny = r > 1e-6 ? (double)v->y / r : 0.0;
+                if (ny < -1.0) ny = -1.0;
+                if (ny > 1.0) ny = 1.0;
+                us[k] = atan2((double)v->x, (double)v->z) / (2.0 * pi) + 0.5;
+                vs[k] = 0.5 - asin(ny) / pi;
+            }
+            /* Unwrap faces straddling the u = 0/1 seam cleanly within [0, 1]. */
+            double u_min = us[0], u_max = us[0];
+            for (size_t k = 1; k < face->corner_count; ++k) {
+                if (us[k] < u_min) u_min = us[k];
+                if (us[k] > u_max) u_max = us[k];
+            }
+            if (u_max - u_min > 0.5) {
+                for (size_t k = 0; k < face->corner_count; ++k) {
+                    if (us[k] < 0.5) us[k] = 1.0;
+                }
+            }
+            for (size_t k = 0; k < face->corner_count; ++k) {
+                face->corners[k].u = (int32_t)llround(us[k] * 16777216.0);
+                face->corners[k].v = (int32_t)llround(vs[k] * 16777216.0);
+            }
+        }
+    }
     for (i = 0; i < scene->briefing.face_count; ++i) {
         TvModelFace *face = &scene->briefing.faces[i];
         if (!face->textured) continue;
