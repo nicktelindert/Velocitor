@@ -19,6 +19,10 @@ SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *reso
                                         const unsigned char *pixels, int side,
                                         const unsigned char palette[768], int masked);
 
+typedef void (*TvModelProgressFn)(const char *stage, int current, int total, void *userdata);
+/* Optional progress callback invoked while loading/upscaling 3D models. */
+void tv_model_scene_set_progress(TvModelProgressFn fn, void *userdata);
+
 TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
                                     const TvTerrain *terrain, const TvObjects *objects);
 int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,

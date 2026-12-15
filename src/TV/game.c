@@ -435,6 +435,72 @@ done:
     return ok;
 }
 
+typedef struct {
+    SDL_Renderer *renderer;
+    const char *title;
+    const char *last_stage;
+    Uint64 last_present_ms;
+} LoadProgressState;
+
+static void draw_loading_progress(const char *stage, int current, int total, void *userdata)
+{
+    LoadProgressState *st = userdata;
+    SDL_Renderer *renderer = st ? st->renderer : NULL;
+    int lw = 0, lh = 0;
+    if (!renderer) return;
+    Uint64 now = SDL_GetTicks();
+    int stage_changed = !st->last_stage || !stage || strcmp(st->last_stage, stage) != 0;
+    if (!stage_changed && current > 0 && current < total && now - st->last_present_ms < 33)
+        return;
+    st->last_stage = stage;
+    st->last_present_ms = now;
+    SDL_PumpEvents();
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &lw, &lh)) return;
+
+    float ls = (float)fmin(lw / 1280.0, lh / 720.0);
+    const char *title = (st->title && st->title[0]) ? st->title : "LOADING LEVEL";
+    float title_w = (float)strlen(title) * 21.0f * ls;
+    float bar_w = 500.0f * ls;
+    float bar_h = 18.0f * ls;
+    float bar_x = lw * 0.5f - bar_w * 0.5f;
+    float bar_y = lh * 0.5f + 16.0f * ls;
+    float frac = (total > 0) ? (float)current / (float)total : 0.0f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
+    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) return;
+    tv_hud_draw_text(renderer, lw * 0.5f - title_w * 0.5f, lh * 0.5f - 36.0f * ls,
+                     3.0f * ls, title, (SDL_Color){226, 137, 65, 255});
+
+    /* Progress bar track + border + amber fill. */
+    SDL_FRect border = {bar_x - 2.0f * ls, bar_y - 2.0f * ls, bar_w + 4.0f * ls, bar_h + 4.0f * ls};
+    SDL_FRect track = {bar_x, bar_y, bar_w, bar_h};
+    SDL_FRect fill = {bar_x + 2.0f * ls, bar_y + 2.0f * ls,
+                      (bar_w - 4.0f * ls) * frac, bar_h - 4.0f * ls};
+    SDL_SetRenderDrawColor(renderer, 140, 96, 48, 255);
+    SDL_RenderFillRect(renderer, &border);
+    SDL_SetRenderDrawColor(renderer, 20, 20, 24, 255);
+    SDL_RenderFillRect(renderer, &track);
+    if (fill.w > 0.5f) {
+        SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255);
+        SDL_RenderFillRect(renderer, &fill);
+    }
+
+    if (stage && stage[0]) {
+        char sub[128];
+        if (total > 0)
+            SDL_snprintf(sub, sizeof(sub), "%s  %d / %d  (%d%%)",
+                         stage, current, total, (int)(frac * 100.0f + 0.5f));
+        else
+            SDL_snprintf(sub, sizeof(sub), "%s", stage);
+        float sub_scale = 1.6f * ls;
+        float sub_w = (float)strlen(sub) * 7.0f * sub_scale;
+        tv_hud_draw_text(renderer, lw * 0.5f - sub_w * 0.5f, bar_y + bar_h + 14.0f * ls,
+                         sub_scale, sub, (SDL_Color){172, 216, 164, 255});
+    }
+    SDL_RenderPresent(renderer);
+}
+
 static double gamepad_axis_deadzone(SDL_Gamepad *pad, SDL_GamepadAxis axis, double deadzone)
 {
     double raw = pad ? SDL_GetGamepadAxis(pad, axis) / 32767.0 : 0.0;
@@ -855,19 +921,14 @@ load_level:
     reload_level = 0;
     boss_waypoint = SIZE_MAX;
     boss_music_changed = 0;
+    LoadProgressState load_progress = {renderer, "LOADING LEVEL", NULL, 0};
     if (!menu_start) {
     printf("Loading level: %s\n", level_name);
     if (renderer) {
-        /* The load blocks for a while; show it instead of a frozen frame. */
-        int lw, lh;
-        if (SDL_GetCurrentRenderOutputSize(renderer, &lw, &lh)) {
-            float ls = (float)fmin(lw / 1280.0, lh / 720.0);
-            float text_width = (float)strlen("LOADING LEVEL") * 21 * ls;
-            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
-                && tv_hud_draw_text(renderer, lw / 2.0f - text_width / 2, lh / 2.0f - 10 * ls,
-                                    3 * ls, "LOADING LEVEL", (SDL_Color){226, 137, 65, 255}))
-                SDL_RenderPresent(renderer);
-        }
+        /* Show live progress during level load & AI upscaling instead of a frozen frame. */
+        draw_loading_progress("PREPARING LEVEL DATA", 0, 0, &load_progress);
+        tv_terrain_atlas_set_progress(draw_loading_progress, &load_progress);
+        tv_model_scene_set_progress(draw_loading_progress, &load_progress);
     }
     if (!tv_terrain_load_level(path, level_name, terrain) || !tv_mission_load(path, level_name, &mission)
         || !tv_objects_load(path, level_name, &objects)
@@ -934,7 +995,9 @@ load_level:
         front.has_next = tv_campaign_has_next(&campaign);
         tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
         front.last_save_slot = last_save_slot;
-        loading_level = 0;
+        tv_terrain_atlas_set_progress(NULL, NULL);
+    tv_model_scene_set_progress(NULL, NULL);
+    loading_level = 0;
         if (frontend_enabled && !check_frontend && !pilot_enabled && !check && !output
             && front.version[0])
             tv_updater_start_check(front.version);
@@ -1273,6 +1336,8 @@ load_level:
                level_name, objects.object_count, tunnel.portals.count);
         ok = 1; goto done;
     }
+    tv_terrain_atlas_set_progress(NULL, NULL);
+    tv_model_scene_set_progress(NULL, NULL);
     loading_level = 0;
     if (check_portals) {
         if (!tv_check_surface_portal(renderer, terrain, atlas, sky, &tunnel, check_terrain_buffer)) goto done;
@@ -2348,9 +2413,12 @@ run_loop:
                     if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas
                            rebuilds and the GPU terrain re-uploads with the
-                           new cell size. */
+                           new cell size, showing live upscaler progress. */
+                        LoadProgressState rebuild_prog = {renderer, "UPDATING TEXTURES", NULL, 0};
+                        tv_terrain_atlas_set_progress(draw_loading_progress, &rebuild_prog);
                         TvTerrainAtlas *rebuilt = tv_terrain_atlas(renderer, terrain, fog_enabled,
                                                               level_name, front.texture_mode);
+                        tv_terrain_atlas_set_progress(NULL, NULL);
                         if (rebuilt) {
                             tv_terrain_atlas_free(atlas);
                             atlas = rebuilt;
@@ -3475,7 +3543,9 @@ release_level:
         memset(pickup_radii, 0, sizeof(pickup_radii));
         if (reload_level < 0) {
             reload_level = 0;
-            loading_level = 0;
+            tv_terrain_atlas_set_progress(NULL, NULL);
+    tv_model_scene_set_progress(NULL, NULL);
+    loading_level = 0;
             tv_frontend_init(&front, &objects);
             front.profile = profile;
             front.test_campaign = test_mode ? &campaign : NULL;

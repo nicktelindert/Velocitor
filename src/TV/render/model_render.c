@@ -637,6 +637,15 @@ void tv_model_scene_set_time(TvModelScene *scene, double time)
             tv_model_morph_eval(&scene->models[i], time, scene->morphed[i].vertices);
 }
 
+static TvModelProgressFn model_progress_fn;
+static void *model_progress_userdata;
+
+void tv_model_scene_set_progress(TvModelProgressFn fn, void *userdata)
+{
+    model_progress_fn = fn;
+    model_progress_userdata = userdata;
+}
+
 TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
                                     const TvTerrain *terrain, const TvObjects *objects)
 {
@@ -662,6 +671,9 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
     for (i = 0; i < scene->model_count; ++i) {
         TvModel *model = &scene->models[i];
         size_t used;
+        if (model_progress_fn)
+            model_progress_fn("LOADING 3D MODELS", (int)(i + 1), (int)scene->model_count,
+                              model_progress_userdata);
         for (used = 0; used < objects->object_count; ++used)
             if ((size_t)objects->objects[used].definition == i) break;
         if (used == objects->object_count) continue;
