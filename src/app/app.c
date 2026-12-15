@@ -24,14 +24,12 @@ int app_create_renderer(int width, int height, int hidden, int software,
         fprintf(stderr, "Cannot create window: %s\n", SDL_GetError());
         return 0;
     }
-#ifndef __APPLE__
-    /* The desktop targets run the GPU renderer on Vulkan; macOS has no Vulkan
-       ICD and comes up on Metal instead. */
+    /* The desktop targets run the GPU renderer on Vulkan. (macOS support was
+       removed; a Metal path no longer exists.) */
     if (!SDL_SetHintWithPriority("SDL_GPU_DRIVER", "vulkan", SDL_HINT_OVERRIDE)) {
         fprintf(stderr, "Cannot select the Vulkan GPU driver: %s\n", SDL_GetError());
         return 0;
     }
-#endif
     if (!SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, software ? "software" : "gpu",
                                  SDL_HINT_OVERRIDE)) {
         fprintf(stderr, "Cannot select renderer driver: %s\n", SDL_GetError());
@@ -49,11 +47,7 @@ int app_create_renderer(int width, int height, int hidden, int software,
                                    software ? "software" : "gpu")
           && (software
               || SDL_SetBooleanProperty(props,
-#ifdef __APPLE__
-                  SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN, true)
-#else
                   SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN, true)
-#endif
           );
         if (ok) *renderer = SDL_CreateRendererWithProperties(props);
         SDL_DestroyProperties(props);

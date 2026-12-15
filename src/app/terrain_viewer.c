@@ -411,7 +411,7 @@ int main(int argc, char **argv)
             goto done;
         }
         if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN
-            && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_Q)))
+            && (event.key.key == SDLK_ESCAPE)))
             running = 0;
         if (event.type == SDL_EVENT_KEY_DOWN) {
             switch (event.key.key) {

@@ -67,7 +67,7 @@ static int apply_pickup(void *context, int type)
 
 int tv_pickups_load(const char *path, const char *level, TvPickups *pickups)
 {
-    return photex_pickups_load(path, level, TV_PICKUP_TYPES, pickups);
+    return engine_pickups_load(path, level, TV_PICKUP_TYPES, pickups);
 }
 
 int tv_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
@@ -75,7 +75,7 @@ int tv_pickups_collect_path(TvPickups *pickups, const TvFlightCamera *previous,
                             TvPlayerHealth *health, TvPlayerWeapon *weapon, TvAfterburner *burner)
 {
     PickupPlayer context = {health, weapon, burner};
-    return photex_pickups_collect_path(pickups, previous, player, surface, apply_pickup, &context);
+    return engine_pickups_collect_path(pickups, previous, player, surface, apply_pickup, &context);
 }
 
 int tv_pickups_collect(TvPickups *pickups, const TvFlightCamera *player,
@@ -104,5 +104,5 @@ int tv_pickups_drop(TvPickups *pickups, const TvObjectDefinition *def,
         y = fmax(y, tv_terrain_height(terrain, x, z) + clearance);
     }
     pickup = (TvPickup){x, y, z, radius, type, 1};
-    return photex_pickups_insert(pickups, &pickup);
+    return engine_pickups_insert(pickups, &pickup);
 }

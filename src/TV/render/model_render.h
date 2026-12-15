@@ -10,6 +10,15 @@
 
 typedef struct TvModelScene TvModelScene;
 
+/* Sets the active level name and AI texture mode for BC7 + SPAN PBR caching
+   of 3D model and tunnel textures loaded by subsequent calls. */
+void tv_model_scene_set_cache_context(const char *level_name, int ai_textures);
+/* Builds a cached BC7 + SPAN PBR SDL_Texture (or NULL on non-BC7/software
+   renderers) for a square 64x64 or 256x256 indexed resource. */
+SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *resource,
+                                        const unsigned char *pixels, int side,
+                                        const unsigned char palette[768], int masked);
+
 TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
                                     const TvTerrain *terrain, const TvObjects *objects);
 int tv_model_scene_draw(TvModelScene *scene, SDL_Renderer *renderer,
@@ -19,6 +28,7 @@ void tv_model_scene_free(TvModelScene *scene);
 /* Advances the pickup billboard animation clock (texture frame cycling). */
 void tv_model_scene_set_time(TvModelScene *scene, double time);
 const TvModel *tv_model_scene_model(const TvModelScene *scene, size_t index);
+const TvModel *tv_model_scene_current(const TvModelScene *scene, size_t index);
 const TvModel *tv_model_scene_wreck(const TvModelScene *scene, size_t index);
 double tv_model_scene_object_radius(const TvModelScene *scene, const TvObject *object);
 double tv_model_scene_player_radius(const TvModelScene *scene);
@@ -36,9 +46,19 @@ int tv_model_scene_draw_projectile(TvModelScene *scene, SDL_Renderer *renderer,
                                    const TvTerrain *terrain, const TvFlightCamera *camera,
                                    size_t index, double x, double y, double z,
                                    double yaw, double pitch, double roll);
+/* Sets elapsed seconds since the player's last shield hit (< 0 disables).
+   Draws the original 4-frame SHEILD0..3.RAW ripple around the ship for 0.25s. */
+void tv_model_scene_set_player_shield(TvModelScene *scene, double elapsed);
 int tv_model_scene_draw_player(TvModelScene *scene, SDL_Renderer *renderer,
                                const TvTerrain *terrain, const TvFlightCamera *player,
                                const TvFlightCamera *camera);
+/* Submits the player ship's mesh directly to the dynamic sun shadow map at
+   true aircraft world scale (works in both 1st-person and 3rd-person views
+   without near-plane clipping or self-shadowing the visible 3rd-person mesh). */
+int tv_model_scene_draw_player_shadow(const TvModelScene *scene,
+                                      const TvFlightCamera *player,
+                                      const TvFlightCamera *camera,
+                                      const float sun_world[3], double scale);
 int tv_model_scene_load_briefing(TvModelScene *scene, const char *path, const char *texture_path, SDL_Renderer *renderer,
                                  const TvTerrain *terrain, const char *model, const char *texture);
 int tv_model_scene_draw_briefing(TvModelScene *scene, SDL_Renderer *renderer,

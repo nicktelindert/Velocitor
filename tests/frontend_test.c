@@ -296,11 +296,16 @@ static int state_tests(void)
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.music_volume);
     key(&f, SDLK_DOWN);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && !f.fullscreen);
+    CHECK(f.resolution_width == 0 && f.resolution_height == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS
+          && f.resolution_width == 1280 && f.resolution_height == 720);
+    CHECK(key(&f, SDLK_LEFT) == TV_FRONT_SETTINGS
+          && f.resolution_width == 0 && f.resolution_height == 0);
     key(&f, SDLK_DOWN);
-    CHECK(f.render_mode == 2);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 0);
-    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.render_mode == 4);
+    CHECK(f.texture_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.texture_mode == 0);
     key(&f, SDLK_DOWN);
     CHECK(f.ui_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.ui_mode == 1);
@@ -310,10 +315,37 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 0);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.hud_mode == 1);
     key(&f, SDLK_DOWN);
+    CHECK(f.draw_distance == 10);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 16);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 24);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 32);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.draw_distance == 10);
+    key(&f, SDLK_DOWN);
+    /* The filter levels: MSAA cycles 8 -> 1 -> 2 -> 4 -> 8, the anisotropic
+       filtering (opt-in, default 0) 0 -> 2 -> 4 -> 8 -> 16 -> 0. */
+    CHECK(f.filter_msaa == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 4);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_msaa == 8);
+    key(&f, SDLK_DOWN);
+    CHECK(f.filter_anisotropy == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 4);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 8);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 16);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.filter_anisotropy == 0);
+    key(&f, SDLK_DOWN);
+    CHECK(f.raytracing_mode == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 2);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 0);
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS);
     key(&f, SDLK_RETURN);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 6);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 10);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS);
@@ -392,10 +424,14 @@ static int level_selection_tests(void)
     TvFrontend f;
     tv_frontend_init(&f, &objects);
     f.screen = TV_FRONT_PLAY;
+    /* Without game or test_campaign: 0=New Game, 1=Load Game, 2=Back. */
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
     f.test_campaign = &campaign;
     key(&f, SDLK_RETURN);
+    /* With test_campaign, no game: 0=New Game, 1=Load Game, 2=Level Selection, 3=Back. */
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_DOWN);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_LEVELS);
     key(&f, SDLK_LEFT);
@@ -418,11 +454,65 @@ static int level_selection_tests(void)
     CHECK(f.screen == TV_FRONT_STORY && f.has_game && f.selected_level == 1);
     f.held_mouse = 0;
     f.screen = TV_FRONT_PLAY;
-    f.selection = 2;
+    /* With game + test_campaign: 0=New, 1=Resume, 2=Save, 3=Load, 4=Level Selection, 5=Back. */
+    f.selection = 4;
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_LEVELS);
     key(&f, SDLK_ESCAPE);
     CHECK(f.screen == TV_FRONT_PLAY && f.has_game);
+    return 0;
+}
+
+static int save_load_frontend_tests(void)
+{
+    TvObjects objects = {0};
+    TvFrontend f;
+    char dir[] = "/tmp/tv_front_save_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    tv_frontend_init(&f, &objects);
+    tv_frontend_set_save_dirs(&f, dir, NULL);
+    f.has_game = 1;
+    f.screen = TV_FRONT_PLAY;
+    f.selection = 2; /* SAVE GAME */
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_SAVE && !f.save_editing);
+    key(&f, SDLK_DOWN);
+    CHECK(f.selection == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.save_editing);
+    text_input(&f, "Test Save");
+    CHECK(!strcmp(f.save_description, "Test Save"));
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SAVE_GAME && f.save_slot == 1 && !f.save_editing);
+    /* Write a real save file in slot 1, open LOAD, verify selection & delete prompt. */
+    TvSaveState state = {.info = {.occupied = 1, .pilot_name = "Ace", .description = "Test Save",
+                                  .vox_file = "share.vox", .planet = 1, .stage = 1},
+                         .shields = 65535};
+    char path[1024];
+    tv_savegame_slot_path(dir, 1, path, sizeof(path));
+    CHECK(tv_savegame_write_file(path, &state));
+    tv_frontend_open_load(&f, TV_FRONT_FLIGHT);
+    CHECK(f.screen == TV_FRONT_LOAD && f.selection == 1 && f.save_slots[1].occupied);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_LOAD_GAME && f.save_slot == 1);
+    key(&f, SDLK_DELETE);
+    CHECK(f.save_confirm_delete);
+    key(&f, SDLK_Y);
+    CHECK(!f.save_confirm_delete && !f.save_slots[1].occupied);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_RESUME && f.screen == TV_FRONT_FLIGHT);
+    /* Scores/Credits menu flow: Main -> Scores (Top Aces) -> Credits -> Main. */
+    f.screen = TV_FRONT_MAIN;
+    f.selection = 3;
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_SCORES && f.scores_to_credits);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_CREDITS);
+    CHECK(key(&f, SDLK_ESCAPE) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    /* New #1 high score opens Words of Wisdom -> saves -> Top Aces -> Main. */
+    SDL_strlcpy(f.profile.name, "Top Gun", sizeof(f.profile.name));
+    SDL_strlcpy(f.profile.callsign, "Maverick", sizeof(f.profile.callsign));
+    CHECK(tv_frontend_record_score(&f, 15, 10, 2) == 0 && f.screen == TV_FRONT_WISDOM);
+    text_input(&f, "Check six!");
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_SCORES);
+    CHECK(!strcmp(f.scores.wisdom, "Check six!") && !strcmp(f.scores.entries[0].callsign, "Maverick"));
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_NONE && f.screen == TV_FRONT_MAIN);
+    tv_scores_path(dir, path, sizeof(path));
+    remove(path);
+    rmdir(dir);
     return 0;
 }
 
@@ -540,6 +630,7 @@ static int render_size(int width, int height, int vulkan, const char *output)
         f.screen = (TvFrontendScreen)i;
         f.test_campaign = i == TV_FRONT_LEVELS ? &campaign : NULL;
         f.time = 60;
+        if (i == TV_FRONT_CREDITS) f.scroll = 260; /* mid-scroll capture */
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
         CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
@@ -555,6 +646,11 @@ static int render_size(int width, int height, int vulkan, const char *output)
             char path[1024];
             CHECK(snprintf(path, sizeof(path), "%s.%s.bmp", output,
                            i == TV_FRONT_OPTIONS ? "options" : "quit") < (int)sizeof(path));
+            CHECK(SDL_SaveBMP(surface, path));
+        }
+        if (output && width == 1920 && i == TV_FRONT_CREDITS) {
+            char path[1024];
+            CHECK(snprintf(path, sizeof(path), "%s.credits.bmp", output) < (int)sizeof(path));
             CHECK(SDL_SaveBMP(surface, path));
         }
         if (output && width == 1920 && (i <= TV_FRONT_TITLE
@@ -632,8 +728,16 @@ static int render_size(int width, int height, int vulkan, const char *output)
 int main(int argc, char **argv)
 {
     int vulkan = argc > 1 && !strcmp(argv[1], "--vulkan");
+    /* The pixel-exact artwork checks compare the original bitmaps; the AI
+       upscaler stays off here (its own probe covers the scaled path). */
+#ifdef _WIN32
+    _putenv("TV_AI_SCALE=0");
+#else
+    setenv("TV_AI_SCALE", "0", 1);
+#endif
     CHECK(!state_tests());
     CHECK(!level_selection_tests());
+    CHECK(!save_load_frontend_tests());
     if (argc > 1) {
         CHECK(SDL_Init(SDL_INIT_VIDEO));
         CHECK(!render_size(1024, 768, vulkan, NULL));

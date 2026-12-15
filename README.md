@@ -4,39 +4,25 @@
 Fly over alien worlds, fight enemy aircraft, destroy mission targets and explore
 underground tunnels, with improvements for modern hardware.
 
+## Future roadmap
+- Controller support
+- Support for custom episodes
+- Easy to use tools to design your own levels and episodes
+- Make custom episodes a first class citizen
 
-## Gameplay(old release)
+## Gameplay footage
 
-[Watch gameplay footage on YouTube](https://www.youtube.com/watch?v=ljVVhmUBPt8&list=PLdHwmn0dPJMU).
+[Watch gameplay footage on YouTube](https://youtube.com/playlist?list=PLdHwmn0dPJMU&si=UOaB2a1GhcxGELHU).
 
-## Screenshots
-
-*Old builds, will add new screenshots soon
-
-| Arctic | Alien | Lava |
-| --- | --- | --- |
-| [![Flight over Arctic hills](docs/screenshots/arctic.webp)](docs/screenshots/arctic.webp) | [![Flight across the Alien landscape](docs/screenshots/alien.webp)](docs/screenshots/alien.webp) | [![Flight over a lava landscape](docs/screenshots/lava.webp)](docs/screenshots/lava.webp) |
-| [![Cockpit view over Arctic hills](docs/screenshots/arctic-cockpit.webp)](docs/screenshots/arctic-cockpit.webp) | [![Cockpit view across the Alien landscape](docs/screenshots/alien-cockpit.webp)](docs/screenshots/alien-cockpit.webp) | [![Cockpit view over a lava landscape](docs/screenshots/lava-cockpit.webp)](docs/screenshots/lava-cockpit.webp) |
-
-## Before you play
+## Compatibility
+- Terminal Velocity 1.2 MS-DOS CD-ROM
+- Terminal Velocity Boosted Edition
 
 You need your own legally obtained copy of **Terminal Velocity**.
-Compatibility currently targets **version 1.2**.
-
-Original game files are copyrighted and are **not included**. Place your game
-files in the `TV/` folder beside Velocitor, keeping the `TV/TVI/` movie folder
-intact.
 
 ## Getting started
-
-1. Keep the supplied `assets/` folder beside the `velocitor` application.
-2. Start `velocitor` from the folder containing `TV/`.
-3. Choose **Play Game > New Game**.
-4. Select an episode and difficulty, then enter your pilot name and call sign.
-5. Read the briefing and take flight.
-
-Use the arrow keys and Enter to navigate menus, or point and click with the
-mouse. Space continues the briefing; Esc skips it.
+We now added an easy installation step in which you can select in ISO or a folder with the game data.
+We copy the correct files automatically to make it as convenient as possible.
 
 ## Controls
 
@@ -56,27 +42,40 @@ Your aircraft moves forward automatically.
 | F5 / F6 | Step the texture scaling down / up (1x, 2x, 4x, 6x) |
 | F7 | Switch rounded / original terrain |
 | Esc | Open the return-to-menu confirmation |
-| Q | Quit immediately during flight |
 
 You can also find the controls under **Instructions** or **Options > Controls**.
 Follow the highlighted navigation marker and mission messages to find your
 objectives. Keep an eye on shields, ammunition and afterburner fuel.
 If your shields run out, **Game Over** lets you retry the level.
 
+## Enemy AI is feature complete
+Fixed all enemy ai and animations and everything should work as expected.
+
 ##  Wide screen HUD
 
 I added a wide screen HUD which is the default, the original HUD can be enabled in the option menu.
 
-## AI upscaling only used for UI elements
+## AI upscaling only used for UI elements, optional for textures
 
-We only upscale original artwork with some help of AI but keep the menu system 4/3.
-A stretch option is available. 
+We only upscale UI artwork with some help of AI but keep the menu system 4/3.
+A stretch option is available. You can however upscale it but i made it less front and center.
 
-## Performance and Quality based upscaling
+The **Options > Textures** switch (Original / AI upscaling) applies the optional
+AI upscale to the level textures as well.
 
-We added a FSR based upscaling combined met MSAA and Anisotropic filtering instead of AI upscaling.
-The results are less spectacular but this avoid AI hallucination and reduces system requirements as AI upscaling for everything is way too heavy.
-I use the original game data for everything except for explosions and some game effects.
+AI upscaling should work correctly out of the box now
+
+## Rewritten rendering system
+
+The rendering system is rewritten to support higher quality textures.
+I also added a modern lighting system and shadowing system which looks great on the original textures as on the upscaled ones.
+We now have reflections and real terrain roughness, the DOS game was originally not made for this so some parts might not look perfect.
+
+## Added MSAA and Anisotropic texture filtering
+Instead of relying on upscaling i decided to add MSAA and Anisotropic texture filtering.
+
+## Easier install for linux
+If you run Velocitor the first time you can point it to a ISO or directory and it will configure velocitor automatically.
 
 ## Optimized rendering paths 
 
@@ -84,23 +83,25 @@ Way higher FPS
 
 ## Multiplatform
 
-Linux and Windows are support. macOS can be build manually. ***Github actions is too unreliable for macOS building**
+Linux and Windows are supported. **macOS support was removed**: the Metal/MSL shader path,
+the local app-bundle script and the CI attempts cost too much for what it delivered.
+The renderer is Vulkan (SPIR-V) only.
 
-## Work in progress
+**macOS support might come back later, but has no priority at the moment**
 
-**Saving, loading saved games and high scores are not available yet.**
-Returning to the menu lets you resume the current flight, but closing the game
-ends that session.
-**A complete playthrough is not yet tested!** 
+## Feature complete
+The game is now feature complete since 0.5.1 but you might encounter some bugs. If you do let me no.
 
 
 ## License
 
-Velocitor's own code, including the re-implementation of Photex, is available under the
+Velocitor's own code, including the game engine, is available under the
 [GNU GPL-3.0](LICENSE). Original Terminal Velocity content remains the property
 of its respective rights holders and is not covered by this license.
 External software has its own terms; see
 [third-party licenses](THIRD_PARTY_NOTICES.md).
+
+I used MIT before but GPL-3.0 gives me the freedom to borrow otherwise restricted source code.
 
 For building, testing and optional component setup, see the short
 [technical notes](TECHNICAL.md).

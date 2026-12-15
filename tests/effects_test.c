@@ -39,9 +39,19 @@ static int wall(SDL_Renderer *renderer, const TvFlightCamera *camera, double z, 
                     : tv_flight_polygon(renderer, NULL, camera, vertices, 4, color);
 }
 
+/* True when the original game data is present: the archive-based effects
+   checks need it; the pipeline has no data and skips them. */
+static int game_data_available(void)
+{
+    SDL_PathInfo info;
+    return SDL_GetPathInfo("TV/STARTUP.POD", &info)
+        && info.type == SDL_PATHTYPE_FILE;
+}
+
 int main(int argc, char **argv)
 {
     int gpu = argc > 1 && !strcmp(argv[1], "--vulkan");
+    int data = game_data_available();
     SDL_Window *window = NULL;
     SDL_Surface *surface = NULL;
     SDL_Renderer *renderer;
@@ -49,31 +59,31 @@ int main(int argc, char **argv)
     TvFlightCamera camera = {.width = WIDTH, .height = HEIGHT};
     TvWeaponImpact impact = {.z = 2, .size = .5, .type = TV_IMPACT_GROUND};
     unsigned char background[WIDTH * HEIGHT * 4], image[sizeof(background)], later[sizeof(background)];
-    PhotexParticles *a = calloc(1, sizeof(*a)), *b = calloc(1, sizeof(*b));
-    PhotexParticle p = {.position = {1, 2, 3}, .velocity = {2, 3, 4},
+    EngineParticles *a = calloc(1, sizeof(*a)), *b = calloc(1, sizeof(*b));
+    EngineParticle p = {.position = {1, 2, 3}, .velocity = {2, 3, 4},
                         .acceleration = {0, -2, 0}, .lifetime = 1};
     CHECK(a && b);
-    photex_particles_add(a, &p); photex_particles_add(b, &p);
-    photex_particles_step(a, .5);
-    photex_particles_step(b, .25); photex_particles_step(b, .25);
+    engine_particles_add(a, &p); engine_particles_add(b, &p);
+    engine_particles_step(a, .5);
+    engine_particles_step(b, .25); engine_particles_step(b, .25);
     CHECK(a->count == 1 && b->count == 1);
     CHECK(fabs(a->particles[0].position[1] - b->particles[0].position[1]) < 1e-12);
-    photex_particles_step(a, .5);
+    engine_particles_step(a, .5);
     CHECK(a->count == 0);
     p.age = -.25;
-    photex_particles_add(a, &p);
-    photex_particles_step(a, .2);
+    engine_particles_add(a, &p);
+    engine_particles_step(a, .2);
     CHECK(a->particles[0].position[0] == 1);
-    photex_particles_step(a, .15);
+    engine_particles_step(a, .15);
     CHECK(fabs(a->particles[0].position[0] - 1.2) < 1e-12);
-    photex_particles_clear(a);
+    engine_particles_clear(a);
     p.age = 0;
-    for (int i = 0; i < PHOTEX_PARTICLE_LIMIT + 10; ++i) photex_particles_add(a, &p);
-    CHECK(a->count == PHOTEX_PARTICLE_LIMIT);
+    for (int i = 0; i < ENGINE_PARTICLE_LIMIT + 10; ++i) engine_particles_add(a, &p);
+    CHECK(a->count == ENGINE_PARTICLE_LIMIT);
     p.position[0] = 42;
-    photex_particles_add(a, &p);
+    engine_particles_add(a, &p);
     CHECK(a->particles[10].position[0] == 42);
-    photex_particles_clear(a);
+    engine_particles_clear(a);
     CHECK(a->count == 0);
     free(a); free(b);
 
@@ -100,6 +110,14 @@ int main(int argc, char **argv)
         tv_explosion_frames_free(frames);
     }
 
+    /* The archive-based effects checks need the game data; the
+       generated explosion frames above already prove the sprite
+       pipeline without it. */
+    if (!data) {
+        puts("No game data; skipping the archive-based effects checks.");
+        SDL_Quit();
+        return 0;
+    }
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     if (gpu) {
         CHECK(SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan"));

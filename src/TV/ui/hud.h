@@ -2,6 +2,7 @@
 #define TV_HUD_H
 
 #include "fighter.h"
+#include "pickup.h"
 #include "tank.h"
 #include "route.h"
 #include "weapon.h"
@@ -14,12 +15,14 @@ typedef struct {
     const TvFlightCamera *player;
     const TvMission *mission;
     const TvObjects *objects;
+    const TvPickups *pickups;
     const TvFighter *fighters;
     const TvTank *tanks;
     const TvPlayerWeapon *weapon;
     const TvAfterburner *afterburner;
     size_t waypoint;
     double speed;
+    double time;
     int tunnel_active;
     double tunnel_exit_x, tunnel_exit_y, tunnel_exit_z;
 } TvHudState;

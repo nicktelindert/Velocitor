@@ -4,6 +4,8 @@
 #include "objects.h"
 #include "campaign.h"
 #include "fighter.h"
+#include "savegame.h"
+#include "scores.h"
 #include <SDL3/SDL.h>
 
 typedef enum {
@@ -14,7 +16,8 @@ typedef enum {
     TV_FRONT_STORY, TV_FRONT_BRIEFING, TV_FRONT_TACTICAL,
     TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR,
     TV_FRONT_OUTRO, TV_FRONT_CLOSING, TV_FRONT_MISSION_COMPLETE, TV_FRONT_END_MOVIE, TV_FRONT_GAME_OVER,
-    TV_FRONT_EPISODES, TV_FRONT_DIFFICULTY, TV_FRONT_PILOT
+    TV_FRONT_EPISODES, TV_FRONT_DIFFICULTY, TV_FRONT_PILOT,
+    TV_FRONT_SAVE, TV_FRONT_LOAD, TV_FRONT_SCORES, TV_FRONT_WISDOM
 } TvFrontendScreen;
 
 /* Picture slots loaded from STARTUP.POD by tv_frontend_load(). The seven
@@ -26,7 +29,7 @@ enum { PUBLISHER, LOGO, TITLE, BRIEF, STORY, INST, CONTROLS, CREDITS, REG1, REG2
 typedef enum {
     TV_FRONT_NONE, TV_FRONT_NEW_GAME, TV_FRONT_RESUME,
     TV_FRONT_EXIT, TV_FRONT_SETTINGS, TV_FRONT_NEXT_LEVEL, TV_FRONT_PLAY_MOVIE, TV_FRONT_SELECT_LEVEL,
-    TV_FRONT_RETRY_LEVEL
+    TV_FRONT_RETRY_LEVEL, TV_FRONT_SAVE_GAME, TV_FRONT_LOAD_GAME
 } TvFrontendAction;
 
 typedef struct {
@@ -54,10 +57,23 @@ typedef struct {
     TvFrontendScreen screen;
     TvFrontendScreen controls_parent;
     int selection, page, has_game, controls_selection;
-    int sound_volume, music_volume, fullscreen;
-    /* The render mode: 0 = off (native resolution), 2 = quality (half
-       resolution render), 4 = performance (quarter). */
-    int render_mode;
+    int sound_volume, music_volume;
+    /* Widescreen display resolution (no 4:3): (0, 0) = Desktop fullscreen,
+       or a widescreen W x H preset. desktop_width/height cap the list to
+       the active display when non-zero. */
+    int resolution_width, resolution_height;
+    int desktop_width, desktop_height;
+    /* Outdoor terrain & object draw distance in tiles (8/10/16/24/32). */
+    int draw_distance;
+    /* The native-resolution filter levels (bug list 3): the MSAA sample
+       count (1/2/4/8) and the anisotropic filtering level (0..16) that the
+       GPU scene renders with while the frame upscale is off. */
+    int filter_msaa, filter_anisotropy;
+    /* Optional hybrid raytracing: 0 = Off, 1 = Medium, 2 = High. */
+    int raytracing_mode;
+    /* Optional AI texture quality: 0 = Original (64x64), 1 = High (256x256),
+       2 = Ultra (512x512, 2-pass AI downsampled from 1024x1024). */
+    int texture_mode;
     /* The front end presentation: 0 = original (the 4:3 letterbox),
        1 = stretch (the per-screen fill). */
     int ui_mode;
@@ -65,6 +81,7 @@ typedef struct {
        1 = wide (the widescreen atlas HUD). */
     int hud_mode;
     int has_next;
+    int has_hidden_episode;
     char level_name[64], briefing_file[64];
     char version[32];
     char load_error[64];
@@ -94,6 +111,20 @@ typedef struct {
     TvDebrief debrief;
     SDL_Keycode held_key;
     int held_mouse;
+    /* Original 8-slot DOS save%d.dat browser state (SAVESC.RAW). */
+    TvFrontendScreen save_parent;
+    int save_slot, last_save_slot;
+    int save_editing, save_confirm_delete, save_in_tunnel;
+    char save_description[20];
+    char save_error[64];
+    char save_dir[512];
+    char save_fallback_dir[512];
+    TvSaveSlotInfo save_slots[TV_SAVE_SLOTS];
+    /* Original Top Aces high-score table (score.dat) and Words of Wisdom. */
+    TvScoreTable scores;
+    int score_rank;
+    int scores_to_credits;
+    char wisdom_draft[TV_SCORE_WISDOM_SIZE];
 } TvFrontend;
 
 typedef int (*TvFrontendPreview)(void *context, SDL_Renderer *renderer,
@@ -108,6 +139,12 @@ TvFrontendAction tv_frontend_event(TvFrontend *front, const SDL_Event *event,
 TvFrontendAction tv_frontend_step(TvFrontend *front, double dt);
 void tv_frontend_return(TvFrontend *front);
 void tv_frontend_controls(TvFrontend *front);
+void tv_frontend_set_save_dirs(TvFrontend *front, const char *primary_dir, const char *fallback_dir);
+void tv_frontend_refresh_saves(TvFrontend *front);
+void tv_frontend_open_save(TvFrontend *front, TvFrontendScreen parent);
+void tv_frontend_open_load(TvFrontend *front, TvFrontendScreen parent);
+void tv_frontend_open_scores(TvFrontend *front, int to_credits);
+int tv_frontend_record_score(TvFrontend *front, int32_t air, int32_t ground, int32_t green);
 void tv_frontend_complete(TvFrontend *front, TvDebrief stats);
 void tv_frontend_game_over(TvFrontend *front);
 TvFrontendAction tv_frontend_movie_done(TvFrontend *front);

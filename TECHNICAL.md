@@ -9,9 +9,8 @@ The current development environment is Linux/Fedora. Requirements: a C11
 compiler, CMake, pkg-config, SDL3 >= 3.4, libopenmpt, libpng, glslangValidator,
 and a working Vulkan driver for normal play (the Vulkan SDK headers are not
 needed; the game talks to the loader through SDL). Fedora packages include
-`SDL3-devel`, `libopenmpt-devel`, `libpng-devel` and `glslang`. On macOS the
-build additionally uses `spirv-cross` to generate Metal shaders from the same
-GLSL sources (see the Releases section).
+`SDL3-devel`, `libopenmpt-devel`, `libpng-devel` and `glslang`.
+(macOS support was removed; the renderer is Vulkan/SPIR-V only.)
 
 Run from the repository root:
 
@@ -66,7 +65,7 @@ have no atmosphere and no deck. As a research alternative, `tools/scalefx_previe
 renders a texture four ways at 4x: nearest, bilinear, a ScaleFX-style
 edge-directed pass and the xBRZ reference. The per-texture xBRZ upscaler
 (GPL-3.0, Zenju, formerly vendored in `src/photex/render/xbrz/`) is fully
-retired: the FSR1 frame upscale replaced it, the textures stay original and
+retired: the AI 2x upscaler replaced it, the textures stay original and
 the level-load enhancement cost is gone. The options menu carries the render
 mode as "RENDER: OFF/PERFORMANCE/QUALITY" (persisted in `textures.cfg`
 inside the SDL preference directory; a legacy `textures-ai.cfg` or factor
@@ -89,11 +88,10 @@ route's point is type 5. The radar's navtarg marker renders with back-face
 culling: the model faces are single-sided, so the mirrored backs of the
 arrow parts do not draw over the front.
 Tunnel and software rendering retain their existing sliced/ordered paths.
-Rounded outdoor terrain is uploaded once per level to a 144 MiB GPU vertex buffer;
-only tiles in the terrain window are submitted. Its tile UVs are slope-corrected:
-each axis scales by the local surface stretch (capped, clamped to the tile), so
-steep walls compress the texture instead of stretching it while flat ground keeps
-the original mapping. Original terrain, caves and the
+Rounded outdoor terrain is uploaded once per level to a GPU vertex buffer;
+only tiles in the terrain window are submitted, sampling a mipmapped BC7
+`2D_ARRAY` texture (one slice per level tile) with plain `[0, 1]` tile UVs.
+Original terrain, caves and the
 software renderer use the existing dynamic path. The dynamic path also preserves
 near-plane clipping when terrain is very close to the camera.
 The outdoor terrain and object window extends ten tiles from the camera in each
@@ -178,17 +176,11 @@ sync, builds the project on GitHub runners and attaches the archives to a
 GitHub release for the tag. `workflow_dispatch` builds the same archives as
 test artifacts without creating a release.
 
-Three build jobs run: the Linux **AppImage** (Ubuntu 24.04, named
-`velocitor-<tag without dots>.appimage`), the **Windows x64** zip
+Two build jobs run: the Linux **AppImage** (Ubuntu 24.04, named
+`velocitor-<tag without dots>.appimage`) and the **Windows x64** zip
 (`windows-latest` + MSYS2 MinGW64; the SDL3, libopenmpt, libpng and MinGW
-runtime DLLs are bundled, found with `ntldd`) and the **macOS arm64** zip
-(`macos-latest`; `spirv-cross` turns the shaders into Metal source and the
-build compiles `tvgpu` with `TV_ENABLE_MSL_SHADERS`). The macOS bundle is a
-self-contained `Velocitor.app`: the Homebrew/SDL dylibs are embedded in
-`Contents/Frameworks` with their load paths rewritten through
-`install_name_tool`, the bundle is ad-hoc signed (`codesign --force --deep
--s -`), and the launcher script looks for the `TV/` game data next to the
-app or in `$VELOCITOR_TV_DIR`. A release job combines the three archives on
+runtime DLLs are bundled, found with `ntldd`). (The macOS arm64 job was
+removed with the platform support.) A release job combines the archives on
 tag pushes.
 
 The archives bundle `assets/` and `version.txt` next to the executable. The
@@ -226,37 +218,33 @@ The Vulkan rendering tests are a build option: `TV_ENABLE_VULKAN_TESTS=ON`
 registers them (the release workflow builds without them; a development
 build can keep them on).
 
-## FSR1 frame upscale (the default render path)
+## Native resolution rendering
 
-The GPU renderer upscales with frame-level FSR1 by default, in two presets:
-**Quality** renders the 3D view at half the output resolution with 8x MSAA
-and 16x anisotropic filtering; **Performance** renders at quarter
-resolution with 4x MSAA and 8x AF (both validated against the device, with
-fallbacks). The AMD FidelityFX-FSR1 reference passes (EASU upscale + RCAS
-sharpen, vendored under `assets/shaders/ffx/`, MIT) take the frame to the
-window size; the HUD composites on top at native resolution.
+The GPU renderer draws at the native window resolution: the frame-upscale
+experiment (AMD FidelityFX-FSR1 EASU+RCAS) is removed. Its quality preset
+rendered the 3D view at half the output resolution, so its reconstruction
+could never add detail beyond what the half-res sampling captured — the
+measured result matched the original look, and the presets only cost
+detail. The scene renders once at the window size and the HUD composites
+on top.
 
-The 3D geometry textures (the terrain atlas, the sky, the model and tunnel
-textures) upload with a full mip chain and sample through the surface
-sampler: bilinear filtering with mipmaps and anisotropy, which keeps the
-distant surfaces sharp and free of shimmer. The 2D layers (the frontend
-artwork, the HUD bar, the notices) keep nearest sampling without mipmaps,
-so the bitmap letters stay exact. The scene pass resolves its multisample
-colour, normal and depth targets into the 1x textures the postprocess
-passes sample; the depth also lands in an R32F colour target, since
-multisample textures cannot be sampled.
+MSAA stays: the scene renders into multisample colour, normal and depth
+targets that resolve into the 1x textures the postprocess passes sample;
+the depth also lands in an R32F colour target, since multisample textures
+cannot be sampled. The sample count (1/2/4/8) is a persisted option,
+validated against the device with fallbacks.
 
-The options menu carries the mode as "RENDER: OFF/PERFORMANCE/QUALITY"
-(persisted in `textures.cfg`, where the legacy factor values map onto it),
-F5 selects performance and F6 quality in-flight, and
-`TV_FSR1=performance|quality|off` overrides for the session.
+The texture sampling follows the persisted ANISOTROPY level: 0 (the
+default) keeps the pixel-exact nearest sampler of the original look, and
+2..16 selects the bilinear + anisotropic surface sampler, which softens
+the textures into smoother surfaces. The terrain atlas uploads
+base-level-only (no mip chain): a grid of independent tile cells would
+otherwise blend across its cell boundaries at distance. Single images
+(the cloud deck) upload with the full CPU Kaiser mip chain.
 
-The per-texture xBRZ enhancement is retired: the textures stay original,
-which removes the level-load enhancement cost entirely and keeps the
-bitmap letters untouched. The xBRZ library, the stored-source pair system
-and the factor machinery are fully removed from the codebase. The
-software renderer and the pixel-exact rendering checks stay on the native
-resolution path.
+The per-texture xBRZ enhancement and the frame upscale are both retired:
+the AI 2x level upscaler is the only scaling path. The software renderer
+and the pixel-exact rendering checks stay on the native resolution path.
 
 The 2D UI layers (the frontend artwork, the HUD bar, the notices) draw
 directly at window resolution through the renderer's own scaling, on top of

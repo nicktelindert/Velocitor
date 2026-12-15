@@ -1140,6 +1140,51 @@ static int check_light_atlas(SDL_Renderer *renderer)
             CHECK(green > 1000);
             CHECK(lamp ? unused == 0 : unused > 1000);
         }
+        /* Authentic GAME.EXE tunnel lighting: light_mode=1 switches from the
+           top-left lit quarter (green) to the top-right dark quarter (yellow,
+           shaded by ambient) on the OFF phase, and low ambient darkens walls. */
+        if (side == 256) {
+            size_t lit_green = 0, off_yellow = 0;
+            unsigned long dark_sum = 0, bright_sum = 0;
+            segment.light_face = 1;
+            segment.light_mode = 1;
+            segment.light_intensity = 65535;
+            segment.ambient = 16384;
+            tunnel.time = 0.0; /* ON phase */
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i)
+                if (image[i * 4 + 1] > 150 && image[i * 4] < 40) ++lit_green;
+            CHECK(lit_green > 1000);
+
+            tunnel.time = TV_TUNNEL_GAME_SECOND * 1.1; /* OFF phase */
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i)
+                if (image[i * 4] > 40 && image[i * 4 + 1] > 40 && image[i * 4 + 2] < 20) ++off_yellow;
+            CHECK(off_yellow > 1000);
+
+            /* Dark vs bright ambient check with no lamp. */
+            segment.light_face = -1;
+            segment.light_mode = 0;
+            segment.light_intensity = 40959;
+            segment.ambient = 8192;
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i) dark_sum += image[i * 4] + image[i * 4 + 1];
+
+            segment.ambient = 65535;
+            CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){400, 272, 224, 224}, image, 224 * 4));
+            for (size_t i = 0; i < 224 * 224; ++i) bright_sum += image[i * 4] + image[i * 4 + 1];
+            CHECK(bright_sum > dark_sum * 2);
+
+            /* Reset synthetic segment for next iteration. */
+            segment.light_mode = 0;
+            segment.light_intensity = 0;
+            segment.ambient = 0;
+            tunnel.time = 0.0;
+        }
         SDL_DestroyTexture(tunnel.textures[1]);
     }
     SDL_DestroyTexture(tunnel.textures[0]);
@@ -1295,8 +1340,12 @@ static int real_data(SDL_Renderer *renderer)
         CHECK(tv_objects_load("TV/CDROM.POD", tunnel.portals.portals[0].level, &enemies));
         CHECK(enemies.object_count == 7);
         tv_fighter_init_tunnel(&fighter, &enemies.objects[0],
-                               &enemies.definitions[enemies.objects[0].definition]);
-        CHECK(fighter.enabled && fabs(fighter.x - enemies.objects[0].x / 1048576.0) < 1e-10);
+                               &enemies.definitions[enemies.objects[0].definition], &tunnel.tunnel);
+        {
+            double cx, cy;
+            CHECK(tv_tunnel_center_at(&tunnel.tunnel, fighter.z, &cx, &cy, NULL, NULL));
+            CHECK(fighter.enabled && fabs(fighter.x - cx) < 1e-10 && fabs(fighter.y - cy) < 1e-10);
+        }
         player = (TvFlightCamera){.x = fighter.x, .y = fighter.y, .z = fighter.z - 1};
         scene = tv_model_scene_create("TV/CDROM.POD", renderer, terrain, &enemies);
         CHECK(scene != NULL);
@@ -1313,11 +1362,14 @@ static int real_data(SDL_Renderer *renderer)
             CHECK(visible > 5);
         }
         {
-            double old_z = fighter.z;
+            double old_z = fighter.z, cx, cy;
             for (n = 0; n < 60; ++n)
                 tv_fighter_step_tunnel(&fighter, &enemies.definitions[enemies.objects[0].definition],
-                                       &player, 1.0 / 60);
-            CHECK(fighter.z != old_z);
+                                       &tunnel.tunnel, &player, 1.0 / 60);
+            CHECK(fighter.z < old_z);
+            CHECK(tv_tunnel_center_at(&tunnel.tunnel, fighter.z, &cx, &cy, NULL, NULL));
+            CHECK(fabs(fighter.x - cx) < 1e-10 && fabs(fighter.y - cy) < 1e-10);
+            CHECK(tv_tunnel_contains(&tunnel, fighter.x, fighter.y, fighter.z));
         }
         targets = calloc(enemies.object_count, sizeof(*targets));
         CHECK(targets != NULL);
@@ -1384,7 +1436,7 @@ static int real_data(SDL_Renderer *renderer)
     }
     CHECK(tunnel.active && i < 200);
     CHECK(tunnel.active && camera.z > 0 && camera.z < 1);
-    tv_route_enter_tunnel(&route, &mission, tunnel.portals.portals[0].level);
+    tv_route_enter_tunnel(&route, &mission, &objects, tunnel.portals.portals[0].level);
     CHECK(route.waypoint == 4 && mission.waypoints[4].type == 4);
     CHECK(tv_tunnel_draw(&tunnel, renderer, &camera));
     pixels = malloc(1024 * 768 * 4);

@@ -15,4 +15,9 @@ enum { TV_MONITOR_X = 28, TV_MONITOR_Y = 26,
 /* Validates and returns the selected test campaign level, NULL if invalid. */
 const TvVoxEntry *frontend_selected_level(const TvFrontend *f);
 
+/* The menu line geometry shared by the renderer and the mouse buttons: the
+   line gap and the text scale that fit `count` lines between the title band
+   and the footer of the 320x200 menu box. */
+void tv_menu_line_geometry(int count, float *gap, float *scale);
+
 #endif

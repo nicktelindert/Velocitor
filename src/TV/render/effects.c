@@ -59,7 +59,7 @@ struct TvEffects {
     int frame_count[TV_EXPLOSION_KINDS];
     int classic_frames; /* the original sprites are drawn with a vertical flip */
     Explosion explosions[EFFECT_LIMIT];
-    PhotexParticles projectiles;
+    EngineParticles projectiles;
     SDL_Texture *sprite;
     SDL_Texture *cloud;
     uint32_t random;
@@ -88,7 +88,7 @@ static double noise(double x, double y)
 void tv_effects_clear(TvEffects *effects)
 {
     memset(effects->explosions, 0, sizeof(effects->explosions));
-    photex_particles_clear(&effects->projectiles);
+    engine_particles_clear(&effects->projectiles);
 }
 
 static int load_frames(TvEffects *effects, const char *path, SDL_Renderer *renderer,
@@ -370,7 +370,7 @@ void tv_effects_add(TvEffects *effects, const TvWeaponImpact *impact)
 void tv_effects_step(TvEffects *effects, double dt)
 {
     int i;
-    photex_particles_step(&effects->projectiles, dt);
+    engine_particles_step(&effects->projectiles, dt);
     for (i = 0; i < EFFECT_LIMIT; ++i) {
         Explosion *e = &effects->explosions[i];
         if (!e->active) continue;
@@ -420,10 +420,10 @@ static int draw_explosions(const TvEffects *effects, SDL_Renderer *renderer,
     return 1;
 }
 
-static PhotexParticle glow_particle(double x, double y, double z,
+static EngineParticle glow_particle(double x, double y, double z,
                                     double size, float r, float g, float b, float alpha)
 {
-    PhotexParticle p = {
+    EngineParticle p = {
         .position = {x, y, z}, .start_color = {r, g, b, alpha},
         .end_color = {r, g, b, alpha}, .lifetime = 1,
         .start_size = size, .end_size = size, .sprite = GLOW_SPRITE
@@ -431,14 +431,14 @@ static PhotexParticle glow_particle(double x, double y, double z,
     return p;
 }
 
-static void projectile_glow(PhotexParticles *particles, double x, double y, double z,
+static void projectile_glow(EngineParticles *particles, double x, double y, double z,
                             double size, float r, float g, float b, float alpha)
 {
-    PhotexParticle p = glow_particle(x, y, z, size, r, g, b, alpha);
-    photex_particles_add(particles, &p);
+    EngineParticle p = glow_particle(x, y, z, size, r, g, b, alpha);
+    engine_particles_add(particles, &p);
 }
 
-static void enemy_particles(const TvFighterShot *shot, const TvTerrain *terrain, PhotexParticle particles[2])
+static void enemy_particles(const TvFighterShot *shot, const TvTerrain *terrain, EngineParticle particles[2])
 {
     int index = shot->type == 0 ? 223 : 148;
     particles[0] = glow_particle(shot->x, shot->y, shot->z, .055,
@@ -448,7 +448,7 @@ static void enemy_particles(const TvFighterShot *shot, const TvTerrain *terrain,
     particles[1] = glow_particle(shot->x, shot->y, shot->z, .018, 1, 1, 1, .9f);
 }
 
-static void projectile_streak(PhotexParticles *particles, double x, double y, double z,
+static void projectile_streak(EngineParticles *particles, double x, double y, double z,
                               double vx, double vy, double vz, double length, double size,
                               float r, float g, float b)
 {
@@ -464,8 +464,8 @@ static void projectile_streak(PhotexParticles *particles, double x, double y, do
 void tv_effects_projectiles(TvEffects *effects, const TvPlayerWeapon *weapon,
                             const TvFighterShot *shots, size_t count, const TvTerrain *terrain)
 {
-    PhotexParticles *particles = &effects->projectiles;
-    photex_particles_clear(particles);
+    EngineParticles *particles = &effects->projectiles;
+    engine_particles_clear(particles);
     if (weapon) for (size_t i = 0; i < TV_PLAYER_SHOT_LIMIT; ++i) {
         const TvPlayerShot *p = &weapon->shots[i];
         if (!p->active) continue;
@@ -493,15 +493,15 @@ void tv_effects_projectiles(TvEffects *effects, const TvPlayerWeapon *weapon,
     for (size_t i = 0; i < count; ++i) {
         const TvFighterShot *p = &shots[i];
         if (!p->active) continue;
-        PhotexParticle enemy[2];
+        EngineParticle enemy[2];
         enemy_particles(p, terrain, enemy);
-        photex_particles_add(particles, &enemy[0]);
-        photex_particles_add(particles, &enemy[1]);
+        engine_particles_add(particles, &enemy[0]);
+        engine_particles_add(particles, &enemy[1]);
     }
 }
 
 typedef struct {
-    const PhotexParticle *particle;
+    const EngineParticle *particle;
     double x, z, depth;
 } VisibleParticle;
 
@@ -512,18 +512,18 @@ static int compare_particle(const void *a, const void *b)
 }
 
 static int draw_particles(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
-                          const PhotexParticle *first, size_t first_count,
-                          const PhotexParticle *second, size_t second_count)
+                          const EngineParticle *first, size_t first_count,
+                          const EngineParticle *second, size_t second_count)
 {
-    VisibleParticle visible[PHOTEX_PARTICLE_LIMIT * 2];
+    VisibleParticle visible[ENGINE_PARTICLE_LIMIT * 2];
     size_t count = 0;
     double cy = cos(camera->yaw), sy = sin(camera->yaw);
     double cp = cos(camera->pitch), sp = sin(camera->pitch);
-    const PhotexParticle *groups[] = {first, second};
+    const EngineParticle *groups[] = {first, second};
     size_t counts[] = {first_count, second_count};
     for (size_t group = 0; group < SDL_arraysize(groups); ++group)
     for (size_t i = 0; i < counts[group]; ++i) {
-        const PhotexParticle *p = &groups[group][i];
+        const EngineParticle *p = &groups[group][i];
         if (p->age < 0) continue;
         double x = camera->x + remainder(p->position[0] - camera->x, 256);
         double z = camera->z + remainder(p->position[2] - camera->z, 256);
@@ -534,7 +534,7 @@ static int draw_particles(const TvEffects *effects, SDL_Renderer *renderer, cons
     }
     qsort(visible, count, sizeof(visible[0]), compare_particle);
     for (size_t i = 0; i < count; ++i) {
-        const PhotexParticle *p = visible[i].particle;
+        const EngineParticle *p = visible[i].particle;
         double t = p->age / p->lifetime;
         double color_t = t <= p->color_fade_start ? 0
                        : (t - p->color_fade_start) / (1 - p->color_fade_start);
@@ -631,9 +631,43 @@ int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer,
 int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
                           const TvFighterShot *shot, const TvTerrain *terrain)
 {
-    PhotexParticle particles[2];
+    EngineParticle particles[2];
     enemy_particles(shot, terrain, particles);
     return draw_particles(effects, renderer, camera, particles, SDL_arraysize(particles), NULL, 0);
+}
+
+size_t tv_effects_collect_lights(const TvEffects *effects, TvEffectLight *out, size_t max_count)
+{
+    size_t count = 0;
+    if (!effects || !out || max_count == 0) return 0;
+    for (int i = 0; i < EFFECT_LIMIT && count < max_count; ++i) {
+        const Explosion *e = &effects->explosions[i];
+        if (!e->active) continue;
+        int kind = impact_kind(e->type);
+        double duration = explosion_duration(kind, e->type);
+        if (duration <= 0.0 || e->age >= duration) continue;
+        double progress = e->age / duration;
+        double fade = pow(fmax(0.0, 1.0 - progress), 1.4)
+                    * (0.88 + 0.12 * sin(e->age * 42.0));
+        float r = 1.0f, g = 0.50f, b = 0.14f;
+        float base_i = 2.1f;
+        if (e->type == TV_IMPACT_BILLOW) {
+            r = 0.45f; g = 1.0f; b = 0.30f;
+            base_i = 2.0f;
+        } else if (e->type == TV_IMPACT_GROUND) {
+            base_i = 2.7f;
+        } else if (e->type == TV_IMPACT_HIT) {
+            r = 1.0f; g = 0.68f; b = 0.28f;
+            base_i = 1.35f;
+        }
+        float radius = (float)(e->size * 3.8 + 2.5);
+        if (radius < 3.5f) radius = 3.5f;
+        if (radius > 11.0f) radius = 11.0f;
+        out[count++] = (TvEffectLight){
+            e->x, e->y, e->z, radius, r, g, b, (float)(base_i * fade)
+        };
+    }
+    return count;
 }
 
 int tv_effects_has_clouds(const TvEffects *effects)

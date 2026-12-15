@@ -1,8 +1,4 @@
 #define _POSIX_C_SOURCE 200809L
-/* Darwin hides the mkdtemp prototype once _POSIX_C_SOURCE is defined. */
-#ifdef __APPLE__
-#define _DARWIN_C_SOURCE
-#endif
 #include "test_recording.h"
 #include "tv_data.h"
 

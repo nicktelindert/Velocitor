@@ -138,6 +138,8 @@ int tv_player_collision_damage(TvPlayerHealth *health, double impact_speed)
     if (!health->invulnerable && health->invincibility_time <= 0)
         health->shields = damage >= health->shields ? 0 : health->shields - damage;
     health->grace = 1;
+    /* The terrain or object contact jolts the view (bug list 2). */
+    health->shake_time = TV_PLAYER_HIT_SHAKE;
     return 1;
 }
 
@@ -149,12 +151,27 @@ static double boundary_distance(const TvTerrain *terrain, const TvFlightCamera *
         p->y - tv_terrain_height(terrain, p->x, p->z) - clearance;
 }
 
+/* Ground structures plus stationary/boss objects collide solidly with the
+   player ship (while small air fighters keep passing without ground-style
+   bounces). */
+static int player_collides_logic(int logic)
+{
+    return tv_weapon_impact_type(logic) == TV_IMPACT_GROUND
+        || logic == 6 || logic == 12 || logic == 13 || logic == 22
+        || logic == 26 || logic == 27 || logic == 28 || logic == 30
+        || logic == 31 || logic == 35;
+}
+
 int tv_player_object_contact(const TvWeaponTarget *target, const TvPlayerOpening *opening,
                               const TvFlightCamera *previous, const TvFlightCamera *camera,
                               double margin, TvTargetContact *contact)
 {
     if (!tv_weapon_target_contact(target, previous, camera, 1, margin, contact)) return 0;
-    if (!opening) return 1;
+    if (!opening) {
+        if (target->body_model && target->body_model->face_count)
+            return mesh_contact(target, previous, camera, margin, contact);
+        return 1;
+    }
     TvFlightCamera origin = {.x = opening->origin[0], .y = opening->origin[1], .z = opening->origin[2]};
     TvTargetContact housing;
     /* Only the static housing that contains the portal gets a passage. */
@@ -243,8 +260,12 @@ int tv_player_collide_world(const TvTerrain *terrain, int cave, double clearance
     for (size_t i = 0; targets && i < objects->object_count; ++i) {
         const TvObject *object = &objects->objects[i];
         int logic = objects->definitions[object->definition].logic;
-        if (tv_weapon_impact_type(logic) != TV_IMPACT_GROUND
-            || (object->strength <= 0 && (logic != 0 || object->destroyed))) continue;
+        /* Indestructible logic-0 props (initial_strength <= 0) stay solid,
+           while destructible logic-0 targets (hitzo1, bases) stop colliding
+           once destroyed so they never leave invisible walls behind. */
+        if (!player_collides_logic(logic)
+            || (object->strength <= 0
+                && (logic != 0 || object->destroyed || object->initial_strength > 0))) continue;
         TvTargetContact contact;
         if (!tv_player_object_contact(&targets[i], logic == 0 ? opening : NULL,
                                         previous, camera, TV_PLAYER_COLLISION_RADIUS, &contact)

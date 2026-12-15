@@ -19,6 +19,13 @@ int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer,
                     const TvFlightCamera *camera, int clouds);
 int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
                           const TvFighterShot *shot, const TvTerrain *terrain);
+typedef struct {
+    double x, y, z;
+    float radius, r, g, b, intensity;
+} TvEffectLight;
+
+/* Collects dynamic point lights for active explosions into `out`. */
+size_t tv_effects_collect_lights(const TvEffects *effects, TvEffectLight *out, size_t max_count);
 /* True when the level's game data provides a cloud deck: space levels with a
    star sky have none. */
 int tv_effects_has_clouds(const TvEffects *effects);

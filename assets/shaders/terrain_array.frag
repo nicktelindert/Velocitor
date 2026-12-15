@@ -1,0 +1,449 @@
+#version 450
+
+layout(set = 2, binding = 0) uniform sampler2DArray image;
+layout(set = 2, binding = 1) uniform sampler2DArray normal_map;
+layout(set = 2, binding = 2) uniform sampler2DArray roughness_map;
+layout(set = 2, binding = 3) uniform sampler2DArray height_map;
+layout(set = 2, binding = 4) uniform sampler2D shadow_map;
+
+struct PointLight {
+    vec4 pos_radius;
+    vec4 color_intensity;
+};
+
+layout(set = 3, binding = 0) uniform SceneLighting {
+    vec4 sun_view;     /* xyz: unit sun dir in view space, w: sunlight weight */
+    vec4 up_view;      /* xyz: unit world-up in view space, w: 1 outdoor, 0 cave */
+    vec4 sky_color;    /* rgb: sky tint, w: normal Y sign (+1 OpenGL, -1 DirectX) */
+    vec4 ground_color; /* rgb: ground tint, w: map bitmask (1=N, 2=R, 4=H) */
+    vec4 light_meta;   /* x: active dynamic light count, y: smooth lighting enabled, z: 2D model PBR mask, w: time (s) */
+    PointLight lights[16];
+    vec4 shadow_row0;
+    vec4 shadow_row1;
+    vec4 shadow_row2;
+    vec4 shadow_meta;  /* x: shadow quality (0=off,1=med,2=high), y: 1/res, z: strength, w: rt_mode */
+} scene;
+
+layout(location = 0) in vec3 uv;
+layout(location = 1) in vec4 tint;
+layout(location = 2) in vec3 view;
+layout(location = 3) in vec3 smooth_normal;
+layout(location = 4) in float sun_vis;
+layout(location = 5) in vec2 world_xz;
+layout(location = 0) out vec4 color;
+layout(location = 1) out vec4 normal;
+/* The window-space depth as a colour output; see flight.frag. */
+layout(location = 2) out float depth_out;
+layout(location = 3) out vec4 material_out;
+
+bool build_tbn(vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec3 n_geo, vec3 n_base,
+               float sign_det, out vec3 T, out vec3 B)
+{
+    vec3 dp2perp = cross(dp2, n_geo);
+    vec3 dp1perp = cross(n_geo, dp1);
+    T = (dp2perp * duv1.x + dp1perp * duv2.x) * sign_det;
+    B = (dp2perp * duv1.y + dp1perp * duv2.y) * sign_det;
+    float max_len2 = max(dot(T, T), dot(B, B));
+    if (max_len2 < 1e-20) return false;
+    float invmax = inversesqrt(max_len2);
+    T *= invmax;
+    B *= invmax;
+    /* Re-orthogonalize tangent axes onto the smooth normal plane. */
+    T = normalize(T - n_base * dot(T, n_base));
+    B = normalize(B - n_base * dot(B, n_base));
+    return true;
+}
+
+float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_mean)
+{
+    float h = textureGrad(height_map, vec3(p, layer), duv1, duv2).r;
+    return clamp(0.5 + (h - local_mean) * 2.5, 0.0, 1.0);
+}
+
+vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
+                 vec3 V, vec3 T, vec3 B, vec3 n, float view_z,
+                 float local_mean, float border_fade, out float out_rel_h)
+{
+    float NdotV = dot(V, n);
+    float dist_fade = smoothstep(22.0, 3.0, view_z);
+    /* Fade POM cleanly at grazing angles and use offset-limited view tangent
+       so textures never warp/swim when skimming low over mountain crests. */
+    float scale = 0.042 * dist_fade * smoothstep(0.28, 0.68, NdotV) * border_fade;
+    float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
+    if (scale < 0.0005) {
+        out_rel_h = start_h;
+        return base_uv;
+    }
+    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.60);
+    float edge = min(min(base_uv.x, 1.0 - base_uv.x), min(base_uv.y, 1.0 - base_uv.y));
+    float max_allowed = min(0.042, max(edge - 0.004, 0.0) * 0.72);
+    vec2 max_shift = -v_dir * scale;
+    float shift_len = length(max_shift);
+    if (shift_len > max_allowed && shift_len > 1e-6)
+        max_shift *= (max_allowed / shift_len);
+    if (max_allowed < 0.0005) {
+        out_rel_h = start_h;
+        return base_uv;
+    }
+
+    int steps = int(mix(6.0, 12.0, dist_fade));
+    float layer_step = 1.0 / float(steps);
+    vec2 uv_step = max_shift * layer_step;
+    vec2 cur_uv = base_uv;
+    float cur_depth = 0.0;
+    float cur_h = 1.0 - start_h;
+    vec2 prev_uv = cur_uv;
+    float prev_diff = cur_h - cur_depth;
+
+    for (int i = 0; i < 12; ++i) {
+        if (i >= steps || cur_depth >= cur_h) break;
+        prev_uv = cur_uv;
+        prev_diff = cur_h - cur_depth;
+        cur_uv += uv_step;
+        cur_depth += layer_step;
+        cur_h = 1.0 - sample_rel_height(cur_uv, layer, duv1, duv2, local_mean);
+    }
+    float after_diff = cur_h - cur_depth;
+    float denom = prev_diff - after_diff;
+    float weight = denom > 1e-5 ? clamp(prev_diff / denom, 0.0, 1.0) : 0.0;
+    vec2 final_uv = mix(prev_uv, cur_uv, weight);
+    out_rel_h = sample_rel_height(final_uv, layer, duv1, duv2, local_mean);
+    return final_uv;
+}
+
+float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
+                         float start_h, float local_mean, float border_fade,
+                         vec3 L, vec3 T, vec3 B, vec3 n, float view_z)
+{
+    float NdotL = dot(L, n);
+    float fade = smoothstep(22.0, 4.0, view_z) * border_fade;
+    if (NdotL <= 0.08 || fade < 0.01) return 1.0;
+    float edge = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
+    float max_allowed = min(0.055, max(edge - 0.004, 0.0) * 0.75);
+    if (max_allowed < 0.0005) return 1.0;
+    vec2 l_dir = vec2(dot(L, T), dot(L, B)) / max(NdotL, 0.40);
+    vec2 max_step = l_dir * (0.052 * fade);
+    float step_len = length(max_step);
+    if (step_len > max_allowed && step_len > 1e-6)
+        max_step *= (max_allowed / step_len);
+
+    float shadow = 0.0;
+    for (int i = 1; i <= 4; ++i) {
+        float t = float(i) * 0.25;
+        vec2 suv = sample_uv + max_step * t;
+        float h = sample_rel_height(suv, layer, duv1, duv2, local_mean);
+        float ray_h = start_h + t * 0.55;
+        shadow = max(shadow, clamp((h - ray_h) * 3.2, 0.0, 1.0));
+    }
+    return 1.0 - shadow * 0.55 * fade;
+}
+
+float ggx_specular(vec3 N, vec3 V, vec3 L, float roughness)
+{
+    float NdotL = max(dot(N, L), 0.0);
+    if (NdotL <= 0.0) return 0.0;
+    float NdotV = max(dot(N, V), 0.001);
+    vec3 H = normalize(L + V);
+    float NdotH = max(dot(N, H), 0.0);
+    float VdotH = max(dot(V, H), 0.0);
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * denom * denom + 1e-6);
+    float k = (roughness + 1.0);
+    k = (k * k) * 0.125;
+    float G = (NdotV / (NdotV * (1.0 - k) + k)) * (NdotL / (NdotL * (1.0 - k) + k));
+    float F = 0.04 + 0.96 * pow(1.0 - VdotH, 5.0);
+    return (D * G * F) / (4.0 * NdotV * NdotL + 1e-4) * NdotL;
+}
+
+vec3 eval_dynamic_lights(vec3 lin_albedo, vec3 N, vec3 V, float roughness, vec3 view_pos)
+{
+    int count = int(scene.light_meta.x + 0.5);
+    vec3 accum = vec3(0.0);
+    for (int i = 0; i < 16; ++i) {
+        if (i >= count) break;
+        vec3 to_l = scene.lights[i].pos_radius.xyz - view_pos;
+        float r = scene.lights[i].pos_radius.w;
+        float d2 = dot(to_l, to_l);
+        if (d2 >= r * r) continue;
+        float d = sqrt(max(d2, 1e-5));
+        float w = max(1.0 - d / r, 0.0);
+        float atten = (w * w) / (1.0 + d2 * 0.30) * scene.lights[i].color_intensity.w;
+        vec3 L = to_l / d;
+        float ndl = max(dot(N, L), 0.0);
+        if (ndl <= 0.0) continue;
+        float spec = ggx_specular(N, V, L, roughness) * 1.65;
+        accum += scene.lights[i].color_intensity.rgb * atten * (lin_albedo * ndl * 0.95 + vec3(spec));
+    }
+    return accum;
+}
+
+/* Soft filmic highlight shoulder: leaves [0..0.78] untouched to keep original
+   midtones faithful, and smoothly rolls off bright flashes/specular above it. */
+vec3 tonemap_srgb(vec3 linear_col)
+{
+    vec3 excess = max(linear_col - vec3(0.78), vec3(0.0));
+    vec3 mapped = min(linear_col, vec3(0.78)) + excess / (vec3(1.0) + excess * 2.2);
+    return pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+}
+
+float eval_sun_shadow(vec3 view_pos, vec3 n_geo, vec3 L)
+{
+    if (scene.shadow_meta.x < 0.5) return 1.0;
+    float ndl = max(dot(n_geo, L), 0.0);
+    vec3 p = view_pos + n_geo * (0.025 + 0.045 * (1.0 - ndl));
+    float nx = dot(p, scene.shadow_row0.xyz) + scene.shadow_row0.w;
+    float ny = dot(p, scene.shadow_row1.xyz) + scene.shadow_row1.w;
+    float nz = dot(p, scene.shadow_row2.xyz) + scene.shadow_row2.w;
+    vec2 suv = vec2(nx * 0.5 + 0.5, 0.5 - ny * 0.5);
+    if (any(lessThanEqual(suv, vec2(0.002))) || any(greaterThanEqual(suv, vec2(0.998)))
+        || nz <= 0.0 || nz >= 1.0)
+        return 1.0;
+    float edge = max(abs(nx), abs(ny));
+    float fade = 1.0 - smoothstep(0.80, 0.98, edge);
+    if (fade <= 0.0) return 1.0;
+    float bias = 0.0014 + 0.0018 * (1.0 - ndl);
+    float texel = scene.shadow_meta.y;
+    float lit = 0.0;
+    if (scene.shadow_meta.x > 1.5) {
+        for (int oy = -1; oy <= 1; ++oy) {
+            for (int ox = -1; ox <= 1; ++ox) {
+                float d = texture(shadow_map, suv + vec2(ox, oy) * (texel * 1.15)).r;
+                lit += (nz - bias <= d) ? 1.0 : 0.0;
+            }
+        }
+        lit *= (1.0 / 9.0);
+    } else {
+        const vec2 offs[4] = vec2[4](
+            vec2(-0.65, -0.35), vec2(0.35, -0.65),
+            vec2(0.65,  0.35),  vec2(-0.35, 0.65)
+        );
+        for (int k = 0; k < 4; ++k) {
+            float d = texture(shadow_map, suv + offs[k] * (texel * 1.25)).r;
+            lit += (nz - bias <= d) ? 1.0 : 0.0;
+        }
+        lit *= 0.25;
+    }
+    return mix(1.0, mix(1.0 - scene.shadow_meta.z, 1.0, lit), fade);
+}
+
+/* Periodic (16-tile) multi-wave water ripple gradient (dh/dx, dh/dz) and crest height. */
+vec2 water_ripple_grad(vec2 p, float t, out float crest)
+{
+    const float k_scale = 6.28318530718 / 16.0;
+    vec2 k1 = vec2(5.0, 3.0) * k_scale;
+    vec2 k2 = vec2(-4.0, 7.0) * k_scale;
+    vec2 k3 = vec2(11.0, -9.0) * k_scale;
+    vec2 k4 = vec2(-13.0, -7.0) * k_scale;
+    float p1 = dot(p, k1) + t * 1.25;
+    float p2 = dot(p, k2) - t * 1.65;
+    float p3 = dot(p, k3) + t * 2.35;
+    float p4 = dot(p, k4) - t * 2.85;
+    crest = sin(p1) * 0.40 + sin(p2) * 0.30 + sin(p3) * 0.18 + sin(p4) * 0.12;
+    vec2 g = normalize(k1) * (cos(p1) * 0.110)
+           + normalize(k2) * (cos(p2) * 0.085)
+           + normalize(k3) * (cos(p3) * 0.055)
+           + normalize(k4) * (cos(p4) * 0.038);
+    return g;
+}
+
+/* Slow, viscous periodic (16-tile) lava convection gradient and travelling heat wave. */
+void lava_flow_eval(vec2 p, float t, out vec2 grad, out float pulse)
+{
+    const float k_scale = 6.28318530718 / 16.0;
+    vec2 k1 = vec2(4.0, 3.0) * k_scale;
+    vec2 k2 = vec2(-3.0, 5.0) * k_scale;
+    vec2 k3 = vec2(7.0, -6.0) * k_scale;
+    float p1 = dot(p, k1) + t * 0.85;
+    float p2 = dot(p, k2) - t * 1.15;
+    float p3 = dot(p, k3) + t * 1.55;
+    grad = normalize(k1) * (cos(p1) * 0.14)
+         + normalize(k2) * (cos(p2) * 0.11)
+         + normalize(k3) * (cos(p3) * 0.07);
+    float w = sin(p1) * 0.50 + sin(p2) * 0.35 + sin(p3) * 0.15;
+    pulse = clamp(0.5 + 0.5 * w, 0.0, 1.0);
+}
+
+void main()
+{
+    vec3 dp1 = dFdx(view);
+    vec3 dp2 = dFdy(view);
+    vec3 raw_n = cross(dp1, dp2);
+    float magnitude = length(raw_n);
+    vec3 n_geo = magnitude > 1e-20 ? raw_n / magnitude : vec3(0.0, 0.0, -1.0);
+    float sign_det = 1.0;
+    if (dot(n_geo, view) > 0.0) {
+        n_geo = -n_geo;
+        sign_det = -1.0;
+    }
+
+    float sn_len = length(smooth_normal);
+    bool has_smooth = sn_len > 0.1;
+    vec3 n_base = has_smooth ? (smooth_normal / sn_len) : n_geo;
+    if (has_smooth && dot(n_base, view) > 0.0) n_base = -n_base;
+    normal = vec4(n_base, 1.0);
+
+    int flags = int(scene.ground_color.w + 0.5);
+    int dyn_count = int(scene.light_meta.x + 0.5);
+    bool is_water = (sun_vis > 1.5 && sun_vis < 3.5);
+    bool is_lava = (sun_vis > 3.5);
+    float anim_time = scene.light_meta.w;
+    bool enhanced = flags != 0 || scene.light_meta.y > 0.5 || dyn_count > 0
+                 || scene.shadow_meta.x > 0.5 || is_water || is_lava;
+    vec3 mat_n = n_base;
+    float mat_r = 0.82;
+    if (!enhanced) {
+        color = texture(image, uv) * tint;
+        if (color.a == 0.0) discard;
+    } else {
+        vec2 duv1 = dFdx(uv.xy);
+        vec2 duv2 = dFdy(uv.xy);
+        vec3 T, B;
+        bool has_tbn = ((flags & 5) != 0 || is_water || is_lava)
+            && build_tbn(dp1, dp2, duv1, duv2, n_geo, n_base, sign_det, T, B);
+        bool has_height = (flags & 4) != 0 && has_tbn;
+        float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float border_fade = smoothstep(0.01, 0.14, edge);
+        vec2 sample_uv = uv.xy;
+        float local_mean = 0.5;
+        float rel_h = 0.5;
+        vec3 V = normalize(-view);
+
+        float water_mask = 0.0;
+        vec2 water_grad = vec2(0.0);
+        float water_fade = 0.0;
+        float water_crest = 0.0;
+        vec2 lava_grad = vec2(0.0);
+        float lava_pulse = 0.0;
+        float lava_molten = 0.0;
+        if (is_water) {
+            vec4 base_w = textureGrad(image, vec3(uv.xy, uv.z), duv1, duv2);
+            float teal = min(base_w.g, base_w.b) - base_w.r;
+            float blue_ratio = base_w.b - base_w.g * 0.65;
+            water_mask = smoothstep(0.03, 0.11, teal) * smoothstep(0.0, 0.06, blue_ratio);
+            if (water_mask > 0.5) has_height = false;
+        }
+        if (has_height) {
+            local_mean = mix(0.5, textureLod(height_map, vec3(uv.xy, uv.z), 5.0).r, 0.45);
+            sample_uv = parallax_uv(uv.xy, uv.z, duv1, duv2, V,
+                                    T, B, n_base, view.z, local_mean, border_fade, rel_h);
+        }
+        if (is_water && water_mask > 0.001) {
+            water_fade = smoothstep(46.0, 4.0, view.z) * water_mask;
+            water_grad = water_ripple_grad(world_xz, anim_time, water_crest);
+            vec2 uv_off = vec2(water_grad.y, water_grad.x) * (0.11 * water_fade * border_fade);
+            sample_uv = clamp(sample_uv + uv_off, vec2(0.002), vec2(0.998));
+        } else if (is_lava) {
+            float lava_fade = smoothstep(46.0, 4.0, view.z);
+            lava_flow_eval(world_xz, anim_time, lava_grad, lava_pulse);
+            vec4 base_lava = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
+            /* Match glowing red-orange magma veins/flows, not dark volcanic rock. */
+            float red_dom = base_lava.r - max(base_lava.g, base_lava.b);
+            lava_molten = smoothstep(0.32, 0.58, base_lava.r)
+                        * smoothstep(0.22, 0.42, red_dom)
+                        * smoothstep(0.22, 0.06, base_lava.b);
+            vec2 uv_off = vec2(lava_grad.y, lava_grad.x) * (0.16 * lava_molten * lava_fade * border_fade);
+            sample_uv = clamp(sample_uv + uv_off, vec2(0.002), vec2(0.998));
+            lava_grad *= lava_molten * lava_fade;
+        }
+        vec4 tex = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
+        if (tex.a == 0.0) discard;
+        vec3 N = n_base;
+        if ((flags & 1) != 0 && has_tbn) {
+            vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
+            ts.xy *= mix(1.85, 0.40, water_mask);
+            ts.z = max(ts.z, 0.08);
+            ts = normalize(ts);
+            N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n_base * ts.z);
+        }
+        if (is_water && has_tbn && water_fade > 0.001) {
+            N = normalize(N - B * (water_grad.x * water_fade) - T * (water_grad.y * water_fade));
+        } else if (is_lava && has_tbn && lava_molten > 0.001) {
+            N = normalize(N - B * lava_grad.x - T * lava_grad.y);
+        }
+        float roughness = 0.82;
+        if ((flags & 2) != 0) {
+            float raw_r = textureGrad(roughness_map, vec3(sample_uv, uv.z), duv1, duv2).r;
+            roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
+        }
+        if (is_water && water_mask > 0.001) {
+            roughness = mix(roughness, 0.28, 0.82 * water_mask);
+        }
+        mat_n = N;
+        mat_r = roughness;
+        float height_shadow = 1.0;
+        if (has_height) {
+            vec3 L_sh = scene.up_view.w > 0.5
+                ? normalize(scene.sun_view.xyz)
+                : normalize(-view + vec3(0.0, 0.20, 0.0));
+            height_shadow = height_self_shadow(sample_uv, uv.z, duv1, duv2, rel_h,
+                                               local_mean, border_fade, L_sh, T, B, n_base, view.z);
+        }
+        float vis_decoded = sun_vis - (is_lava ? 4.0 : (is_water ? 2.0 : 0.0));
+        float mountain_vis = has_smooth ? clamp(vis_decoded, 0.0, 1.0) : 1.0;
+        float dyn_shadow = (scene.up_view.w > 0.5)
+            ? eval_sun_shadow(view, n_base, normalize(scene.sun_view.xyz))
+            : 1.0;
+        float sun_shadow = min(mountain_vis, dyn_shadow) * height_shadow;
+        float cavity = has_height ? clamp(0.70 + rel_h * 0.56, 0.70, 1.15) : 1.0;
+
+        vec3 lin_albedo = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
+        vec3 lit_lin;
+        if (scene.up_view.w > 0.5) {
+            vec3 L = normalize(scene.sun_view.xyz);
+            vec3 U = normalize(scene.up_view.xyz);
+            vec3 sky_lin = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
+            vec3 ground_lin = pow(max(scene.ground_color.rgb, vec3(0.0)), vec3(2.2));
+            float sky_p = 0.5 + 0.5 * dot(N, U);
+            if (has_smooth) {
+                /* True smooth per-pixel outdoor lighting with mountain + dynamic shadows. */
+                vec3 amb_lin = mix(ground_lin, sky_lin, sky_p) * 0.46;
+                float ndl = max(dot(N, L), 0.0);
+                vec3 sun_lin = vec3(1.0, 0.96, 0.88) * (ndl * sun_shadow * 0.82);
+                lit_lin = lin_albedo * (amb_lin + sun_lin) * cavity;
+            } else {
+                /* Synthetic/flat vertices without vertex normals keep tint base. */
+                float sky_g = 0.5 + 0.5 * dot(n_geo, U);
+                float key_w = max(scene.sun_view.w, 0.58);
+                vec3 lit_geo = mix(mix(scene.ground_color.rgb, scene.sky_color.rgb, sky_g),
+                                   vec3(max(dot(n_geo, L), 0.0)), key_w);
+                vec3 lit_pbr = mix(mix(scene.ground_color.rgb, scene.sky_color.rgb, sky_p),
+                                   vec3(max(dot(N, L), 0.0) * sun_shadow), key_w);
+                vec3 relief = clamp(lit_pbr / max(lit_geo, vec3(0.08)), vec3(0.30), vec3(1.85));
+                vec3 tint_lin = pow(max(tint.rgb, vec3(0.0)), vec3(2.2));
+                lit_lin = lin_albedo * tint_lin * pow(relief, vec3(2.2)) * cavity;
+            }
+            float sun_scale = scene.sun_view.w * 2.2;
+            float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow;
+            float gloss = 1.0 - roughness;
+            float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            vec3 env_spec = sky_lin * fresnel * (gloss * gloss * gloss) * 0.40
+                          * (0.35 + 0.65 * sky_p) * cavity;
+            lit_lin += vec3(1.0, 0.96, 0.88) * spec + env_spec;
+        } else {
+            vec3 tint_lin = pow(max(tint.rgb, vec3(0.0)), vec3(2.2));
+            lit_lin = lin_albedo * tint_lin * cavity;
+        }
+        if (is_water && water_fade > 0.001) {
+            /* Subtle sunlit sheen on wave crests so motion reads from any angle. */
+            float crest_sheen = smoothstep(0.15, 0.85, water_crest) * 0.055 * water_fade;
+            lit_lin += mix(lin_albedo, vec3(0.55, 0.78, 0.82), 0.5) * crest_sheen;
+        } else if (is_lava && lava_molten > 0.001) {
+            /* Travelling heat waves around the lava's own color (no flat tint washout). */
+            float heat_wave = lava_pulse * 2.0 - 1.0;
+            float hot_peak = smoothstep(0.58, 1.0, lava_pulse);
+            lit_lin *= 1.0 + lava_molten * (0.38 * heat_wave);
+            lit_lin += lin_albedo * (lava_molten * (0.15 + 0.95 * hot_peak));
+        }
+        if (dyn_count > 0) {
+            lit_lin += eval_dynamic_lights(lin_albedo, N, V, roughness, view);
+        }
+        color = vec4(tonemap_srgb(lit_lin), tex.a * tint.a);
+    }
+
+    material_out = vec4(mat_n * 0.5 + 0.5, mat_r);
+    float depth = 0.001 / view.z;
+    gl_FragDepth = depth;
+    depth_out = depth;
+}
