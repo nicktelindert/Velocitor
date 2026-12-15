@@ -4,11 +4,17 @@
 Fly over alien worlds, fight enemy aircraft, destroy mission targets and explore
 underground tunnels, with improvements for modern hardware.
 
-## Future roadmap
-- Controller support
-- Support for custom episodes
-- Easy to use tools to design your own levels and episodes
-- Make custom episodes a first class citizen
+## Future plan
+Now that the game itself is pretty solid, i can finally begin with completing my whole vision for this project.
+I will integrate a full easy to use level/terrain editor and let people make there own episodes. 
+The end goal is that people can share custom episodes with each other and that people can download episodes from within the game.
+I have the technical details ready to build it. The only thing i am sure about is how people will get access to the custom episodes.
+
+### A few ideas
+- I will ship custom episodes people submitted?
+- I will make a curated list to which i add download urls which people submit
+
+_I will probably include the best custom episodes as a showcase(with permission of course)_
 
 ## Gameplay footage
 

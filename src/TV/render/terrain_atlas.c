@@ -21,6 +21,19 @@ enum { TV_ATLAS_MIN_BUDGET = TV_TILE_SIZE * 4 };
 enum { TV_ATLAS_MAX_BUDGET = 8192 };
 
 static float terrain_atlas_cell = TV_TILE_SIZE;
+static TvTerrainProgressFn atlas_progress_fn;
+static void *atlas_progress_userdata;
+
+void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata)
+{
+    atlas_progress_fn = fn;
+    atlas_progress_userdata = userdata;
+}
+
+static void report_atlas_progress(const char *stage, int current, int total)
+{
+    if (atlas_progress_fn) atlas_progress_fn(stage, current, total, atlas_progress_userdata);
+}
 
 float tv_terrain_atlas_cell(void)
 {
@@ -353,8 +366,10 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             const int stride = tv_terrain_atlas_strip_stride();
             unsigned batch_cells = (unsigned)(TV_AI_MAX_INPUT_SIDE / (stride * 2));
             size_t offset = 0;
+            const char *stage = ultra ? "UPSCALING TERRAIN (ULTRA)" : "UPSCALING TERRAIN";
             if (ultra && batch_cells > 4) batch_cells = 4;
             if (batch_cells < 1) batch_cells = 1;
+            report_atlas_progress(stage, 0, (int)missing_count);
             while (offset < missing_count) {
                 unsigned in_batch = batch_cells;
                 if ((size_t)in_batch > missing_count - offset)
@@ -432,6 +447,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
                         tv_texture_cache_store_bc7(level_name, prefix, name, &tiles[idx]);
                     }
                     SDL_DestroySurface(tile_surface);
+                    report_atlas_progress(stage, (int)(offset + c + 1), (int)missing_count);
                 }
                 SDL_DestroySurface(pass2_out);
                 SDL_DestroySurface(upscaled);
@@ -471,6 +487,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             }
             if (level_name && *level_name)
                 tv_texture_cache_store_bc7(level_name, "orig_", name, &tiles[i]);
+            report_atlas_progress("PREPARING TERRAIN", (int)(i + 1), (int)count);
         }
         SDL_DestroySurface(tile_surface);
     }
@@ -549,7 +566,13 @@ static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain
         const int stride = cell + pad * 2;
         unsigned batch_cells = (unsigned)(TV_AI_MAX_INPUT_SIDE / stride);
         size_t offset = 0;
+        static const char *const kPbrStageNames[TV_AI_PBR_COUNT] = {
+            "GENERATING NORMAL MAPS", "GENERATING ROUGHNESS MAPS", "GENERATING HEIGHT MAPS"
+        };
+        const char *pbr_stage = (map >= 0 && map < TV_AI_PBR_COUNT)
+            ? kPbrStageNames[map] : "GENERATING PBR MAPS";
         if (batch_cells < 1) batch_cells = 1;
+        report_atlas_progress(pbr_stage, 0, (int)missing_count);
         while (offset < missing_count) {
             unsigned in_batch = batch_cells;
             if ((size_t)in_batch > missing_count - offset)
@@ -613,6 +636,7 @@ static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain
                     tv_texture_cache_store_bc7(level_name, prefix, name, &pbr_tiles[idx]);
                 }
                 SDL_DestroySurface(tile_surface);
+                report_atlas_progress(pbr_stage, (int)(offset + c + 1), (int)missing_count);
                 if (!ok) {
                     SDL_DestroySurface(generated);
                     SDL_DestroySurface(strip);

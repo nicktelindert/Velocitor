@@ -18,6 +18,11 @@
    (0, `orig_*.dds`), High 256x256 1-pass 4x AI tiles (1, `up_*.dds`), or Ultra
    512x512 2-pass 4x AI tiles downsampled from 1024x1024 (2, `ultra_*.dds`),
    converting and caching missing tiles on first level load. */
+typedef void (*TvTerrainProgressFn)(const char *stage, int current, int total, void *userdata);
+/* Optional progress callback invoked while upscaling/encoding terrain tiles
+   and PBR maps; pass NULL to disable. */
+void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata);
+
 TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
                                   int fog_enabled, const char *level_name, int ai_textures);
 /* Releases the atlas and every split texture. NULL is allowed. */
