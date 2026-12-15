@@ -358,6 +358,11 @@ int tv_movie_play(TvMovie *movie, SDL_Renderer *renderer, int sound, int volume)
             if ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_SPACE
                     || event.key.key == SDLK_RETURN || event.key.key == SDLK_F1))
+                || (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+                    && (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH
+                        || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST
+                        || event.gbutton.button == SDL_GAMEPAD_BUTTON_START
+                        || event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK))
                 || (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)) {
                 ok = 1;
                 goto done;

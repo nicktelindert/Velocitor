@@ -647,33 +647,56 @@ static int monitor_line_centered(TvFrontend *f, SDL_Renderer *r, int width, int 
     return label(r, x, y0 + y * sy, scale * sx, text, color);
 }
 
-/* Options CONTROLS and the in-flight F1 screen: the current key bindings
-   listed in the cockpit monitor, styled after the original customize list
-   but showing this port's actual bindings. */
+/* Options CONTROLS and the in-flight F1 screen: two-column layout showing
+   both keyboard bindings and the Xbox controller layout in crisp 8x8 VGA
+   text inside the SAVESC.RAW cockpit monitor. */
 static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
-    static const char *const lines[] = {
-        "UP : UP",
-        "DOWN : DOWN",
-        "LEFT : LEFT",
-        "RIGHT : RIGHT",
-        "FIRE : SPACE",
-        "AFTERBURNER : ALT",
-        "THROTTLE UP : W",
-        "THROTTLE DOWN : S",
-        "SELECT WEAPON : 1 - 7",
-        "CAMERA / CROSSHAIR : C / X",
-        "SAVE / LOAD / QUICK : F2 / F3 / F6"};
-    const int count = (int)(sizeof(lines) / sizeof(*lines));
-    const float scale = .34f, gap = (FONT_HEIGHT + 6) * scale;
-    float y;
+    static const char *const kb_lines[] = {
+        "STEER: ARROWS",
+        "FIRE: SPACE",
+        "AFTERBURN: ALT",
+        "THROTTLE: W / S",
+        "WEAPONS: 1 - 7",
+        "CAM/SIGHT: C / X",
+        "SAVE: F2/F3/F6",
+        "PAUSE/HELP: ESC/F1"
+    };
+    static const char *const pad_lines[] = {
+        "STEER: L-STICK",
+        "FIRE: RT / A",
+        "AFTERBURN: LT / B",
+        "THROTTLE: R-STK/DPAD",
+        "WEAPONS: LB / RB",
+        "CAM/SIGHT: Y / X",
+        "MENU: A / B",
+        "PAUSE/HELP: STR/VIEW"
+    };
+    const int count = (int)(sizeof(kb_lines) / sizeof(*kb_lines));
+    const float col_kb = TV_MONITOR_X + 6.0f;
+    const float col_pad = TV_MONITOR_X + 138.0f;
+    const float header_y = TV_MONITOR_Y + 18.0f;
+    const float row_top = TV_MONITOR_Y + 34.0f;
+    const float row_gap = 10.0f;
+    float sx, sy, x0, y0;
     int i, ok = 1;
     if (!monitor_screen(f, r, width, height)) return 0;
-    y = TV_MONITOR_Y + (TV_MONITOR_H - count * gap) / 2;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)) return 0;
+    ok = vga_text(r, x0, y0, sx, sy, col_kb, header_y, "KEYBOARD", orange)
+      && vga_text(r, x0, y0, sx, sy, col_pad, header_y, "XBOX CONTROLLER", orange);
     for (i = 0; ok && i < count; ++i) {
-        ok = monitor_line_centered(f, r, width, height, y, scale, lines[i], white);
-        y += gap;
+        float y = row_top + i * row_gap;
+        ok = vga_text(r, x0, y0, sx, sy, col_kb, y, kb_lines[i], white)
+          && vga_text(r, x0, y0, sx, sy, col_pad, y, pad_lines[i], green);
     }
+    if (ok) {
+        const char *hint = "PRESS ANY KEY OR B TO CLOSE";
+        float hx = TV_MONITOR_X + (TV_MONITOR_W - vga_text_width(hint)) * 0.5f;
+        ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 14.0f, hint, dim_green);
+    }
+    if (!SDL_SetRenderScale(r, 1, 1)
+        || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
     return ok;
 }
 
@@ -865,8 +888,11 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (!SDL_SetRenderScale(r, 1, 1)) return 0;
     if (!background(f, r, BRIEF, width, height, 1, aspect)) return 0;
     if (preview && !preview(context, r, f, ship_view)) return 0;
-    snprintf(name, sizeof(name), "%s%s", f->draft.name, f->selection == 0 ? "_" : "");
-    snprintf(callsign, sizeof(callsign), "%s%s", f->draft.callsign,
+    snprintf(name, sizeof(name), "%s%s",
+             f->draft.name[0] ? f->draft.name : "John Doe",
+             f->selection == 0 ? "_" : "");
+    snprintf(callsign, sizeof(callsign), "%s%s",
+             f->draft.callsign[0] ? f->draft.callsign : "Ice Man",
              f->selection == 1 ? "_" : "");
     items[0] = "Enter your name, pilot";
     items[1] = name;
