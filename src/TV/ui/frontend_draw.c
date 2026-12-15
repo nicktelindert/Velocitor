@@ -679,12 +679,14 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
 
 /* One credits line centred in the 320x200 overlay space; a name^call-sign
    pair renders in the two columns of the original beta tester list. */
-static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const char *text)
+static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y,
+                        const char *text, SDL_Color color)
 {
     const float scale = .4f;
     char name[64];
     const char *callsign = strchr(text, '^');
     size_t length = callsign ? (size_t)(callsign - text) : strlen(text);
+    if (!text[0]) return 1;
     if (length >= sizeof(name)) length = sizeof(name) - 1;
     memcpy(name, text, length);
     name[length] = '\0';
@@ -692,8 +694,8 @@ static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const
         /* The two columns of the original beta tester list: the names start
            at x=20, the call signs at x=190; each column shrinks to fit. */
         int name_width = 0, sign_width = 0;
-        SDL_Texture *left = menu_line(f, r, name, 0, white, &name_width);
-        SDL_Texture *right = menu_line(f, r, callsign + 1, 0, white, &sign_width);
+        SDL_Texture *left = menu_line(f, r, name, 0, color, &name_width);
+        SDL_Texture *right = menu_line(f, r, callsign + 1, 0, color, &sign_width);
         if (left && right) {
             float name_fit = fminf(scale, 160.f / name_width);
             float sign_fit = fminf(scale, 110.f / sign_width);
@@ -702,23 +704,24 @@ static int credits_line(TvFrontend *f, SDL_Renderer *r, float x0, float y, const
                 && SDL_RenderTexture(r, right, NULL, &(SDL_FRect){
                        x0 + 190, y, sign_width * sign_fit, (FONT_HEIGHT + 2) * sign_fit});
         }
-        return label(r, x0 + 20, y, scale * 3, name, white)
-            && label(r, x0 + 190, y, scale * 3, callsign + 1, white);
+        return label(r, x0 + 20, y, scale * 3, name, color)
+            && label(r, x0 + 190, y, scale * 3, callsign + 1, color);
     }
     {
         int width = 0;
-        SDL_Texture *line = menu_line(f, r, name, 0, white, &width);
+        SDL_Texture *line = menu_line(f, r, name, 0, color, &width);
         if (line) {
             float fit = fminf(scale, 312.f / width);
             return SDL_RenderTexture(r, line, NULL, &(SDL_FRect){
                 x0 + (320 - width * fit) / 2, y, width * fit, (FONT_HEIGHT + 2) * fit});
         }
-        return label(r, x0 + (320 - strlen(name) * 7 * scale * 3) / 2, y, scale * 3, name, white);
+        return label(r, x0 + (320 - strlen(name) * 7 * scale * 3) / 2, y, scale * 3, name, color);
     }
 }
 
 /* The original credits: the GAME.EXE text scrolls over the CREDITS.RAW
-   artwork, like the 1995 front end. */
+   artwork, like the 1995 front end, using amber-gold for section headings
+   and white for names. */
 static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height)
 {
     const float gap = TV_CREDITS_LINE_GAP;
@@ -732,8 +735,12 @@ static int credits_overlay(TvFrontend *f, SDL_Renderer *r, int width, int height
     for (i = 0; ok && i < tv_credits_line_count; ++i) {
         float y = y0 + 200 - scroll + i * gap;
         if (y > y0 + 200) break;
-        if (y + (FONT_HEIGHT + 2) * .4f > y0)
-            ok = credits_line(f, r, x0, y, tv_credits_lines[i]);
+        if (y + (FONT_HEIGHT + 2) * .4f > y0) {
+            int is_header = (i == 0)
+                || (i > 0 && tv_credits_lines[i - 1][0] == '\0')
+                || (strcmp(tv_credits_lines[i], "Test Pilot^Call Sign") == 0);
+            ok = credits_line(f, r, x0, y, tv_credits_lines[i], is_header ? orange : white);
+        }
     }
     if (!SDL_SetRenderClipRect(r, NULL)) ok = 0;
     return overlay_end(r, ok);
