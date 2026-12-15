@@ -485,13 +485,16 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
         double dx, dz, dy, right, forward;
         int bx, by, j;
-        if (obj->strength <= 0 || obj->destroyed || (def->logic != 7 && def->logic != 10)) continue;
+        int is_air = state->fighters && state->fighters[i].enabled;
+        int is_ground = state->tanks && state->tanks[i].pose.enabled;
+        if (obj->strength <= 0 || obj->destroyed
+            || (!is_air && !is_ground && def->logic != 7 && def->logic != 10)) continue;
         dx = tv_world_offset_to_map(obj->x, def->offset_x);
         dz = tv_world_offset_to_map(obj->z, def->offset_z);
         dy = obj->y / 1048576.0;
-        if (state->fighters && state->fighters[i].enabled) {
+        if (is_air) {
             dx = state->fighters[i].x; dz = state->fighters[i].z; dy = state->fighters[i].y;
-        } else if (state->tanks && state->tanks[i].pose.enabled) {
+        } else if (is_ground) {
             dx = state->tanks[i].pose.x; dz = state->tanks[i].pose.z; dy = state->tanks[i].pose.y;
         }
         dx = wrap_delta(dx - state->player->x); dz = wrap_delta(dz - state->player->z);
@@ -509,7 +512,7 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
             for (j = -2; j <= 2; ++j) if (!pixel(renderer, &radar, bx + j, by)) return 0;
             if (above)
                 for (j = -2; j <= 2; ++j) if (!pixel(renderer, &radar, bx, by + j)) return 0;
-            if (!color(hud, renderer, def->logic == 7 ? 148 : 63)) return 0;
+            if (!color(hud, renderer, (is_air || def->logic == 7) ? 148 : 63)) return 0;
             for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx + j, by)) return 0;
             if (above)
                 for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx, by + j)) return 0;
@@ -669,13 +672,16 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
         double dx, dz, dy, right, forward;
         int bx, by, j;
-        if (obj->strength <= 0 || obj->destroyed || (def->logic != 7 && def->logic != 10)) continue;
+        int is_air = state->fighters && state->fighters[i].enabled;
+        int is_ground = state->tanks && state->tanks[i].pose.enabled;
+        if (obj->strength <= 0 || obj->destroyed
+            || (!is_air && !is_ground && def->logic != 7 && def->logic != 10)) continue;
         dx = tv_world_offset_to_map(obj->x, def->offset_x);
         dz = tv_world_offset_to_map(obj->z, def->offset_z);
         dy = obj->y / 1048576.0;
-        if (state->fighters && state->fighters[i].enabled) {
+        if (is_air) {
             dx = state->fighters[i].x; dz = state->fighters[i].z; dy = state->fighters[i].y;
-        } else if (state->tanks && state->tanks[i].pose.enabled) {
+        } else if (is_ground) {
             dx = state->tanks[i].pose.x; dz = state->tanks[i].pose.z; dy = state->tanks[i].pose.y;
         }
         dx = wrap_delta(dx - state->player->x); dz = wrap_delta(dz - state->player->z);
@@ -692,7 +698,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         for (j = -2; j <= 2; ++j) if (!pixel(renderer, &radar, bx + j, by)) goto error;
         if (above)
             for (j = -2; j <= 2; ++j) if (!pixel(renderer, &radar, bx, by + j)) goto error;
-        if (!color(hud, renderer, def->logic == 7 ? 148 : 63)) goto error;
+        if (!color(hud, renderer, (is_air || def->logic == 7) ? 148 : 63)) goto error;
         for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx + j, by)) goto error;
         if (above)
             for (j = -1; j <= 1; ++j) if (!pixel(renderer, &radar, bx, by + j)) goto error;

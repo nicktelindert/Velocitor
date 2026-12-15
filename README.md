@@ -4,22 +4,15 @@
 Fly over alien worlds, fight enemy aircraft, destroy mission targets and explore
 underground tunnels, with improvements for modern hardware.
 
+## Future roadmap
+- Controller support
+- Support for custom episodes
+- Easy to use tools to design your own levels and episodes
+- Make custom episodes a first class citizen
 
-## Gameplay
+## Gameplay footage
 
-[Watch gameplay footage on YouTube](https://youtu.be/q3lbJCBM94k).
-
-## Screenshots
-
-| Arctic | Alien | Lava | 
-| --- | ---  | -- |
-| [![Flight over Arctic hills](docs/screenshots/arctic.png)](docs/screenshots/arctic.png) | [![Flight across the Alien landscape](docs/screenshots/alien.png)](docs/screenshots/alien.png) | [![Flight over a lava landscape](docs/screenshots/lava.png)](docs/screenshots/lava.png) |
-
-
-| Bughunt | The final Boss |
-| --- | --- |
-| [![Fighting a Boss](docs/screenshots/bughunt.png)](docs/screenshots/bughunt.png) | [![One Boss to go!](docs/screenshots/boss.png)](docs/screenshots/boss.png) |
-## Before you play
+[Watch gameplay footage on YouTube](https://youtube.com/playlist?list=PLdHwmn0dPJMU&si=UOaB2a1GhcxGELHU).
 
 ## Compatibility
 - Terminal Velocity 1.2 MS-DOS CD-ROM
