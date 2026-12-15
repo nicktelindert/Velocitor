@@ -675,9 +675,9 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     const int count = (int)(sizeof(kb_lines) / sizeof(*kb_lines));
     const float col_kb = TV_MONITOR_X + 6.0f;
     const float col_pad = TV_MONITOR_X + 138.0f;
-    const float header_y = TV_MONITOR_Y + 18.0f;
-    const float row_top = TV_MONITOR_Y + 34.0f;
-    const float row_gap = 10.0f;
+    const float header_y = TV_MONITOR_Y + 12.0f;
+    const float row_top = TV_MONITOR_Y + 25.0f;
+    const float row_gap = 8.5f;
     float sx, sy, x0, y0;
     int i, ok = 1;
     if (!monitor_screen(f, r, width, height)) return 0;
@@ -693,7 +693,7 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     if (ok) {
         const char *hint = "PRESS ANY KEY OR B TO CLOSE";
         float hx = TV_MONITOR_X + (TV_MONITOR_W - vga_text_width(hint)) * 0.5f;
-        ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 14.0f, hint, dim_green);
+        ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 11.0f, hint, dim_green);
     }
     if (!SDL_SetRenderScale(r, 1, 1)
         || !SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE)) ok = 0;
