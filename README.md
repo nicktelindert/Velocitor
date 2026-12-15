@@ -21,23 +21,15 @@ underground tunnels, with improvements for modern hardware.
 | [![Fighting a Boss](docs/screenshots/bughunt.png)](docs/screenshots/bughunt.png) | [![One Boss to go!](docs/screenshots/boss.png)](docs/screenshots/boss.png) |
 ## Before you play
 
-You need your own legally obtained copy of **Terminal Velocity**.
-Compatibility currently targets **version 1.2**.
+## Compatibility
+- Terminal Velocity 1.2 MS-DOS CD-ROM
+- Terminal Velocity Boosted Edition
 
-Original game files are copyrighted and are **not included**. Place your game
-files in the `TV/` folder beside Velocitor, keeping the `TV/TVI/` movie folder
-intact.
+You need your own legally obtained copy of **Terminal Velocity**.
 
 ## Getting started
-
-1. Keep the supplied `assets/` folder beside the `velocitor` application.
-2. Start `velocitor` from the folder containing `TV/`.
-3. Choose **Play Game > New Game**.
-4. Select an episode and difficulty, then enter your pilot name and call sign.
-5. Read the briefing and take flight.
-
-Use the arrow keys and Enter to navigate menus, or point and click with the
-mouse. Space continues the briefing; Esc skips it.
+We now added an easy installation step in which you can select in ISO or a folder with the game data.
+We copy the correct files automatically to make it as convenient as possible.
 
 ## Controls
 

@@ -633,18 +633,26 @@ int tv_game_run(int argc, char **argv)
        flow runs only when neither has the data yet. */
     if (!pod_argument) {
         int installed = tv_install_data_present();
-        if (!installed && tv_install_data_at("TV")) installed = 2;
-        /* The interactive install flow belongs to the playable start: the
-           standalone checks (velocitor_check) and the pilot keep running
-           headless without a terminal prompt. */
         {
 #ifdef TV_FLIGHT_CHECK
             int interactive = !standalone_check && !pilot_enabled;
 #else
             int interactive = 1;
 #endif
-            if (!installed && interactive && tv_install_run(NULL))
-                installed = tv_install_data_present();
+            if (!installed && !interactive && tv_install_data_at("TV")) {
+                /* Headless checks/pilot keep reading the repo's local TV/ folder directly. */
+                installed = 2;
+            } else if (!installed && interactive) {
+                /* Interactive launches always install into the OS data directory
+                   (~/.local/share/Velocitor or %AppData%\Velocitor): first try
+                   a local TV/ folder if present, otherwise open the SDL3 dialog flow. */
+                char *target = tv_install_data_path();
+                if (target && tv_install_from_folder("TV", target))
+                    installed = tv_install_data_present();
+                SDL_free(target);
+                if (!installed && tv_install_run(NULL))
+                    installed = tv_install_data_present();
+            }
         }
         if (installed) {
             char *root = installed == 2 ? SDL_strdup("TV") : tv_install_data_path();

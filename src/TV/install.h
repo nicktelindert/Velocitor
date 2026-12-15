@@ -35,10 +35,20 @@ typedef enum {
     TV_INSTALL_FOLDER
 } TvInstallSource;
 
-/* Runs the installation flow when the data root has no game data: a text
-   menu that offers the two sources (the ISO image and the folder), prompts
-   for the path and copies the data. Returns 1 when the data is ready
-   afterwards, 0 when the player declined (or every source failed). */
+/* Installs game data (CDROM.POD, STARTUP.POD, *.VOX, TVI/*.TVI) from an
+   ISO9660 image into `target`. Scans recursively if TVINST is absent.
+   Returns 1 when CDROM.POD and STARTUP.POD are ready in `target`. */
+int tv_install_from_iso(const char *image, const char *target);
+
+/* Installs game data from a folder into `target`. Recursively scans `source`
+   for either a classic DOS layout (CDROM.POD + STARTUP.POD) or a Terminal
+   Velocity: Boosted Edition POD5 archive (COMMON.POD). Returns 1 on success. */
+int tv_install_from_folder(const char *source, const char *target);
+
+/* Runs the cross-platform SDL3 installation dialog flow when the data root
+   has no game data: a choice dialog (Folder or ISO) followed by the native
+   SDL3 folder or file picker, copying/extracting into the OS data directory.
+   Returns 1 when the data is ready afterwards, 0 when the player cancelled. */
 int tv_install_run(SDL_Window *window);
 
 #endif
