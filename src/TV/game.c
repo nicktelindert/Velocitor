@@ -435,6 +435,72 @@ done:
     return ok;
 }
 
+typedef struct {
+    SDL_Renderer *renderer;
+    const char *title;
+    const char *last_stage;
+    Uint64 last_present_ms;
+} LoadProgressState;
+
+static void draw_loading_progress(const char *stage, int current, int total, void *userdata)
+{
+    LoadProgressState *st = userdata;
+    SDL_Renderer *renderer = st ? st->renderer : NULL;
+    int lw = 0, lh = 0;
+    if (!renderer) return;
+    Uint64 now = SDL_GetTicks();
+    int stage_changed = !st->last_stage || !stage || strcmp(st->last_stage, stage) != 0;
+    if (!stage_changed && current > 0 && current < total && now - st->last_present_ms < 33)
+        return;
+    st->last_stage = stage;
+    st->last_present_ms = now;
+    SDL_PumpEvents();
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &lw, &lh)) return;
+
+    float ls = (float)fmin(lw / 1280.0, lh / 720.0);
+    const char *title = (st->title && st->title[0]) ? st->title : "LOADING LEVEL";
+    float title_w = (float)strlen(title) * 21.0f * ls;
+    float bar_w = 500.0f * ls;
+    float bar_h = 18.0f * ls;
+    float bar_x = lw * 0.5f - bar_w * 0.5f;
+    float bar_y = lh * 0.5f + 16.0f * ls;
+    float frac = (total > 0) ? (float)current / (float)total : 0.0f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
+    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) return;
+    tv_hud_draw_text(renderer, lw * 0.5f - title_w * 0.5f, lh * 0.5f - 36.0f * ls,
+                     3.0f * ls, title, (SDL_Color){226, 137, 65, 255});
+
+    /* Progress bar track + border + amber fill. */
+    SDL_FRect border = {bar_x - 2.0f * ls, bar_y - 2.0f * ls, bar_w + 4.0f * ls, bar_h + 4.0f * ls};
+    SDL_FRect track = {bar_x, bar_y, bar_w, bar_h};
+    SDL_FRect fill = {bar_x + 2.0f * ls, bar_y + 2.0f * ls,
+                      (bar_w - 4.0f * ls) * frac, bar_h - 4.0f * ls};
+    SDL_SetRenderDrawColor(renderer, 140, 96, 48, 255);
+    SDL_RenderFillRect(renderer, &border);
+    SDL_SetRenderDrawColor(renderer, 20, 20, 24, 255);
+    SDL_RenderFillRect(renderer, &track);
+    if (fill.w > 0.5f) {
+        SDL_SetRenderDrawColor(renderer, 226, 137, 65, 255);
+        SDL_RenderFillRect(renderer, &fill);
+    }
+
+    if (stage && stage[0]) {
+        char sub[128];
+        if (total > 0)
+            SDL_snprintf(sub, sizeof(sub), "%s  %d / %d  (%d%%)",
+                         stage, current, total, (int)(frac * 100.0f + 0.5f));
+        else
+            SDL_snprintf(sub, sizeof(sub), "%s", stage);
+        float sub_scale = 1.6f * ls;
+        float sub_w = (float)strlen(sub) * 7.0f * sub_scale;
+        tv_hud_draw_text(renderer, lw * 0.5f - sub_w * 0.5f, bar_y + bar_h + 14.0f * ls,
+                         sub_scale, sub, (SDL_Color){172, 216, 164, 255});
+    }
+    SDL_RenderPresent(renderer);
+}
+
 static double gamepad_axis_deadzone(SDL_Gamepad *pad, SDL_GamepadAxis axis, double deadzone)
 {
     double raw = pad ? SDL_GetGamepadAxis(pad, axis) / 32767.0 : 0.0;
@@ -567,6 +633,8 @@ int tv_game_run(int argc, char **argv)
     TvChaseCamera chase = {0};
     SDL_Gamepad *gamepad = NULL;
     int gamepad_stick_x = 0, gamepad_stick_y = 0;
+    int gamepad_lt_down = 0, gamepad_rt_down = 0;
+    char controls_dir[512] = "";
     int prev_shields = 65535;
     double prev_bomb_flash = 0;
     TvFlightControls flight_controls = {0};
@@ -855,19 +923,14 @@ load_level:
     reload_level = 0;
     boss_waypoint = SIZE_MAX;
     boss_music_changed = 0;
+    LoadProgressState load_progress = {renderer, "LOADING LEVEL", NULL, 0};
     if (!menu_start) {
     printf("Loading level: %s\n", level_name);
     if (renderer) {
-        /* The load blocks for a while; show it instead of a frozen frame. */
-        int lw, lh;
-        if (SDL_GetCurrentRenderOutputSize(renderer, &lw, &lh)) {
-            float ls = (float)fmin(lw / 1280.0, lh / 720.0);
-            float text_width = (float)strlen("LOADING LEVEL") * 21 * ls;
-            if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer)
-                && tv_hud_draw_text(renderer, lw / 2.0f - text_width / 2, lh / 2.0f - 10 * ls,
-                                    3 * ls, "LOADING LEVEL", (SDL_Color){226, 137, 65, 255}))
-                SDL_RenderPresent(renderer);
-        }
+        /* Show live progress during level load & AI upscaling instead of a frozen frame. */
+        draw_loading_progress("PREPARING LEVEL DATA", 0, 0, &load_progress);
+        tv_terrain_atlas_set_progress(draw_loading_progress, &load_progress);
+        tv_model_scene_set_progress(draw_loading_progress, &load_progress);
     }
     if (!tv_terrain_load_level(path, level_name, terrain) || !tv_mission_load(path, level_name, &mission)
         || !tv_objects_load(path, level_name, &objects)
@@ -934,7 +997,9 @@ load_level:
         front.has_next = tv_campaign_has_next(&campaign);
         tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
         front.last_save_slot = last_save_slot;
-        loading_level = 0;
+        tv_terrain_atlas_set_progress(NULL, NULL);
+    tv_model_scene_set_progress(NULL, NULL);
+    loading_level = 0;
         if (frontend_enabled && !check_frontend && !pilot_enabled && !check && !output
             && front.version[0])
             tv_updater_start_check(front.version);
@@ -974,6 +1039,8 @@ load_level:
             if (prepare) {
                 char *preferences = texture_cache ? SDL_strdup(texture_cache) : SDL_GetPrefPath("Velocitor", "Velocitor");
                 int ready = preferences && tv_texture_init(preferences);
+                if (preferences)
+                    SDL_strlcpy(controls_dir, preferences, sizeof(controls_dir));
                 /* The MSAA/anisotropy filter levels, raytracing preset and draw
                    distance load from the persisted settings. */
                 tv_flight_view_set_filter(tv_filter_msaa_load(), tv_filter_anisotropy_load());
@@ -1010,6 +1077,7 @@ load_level:
     front.raytracing_mode = tv_flight_view_raytracing();
     front.draw_distance = tv_flight_draw_distance();
     tv_resolution_load(&front.resolution_width, &front.resolution_height);
+    if (controls_dir[0]) tv_controls_load(controls_dir, &front.controls);
     front.desktop_width = desktop_width;
     front.desktop_height = desktop_height;
     {
@@ -1273,6 +1341,8 @@ load_level:
                level_name, objects.object_count, tunnel.portals.count);
         ok = 1; goto done;
     }
+    tv_terrain_atlas_set_progress(NULL, NULL);
+    tv_model_scene_set_progress(NULL, NULL);
     loading_level = 0;
     if (check_portals) {
         if (!tv_check_surface_portal(renderer, terrain, atlas, sky, &tunnel, check_terrain_buffer)) goto done;
@@ -2185,47 +2255,67 @@ run_loop:
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
                 SDL_Event fev = event;
                 int from_gamepad = 0;
+                int osk_handled = 0;
+                TvFrontendAction osk_action = TV_FRONT_NONE;
                 if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    SDL_Keycode mapped = SDLK_UNKNOWN;
-                    switch (event.gbutton.button) {
-                    case SDL_GAMEPAD_BUTTON_DPAD_UP:    mapped = SDLK_UP; break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  mapped = SDLK_DOWN; break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  mapped = SDLK_LEFT; break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: mapped = SDLK_RIGHT; break;
-                    case SDL_GAMEPAD_BUTTON_SOUTH:      mapped = SDLK_RETURN; break;
-                    case SDL_GAMEPAD_BUTTON_EAST:
-                    case SDL_GAMEPAD_BUTTON_START:      mapped = SDLK_ESCAPE; break;
-                    case SDL_GAMEPAD_BUTTON_BACK:       mapped = SDLK_F1; break;
-                    default: break;
+                    if (tv_frontend_controls_gamepad_button(&front, (SDL_GamepadButton)event.gbutton.button, &osk_action)) {
+                        osk_handled = 1;
+                    } else if (tv_frontend_osk_button(&front, (SDL_GamepadButton)event.gbutton.button, &osk_action)) {
+                        osk_handled = 1;
+                    } else {
+                        SDL_Keycode mapped = SDLK_UNKNOWN;
+                        switch (event.gbutton.button) {
+                        case SDL_GAMEPAD_BUTTON_DPAD_UP:    mapped = SDLK_UP; break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  mapped = SDLK_DOWN; break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  mapped = SDLK_LEFT; break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: mapped = SDLK_RIGHT; break;
+                        case SDL_GAMEPAD_BUTTON_SOUTH:      mapped = SDLK_RETURN; break;
+                        case SDL_GAMEPAD_BUTTON_EAST:
+                        case SDL_GAMEPAD_BUTTON_START:      mapped = SDLK_ESCAPE; break;
+                        case SDL_GAMEPAD_BUTTON_BACK:       mapped = SDLK_F1; break;
+                        default: break;
+                        }
+                        if (mapped == SDLK_UNKNOWN) continue;
+                        memset(&fev, 0, sizeof(fev));
+                        fev.type = SDL_EVENT_KEY_DOWN;
+                        fev.key.key = mapped;
+                        from_gamepad = 1;
                     }
-                    if (mapped == SDLK_UNKNOWN) continue;
-                    memset(&fev, 0, sizeof(fev));
-                    fev.type = SDL_EVENT_KEY_DOWN;
-                    fev.key.key = mapped;
-                    from_gamepad = 1;
                 } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
-                    SDL_Keycode mapped = SDLK_UNKNOWN;
-                    double v = event.gaxis.value / 32767.0;
-                    if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
-                        int dir = v > 0.55 ? 1 : (v < -0.55 ? -1 : (fabs(v) < 0.30 ? 0 : gamepad_stick_x));
-                        if (dir != gamepad_stick_x) {
-                            gamepad_stick_x = dir;
-                            if (dir > 0) mapped = SDLK_RIGHT;
-                            else if (dir < 0) mapped = SDLK_LEFT;
+                    if (tv_frontend_controls_gamepad_axis(&front, (SDL_GamepadAxis)event.gaxis.axis,
+                                                          event.gaxis.value, &osk_action)) {
+                        osk_handled = 1;
+                    } else if (tv_frontend_controls_listening(&front)) {
+                        continue;
+                    } else {
+                        SDL_Keycode mapped = SDLK_UNKNOWN;
+                        double v = event.gaxis.value / 32767.0;
+                        int dx = 0, dy = 0;
+                        if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
+                            int dir = v > 0.55 ? 1 : (v < -0.55 ? -1 : (fabs(v) < 0.30 ? 0 : gamepad_stick_x));
+                            if (dir != gamepad_stick_x) {
+                                gamepad_stick_x = dir;
+                                dx = dir;
+                                if (dir > 0) mapped = SDLK_RIGHT;
+                                else if (dir < 0) mapped = SDLK_LEFT;
+                            }
+                        } else if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+                            int dir = v > 0.55 ? 1 : (v < -0.55 ? -1 : (fabs(v) < 0.30 ? 0 : gamepad_stick_y));
+                            if (dir != gamepad_stick_y) {
+                                gamepad_stick_y = dir;
+                                dy = dir;
+                                if (dir > 0) mapped = SDLK_DOWN;
+                                else if (dir < 0) mapped = SDLK_UP;
+                            }
                         }
-                    } else if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-                        int dir = v > 0.55 ? 1 : (v < -0.55 ? -1 : (fabs(v) < 0.30 ? 0 : gamepad_stick_y));
-                        if (dir != gamepad_stick_y) {
-                            gamepad_stick_y = dir;
-                            if (dir > 0) mapped = SDLK_DOWN;
-                            else if (dir < 0) mapped = SDLK_UP;
-                        }
+                        if ((dx || dy) && tv_frontend_osk_move(&front, dx, dy))
+                            continue;
+                        if (mapped == SDLK_UNKNOWN) continue;
+                        memset(&fev, 0, sizeof(fev));
+                        fev.type = SDL_EVENT_KEY_DOWN;
+                        fev.key.key = mapped;
+                        from_gamepad = 1;
                     }
-                    if (mapped == SDLK_UNKNOWN) continue;
-                    memset(&fev, 0, sizeof(fev));
-                    fev.type = SDL_EVENT_KEY_DOWN;
-                    fev.key.key = mapped;
-                    from_gamepad = 1;
                 }
                 int ww, wh;
                 int was_res_w = front.resolution_width;
@@ -2237,12 +2327,17 @@ run_loop:
                 int was_msaa = front.filter_msaa;
                 int was_anisotropy = front.filter_anisotropy;
                 int was_rt = front.raytracing_mode;
+                TvControlBindings was_controls = front.controls;
                 TvFrontendScreen was_screen = front.screen;
                 TvFrontendAction action;
                 SDL_GetWindowSize(window, &ww, &wh);
-                if (from_gamepad) front.held_key = SDLK_UNKNOWN;
-                action = tv_frontend_event(&front, &fev, ww, wh);
-                if (from_gamepad) front.held_key = SDLK_UNKNOWN;
+                if (osk_handled) {
+                    action = osk_action;
+                } else {
+                    if (from_gamepad) front.held_key = SDLK_UNKNOWN;
+                    action = tv_frontend_event(&front, &fev, ww, wh);
+                    if (from_gamepad) front.held_key = SDLK_UNKNOWN;
+                }
                 if (!check_frontend && was_screen == TV_FRONT_GAME_OVER && front.screen == TV_FRONT_MAIN) {
                     tv_frontend_record_score(&front,
                         campaign_air + (int32_t)game_over_partial.air,
@@ -2314,6 +2409,9 @@ run_loop:
                     accumulator = 0;
                 }
                 if (action == TV_FRONT_SETTINGS) {
+                    if (controls_dir[0]
+                        && memcmp(&front.controls, &was_controls, sizeof(was_controls)) != 0)
+                        tv_controls_save(controls_dir, &front.controls);
                     if (front.ui_mode != was_ui
                         || front.hud_mode != was_hud || front.texture_mode != was_texture
                         || front.draw_distance != was_draw_dist
@@ -2348,9 +2446,12 @@ run_loop:
                     if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas
                            rebuilds and the GPU terrain re-uploads with the
-                           new cell size. */
+                           new cell size, showing live upscaler progress. */
+                        LoadProgressState rebuild_prog = {renderer, "UPDATING TEXTURES", NULL, 0};
+                        tv_terrain_atlas_set_progress(draw_loading_progress, &rebuild_prog);
                         TvTerrainAtlas *rebuilt = tv_terrain_atlas(renderer, terrain, fog_enabled,
                                                               level_name, front.texture_mode);
+                        tv_terrain_atlas_set_progress(NULL, NULL);
                         if (rebuilt) {
                             tv_terrain_atlas_free(atlas);
                             atlas = rebuilt;
@@ -2525,32 +2626,70 @@ run_loop:
                     continue;
                 }
                 if (cinema.phase != TV_CINEMATIC_FLIGHT) continue;
-                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) {
-                    if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
-                    third_person = !third_person;
-                    chase.initialized = 0;
-                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
-                    sight_enabled = !sight_enabled;
-                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
-                    weapon_cycle(&weapon, -1);
-                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
-                    weapon_cycle(&weapon, 1);
+                {
+                    const TvControlBindings *cb = &front.controls;
+                    SDL_GamepadButton btn = (SDL_GamepadButton)event.gbutton.button;
+                    if (tv_controls_pad_matches_button(cb->pad[TV_ACT_CAMERA], btn)) {
+                        if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
+                        third_person = !third_person;
+                        chase.initialized = 0;
+                    } else if (tv_controls_pad_matches_button(cb->pad[TV_ACT_SIGHT], btn)) {
+                        sight_enabled = !sight_enabled;
+                    } else if (tv_controls_pad_matches_button(cb->pad[TV_ACT_PREV_WEAPON], btn)) {
+                        weapon_cycle(&weapon, -1);
+                    } else if (tv_controls_pad_matches_button(cb->pad[TV_ACT_NEXT_WEAPON], btn)) {
+                        weapon_cycle(&weapon, 1);
+                    }
+                }
+                continue;
+            }
+            if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && cinema.phase == TV_CINEMATIC_FLIGHT) {
+                int bind = TV_PAD_NONE, pressed = 0;
+                if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
+                    int now = event.gaxis.value > 12000;
+                    if (now && !gamepad_lt_down) { bind = TV_PAD_LT; pressed = 1; }
+                    gamepad_lt_down = now;
+                } else if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+                    int now = event.gaxis.value > 12000;
+                    if (now && !gamepad_rt_down) { bind = TV_PAD_RT; pressed = 1; }
+                    gamepad_rt_down = now;
+                }
+                if (pressed) {
+                    const TvControlBindings *cb = &front.controls;
+                    if (cb->pad[TV_ACT_CAMERA] == bind) {
+                        if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
+                        third_person = !third_person;
+                        chase.initialized = 0;
+                    } else if (cb->pad[TV_ACT_SIGHT] == bind) {
+                        sight_enabled = !sight_enabled;
+                    } else if (cb->pad[TV_ACT_PREV_WEAPON] == bind) {
+                        weapon_cycle(&weapon, -1);
+                    } else if (cb->pad[TV_ACT_NEXT_WEAPON] == bind) {
+                        weapon_cycle(&weapon, 1);
+                    }
                 }
                 continue;
             }
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_KEY_DOWN
                 && (event.key.key == SDLK_ESCAPE))) running = 0;
             if (cinema.phase != TV_CINEMATIC_FLIGHT) continue;
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_C) {
-                if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
-                third_person = !third_person;
-                chase.initialized = 0;
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                const TvControlBindings *cb = &front.controls;
+                SDL_Scancode sc = event.key.scancode;
+                if (sc == cb->keys[TV_ACT_CAMERA]) {
+                    if (!third_person && !tv_model_scene_load_player(models, startup_path, renderer, terrain)) goto done;
+                    third_person = !third_person;
+                    chase.initialized = 0;
+                } else if (sc == cb->keys[TV_ACT_SIGHT]) {
+                    sight_enabled = !sight_enabled;
+                } else if (sc == cb->keys[TV_ACT_PREV_WEAPON]) {
+                    weapon_cycle(&weapon, -1);
+                } else if (sc == cb->keys[TV_ACT_NEXT_WEAPON]) {
+                    weapon_cycle(&weapon, 1);
+                } else if (event.key.key >= SDLK_1 && event.key.key <= SDLK_7) {
+                    tv_weapon_select(&weapon, (TvGun)(event.key.key - SDLK_1));
+                }
             }
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_X)
-                sight_enabled = !sight_enabled;
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-                && event.key.key >= SDLK_1 && event.key.key <= SDLK_7)
-                tv_weapon_select(&weapon, (TvGun)(event.key.key - SDLK_1));
         }
         if (!running) break;
         if (frontend_new_game) {
@@ -2773,6 +2912,7 @@ run_loop:
                                        &tunnel, world_space, &camera, &flight_controls, speed, dt, &pilot_input)) goto done;
         }
 #endif
+        const TvControlBindings *cb = &front.controls;
         int pad_throttle = 0, pad_fire = 0, pad_afterburner = 0;
         double pad_turn = 0.0, pad_pitch = 0.0;
         if (gamepad && !pilot_enabled) {
@@ -2785,13 +2925,12 @@ run_loop:
                 pad_throttle = 1;
             else if (rstick_y > 0.1 || SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))
                 pad_throttle = -1;
-            pad_fire = (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000)
-                    || SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
-            pad_afterburner = (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000)
-                           || SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST);
+            pad_fire = tv_controls_pad_active(gamepad, cb->pad[TV_ACT_FIRE]);
+            pad_afterburner = tv_controls_pad_active(gamepad, cb->pad[TV_ACT_AFTERBURNER]);
         }
         {
-            int kb_throttle = (int)keys[SDL_SCANCODE_W] - (int)keys[SDL_SCANCODE_S];
+            int kb_throttle = (int)keys[cb->keys[TV_ACT_THROTTLE_UP]]
+                            - (int)keys[cb->keys[TV_ACT_THROTTLE_DOWN]];
             int throttle_cmd = kb_throttle ? kb_throttle : pad_throttle;
             speed = tv_flight_adjust_speed(speed,
                 pilot_enabled
@@ -2804,13 +2943,15 @@ run_loop:
         }
         {
             int was_active = afterburner.active;
+            int kb_afterburner = keys[cb->keys[TV_ACT_AFTERBURNER]]
+                || (cb->keys[TV_ACT_AFTERBURNER] == SDL_SCANCODE_LALT && keys[SDL_SCANCODE_RALT]);
             actual_speed = tv_afterburner_step(&afterburner, speed,
                             (check_afterburner && surface_pickups.count == 1
                              && !surface_pickups.items[0].active)
 #ifdef TV_FLIGHT_CHECK
                             || (pilot_enabled && pilot_input.afterburner)
 #endif
-                            || keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]
+                            || kb_afterburner
                             || pad_afterburner, health.shields > 0, dt);
             if (audio && was_active != afterburner.active) tv_audio_afterburner(audio, afterburner.active);
             if (was_active && !afterburner.active && !afterburner.unlimited && !afterburner.fuel)
@@ -2819,10 +2960,11 @@ run_loop:
         {
             TvFlightCamera previous = camera;
             int was_tunnel = tunnel.active;
-            double turn = (int)keys[SDL_SCANCODE_RIGHT] - (int)keys[SDL_SCANCODE_LEFT];
-            double pitch = (int)keys[SDL_SCANCODE_DOWN] - (int)keys[SDL_SCANCODE_UP];
+            double turn = (int)keys[cb->keys[TV_ACT_TURN_RIGHT]] - (int)keys[cb->keys[TV_ACT_TURN_LEFT]];
+            double pitch = (int)keys[cb->keys[TV_ACT_PITCH_DOWN]] - (int)keys[cb->keys[TV_ACT_PITCH_UP]];
             if (turn == 0.0) turn = pad_turn;
             if (pitch == 0.0) pitch = pad_pitch;
+            if (cb->invert_pitch) pitch = -pitch;
 #ifdef TV_FLIGHT_CHECK
             if (pilot_enabled) { turn = pilot_input.turn; pitch = pilot_input.pitch; }
 #endif
@@ -2927,7 +3069,9 @@ run_loop:
                                             || (pilot_enabled && pilot_input.fire)
 #endif
                                             || pad_fire
-                                            || (cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE])),
+                                            || ((cinematic_skip_key == SDLK_UNKNOWN
+                                                 || SDL_GetScancodeFromKey(cinematic_skip_key, NULL) != cb->keys[TV_ACT_FIRE])
+                                                && keys[cb->keys[TV_ACT_FIRE]])),
                                         health.shields > 0, 1.0 / 60.0, audio);
                     if (weapon.fire_clock > pre_clock)
                         gamepad_rumble(gamepad, 0x1800, 0x2200, 45);
@@ -2990,7 +3134,9 @@ run_loop:
             {
                 double pre_clock = weapon.fire_clock;
                 tv_game_fire_weapon(&weapon, &camera, actual_speed, !afterburner.active
-                                    && ((cinematic_skip_key != SDLK_SPACE && keys[SDL_SCANCODE_SPACE])
+                                    && (((cinematic_skip_key == SDLK_UNKNOWN
+                                          || SDL_GetScancodeFromKey(cinematic_skip_key, NULL) != cb->keys[TV_ACT_FIRE])
+                                         && keys[cb->keys[TV_ACT_FIRE]])
                                         || pad_fire
 #ifdef TV_FLIGHT_CHECK
                                         || (pilot_enabled && pilot_input.fire)
@@ -3475,7 +3621,9 @@ release_level:
         memset(pickup_radii, 0, sizeof(pickup_radii));
         if (reload_level < 0) {
             reload_level = 0;
-            loading_level = 0;
+            tv_terrain_atlas_set_progress(NULL, NULL);
+    tv_model_scene_set_progress(NULL, NULL);
+    loading_level = 0;
             tv_frontend_init(&front, &objects);
             front.profile = profile;
             front.test_campaign = test_mode ? &campaign : NULL;

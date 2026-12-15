@@ -3,6 +3,7 @@
 
 #include "objects.h"
 #include "campaign.h"
+#include "controls.h"
 #include "fighter.h"
 #include "savegame.h"
 #include "scores.h"
@@ -125,6 +126,15 @@ typedef struct {
     int score_rank;
     int scores_to_credits;
     char wisdom_draft[TV_SCORE_WISDOM_SIZE];
+    /* Controller on-screen keyboard (OSK) state for text-entry screens. */
+    int osk_open;
+    int osk_row, osk_col;
+    int osk_lower;
+    /* Configurable keyboard & Xbox controller bindings (controls.cfg). */
+    TvControlBindings controls;
+    int controls_editable;
+    int controls_tab;
+    int controls_listening;
 } TvFrontend;
 
 typedef int (*TvFrontendPreview)(void *context, SDL_Renderer *renderer,
@@ -134,6 +144,16 @@ void tv_frontend_init(TvFrontend *front, const TvObjects *objects);
 int tv_frontend_load(TvFrontend *front, const char *startup, const char *pod,
                       const char *level, SDL_Renderer *renderer);
 void tv_frontend_free(TvFrontend *front);
+/* Controller on-screen keyboard helpers for Pilot / Save / Wisdom text entry. */
+int tv_frontend_text_active(const TvFrontend *front);
+int tv_frontend_osk_move(TvFrontend *front, int dx, int dy);
+int tv_frontend_osk_button(TvFrontend *front, SDL_GamepadButton button, TvFrontendAction *action_out);
+/* Interactive Options -> Controls binding helpers for gamepad input. */
+int tv_frontend_controls_listening(const TvFrontend *front);
+int tv_frontend_controls_gamepad_button(TvFrontend *front, SDL_GamepadButton button,
+                                        TvFrontendAction *action_out);
+int tv_frontend_controls_gamepad_axis(TvFrontend *front, SDL_GamepadAxis axis,
+                                      int value, TvFrontendAction *action_out);
 TvFrontendAction tv_frontend_event(TvFrontend *front, const SDL_Event *event,
                                     int width, int height);
 TvFrontendAction tv_frontend_step(TvFrontend *front, double dt);
