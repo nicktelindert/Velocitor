@@ -253,7 +253,22 @@ typedef struct {
     SDL_Texture *sky;
     TvModelScene *models;
     const TvObjects *objects;
+    const TvFighter *fighters;
+    const TvTank *tanks;
 } FrontendPreview;
+
+static int preview_point_in_cave(const TvTerrain *terrain, double x, double z)
+{
+    int cx = (int)floor(x), cz = (int)floor(z);
+    int solid = 0;
+    for (int dz = -4; dz <= 4; dz += 2) {
+        for (int dx = -4; dx <= 4; dx += 2) {
+            if (dx == 0 && dz == 0) continue;
+            if (tv_cave_solid_tile(terrain, cx + dx, cz + dz)) ++solid;
+        }
+    }
+    return solid >= 8;
+}
 
 static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
                                   const TvFrontend *front, SDL_Rect viewport)
@@ -267,25 +282,57 @@ static int draw_frontend_preview(void *context, SDL_Renderer *renderer,
         const TvObject *obj = &p->objects->objects[front->report_object];
         const TvObjectDefinition *def = &p->objects->definitions[obj->definition];
         const TvModel *model = tv_model_scene_model(p->models, obj->definition);
-        double radius = 0, yaw = front->time * 6.283185307179586 / 4;
+        double radius = 0, min_y = 0, max_y = 0, yaw = front->time * 6.283185307179586 / 4;
         size_t i;
         TvFlightCamera eye = {.width = viewport.w, .height = viewport.h, .near_clip = .002};
         TvPickups pickups = {0};
         TvEnemyShots shots = {0};
+        TvWorldSpace space = TV_SPACE_SURFACE;
         if (!model) goto done;
         for (i = 0; i < model->vertex_count; ++i) {
             const TvModelVertex *v = &model->vertices[i];
+            double vy = (double)v->y / model->scale / 16.0;
+            if (i == 0 || vy < min_y) min_y = vy;
+            if (i == 0 || vy > max_y) max_y = vy;
             radius = fmax(radius, hypot(hypot(v->x, v->y), v->z) / model->scale / 16);
         }
         radius = fmax(radius, .02);
-        eye.x = tv_world_offset_to_map(obj->x, def->offset_x) - 2 * radius * sin(yaw);
-        eye.z = tv_world_offset_to_map(obj->z, def->offset_z) - 2 * radius * cos(yaw);
-        eye.y = tv_terrain_height(p->terrain, tv_world_to_map(obj->x), tv_world_to_map(obj->z))
-              + def->offset_y / 1048576.0 + radius;
-        eye.yaw = yaw;
-        eye.pitch = -atan(.5);
+        {
+            double target_x = tv_world_offset_to_map(obj->x, def->offset_x);
+            double target_z = tv_world_offset_to_map(obj->z, def->offset_z);
+            double pose_y = tv_terrain_height(p->terrain, target_x, target_z)
+                          + def->offset_y / 1048576.0;
+            if (p->fighters && p->fighters[front->report_object].enabled) {
+                target_x = p->fighters[front->report_object].x;
+                target_z = p->fighters[front->report_object].z;
+                pose_y = p->fighters[front->report_object].y;
+            } else if (p->tanks && p->tanks[front->report_object].pose.enabled) {
+                target_x = p->tanks[front->report_object].pose.x;
+                target_z = p->tanks[front->report_object].pose.z;
+                pose_y = p->tanks[front->report_object].pose.y;
+            }
+            double target_y = pose_y + 0.5 * (min_y + max_y);
+            double dist = 2.0 * radius;
+            double cam_ground, mid_ground, min_eye_y;
+            if (preview_point_in_cave(p->terrain, target_x, target_z)) {
+                space = TV_SPACE_CAVE;
+                dist = fmin(dist, 1.8);
+            }
+            eye.x = target_x - dist * sin(yaw);
+            eye.z = target_z - dist * cos(yaw);
+            cam_ground = tv_terrain_height(p->terrain, eye.x, eye.z);
+            mid_ground = tv_terrain_height(p->terrain, 0.5 * (eye.x + target_x), 0.5 * (eye.z + target_z));
+            min_eye_y = fmax(cam_ground, mid_ground) + fmax(0.10, 0.35 * radius);
+            eye.y = fmax(target_y + radius * 0.85, min_eye_y);
+            if (space == TV_SPACE_CAVE) {
+                double roof = tv_cave_ceiling(p->terrain, eye.x, eye.z) - 0.12;
+                if (eye.y > roof) eye.y = fmax(cam_ground + 0.08, roof);
+            }
+            eye.yaw = yaw;
+            eye.pitch = -atan2(eye.y - target_y, dist);
+        }
         ok = tv_flight_draw_view(renderer, p->terrain, p->atlas, p->sky, p->models, p->objects,
-            NULL, NULL, &pickups, &eye, NULL, NULL, &shots, 0, &eye, NULL, 0, TV_SPACE_SURFACE, -1, NULL, NULL, NULL, NULL, 0);
+            NULL, NULL, &pickups, &eye, p->fighters, p->tanks, &shots, 0, &eye, NULL, 0, space, -1, NULL, NULL, NULL, NULL, 0);
     } else {
         uint32_t seed = 0x564f5801u;
         float star_size = fmaxf(1.0f, floorf(viewport.h / 140.0f + 0.5f));
@@ -2421,7 +2468,7 @@ run_loop:
                 }
             }
             if (front.screen != TV_FRONT_FLIGHT) {
-                FrontendPreview preview = {terrain, atlas, sky, models, &objects};
+                FrontendPreview preview = {terrain, atlas, sky, models, &objects, fighters, tanks};
                 TvFrontendAction action = tv_frontend_step(&front, dt);
                 if (action == TV_FRONT_PLAY_MOVIE) {
                     if (audio
