@@ -125,32 +125,89 @@ int tv_updater_can_self_update(void)
 #endif
 }
 
+#ifdef _WIN32
+static int run_hidden_process(char *cmd)
+{
+    STARTUPINFOA si = {.cb = sizeof(si)};
+    PROCESS_INFORMATION pi = {0};
+    DWORD exit_code = 1;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return 0;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return exit_code == 0;
+}
+#endif
+
 /* Fetches URL body into a newly allocated NUL-terminated buffer (max 256 KB). */
 static char *fetch_release_json(void)
 {
 #ifdef _WIN32
-    FILE *fp = _popen(
-        "curl.exe -fsSL --max-time 4 -H \"Accept: application/vnd.github+json\" "
-        "-H \"User-Agent: Velocitor\" "
-        "\"https://api.github.com/repos/nicktelindert/Velocitor/releases/latest\"", "rb");
-    if (!fp) return NULL;
+    SECURITY_ATTRIBUTES sa = {.nLength = sizeof(sa), .bInheritHandle = TRUE};
+    HANDLE read_pipe = NULL, write_pipe = NULL;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return NULL;
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si = {
+        .cb = sizeof(si),
+        .dwFlags = STARTF_USESTDHANDLES,
+        .hStdInput = INVALID_HANDLE_VALUE,
+        .hStdOutput = write_pipe,
+        .hStdError = INVALID_HANDLE_VALUE
+    };
+    PROCESS_INFORMATION pi = {0};
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd),
+             "curl.exe -fsSL --ssl-no-revoke --max-time 8 "
+             "-H \"Accept: application/vnd.github+json\" "
+             "-H \"User-Agent: Velocitor\" \"%s\"",
+             GITHUB_LATEST_URL);
+    BOOL started = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                                  NULL, NULL, &si, &pi);
+    CloseHandle(write_pipe);
+    if (!started) {
+        CloseHandle(read_pipe);
+        return NULL;
+    }
+
     size_t cap = 16384, len = 0;
     char *buf = malloc(cap);
-    if (!buf) { _pclose(fp); return NULL; }
+    if (!buf) {
+        CloseHandle(read_pipe);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return NULL;
+    }
     for (;;) {
         if (len + 4096 >= cap) {
             if (cap >= 262144) break;
             cap *= 2;
             char *grown = realloc(buf, cap);
-            if (!grown) { free(buf); _pclose(fp); return NULL; }
+            if (!grown) {
+                free(buf);
+                buf = NULL;
+                break;
+            }
             buf = grown;
         }
-        size_t n = fread(buf + len, 1, cap - len - 1, fp);
-        len += n;
-        if (n == 0) break;
+        DWORD n = 0;
+        if (!ReadFile(read_pipe, buf + len, (DWORD)(cap - len - 1), &n, NULL) || n == 0)
+            break;
+        len += (size_t)n;
     }
-    int status = _pclose(fp);
-    if (status != 0 || len == 0) { free(buf); return NULL; }
+    CloseHandle(read_pipe);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (!buf || exit_code != 0 || len == 0) {
+        free(buf);
+        return NULL;
+    }
     buf[len] = '\0';
     return buf;
 #else
@@ -296,9 +353,10 @@ int tv_updater_apply(const TvUpdateInfo *info, char *error_out, size_t error_siz
         if (slash) *slash = '\0';
         snprintf(zip_path, sizeof(zip_path), "%svelocitor-update.zip", temp_dir);
         snprintf(script_path, sizeof(script_path), "%svelocitor-update.ps1", temp_dir);
-        snprintf(cmd, sizeof(cmd), "curl.exe -fL --max-time 120 -o \"%s\" \"%s\"",
+        snprintf(cmd, sizeof(cmd),
+                 "curl.exe -fL --ssl-no-revoke --max-time 120 -o \"%s\" \"%s\"",
                  zip_path, info->download_url);
-        if (system(cmd) != 0) {
+        if (!run_hidden_process(cmd)) {
             remove(zip_path);
             if (error_out && error_size) SDL_strlcpy(error_out, "Failed to download update archive.", error_size);
             return 0;

@@ -168,23 +168,23 @@ jobs:
         shell: bash
         run: echo "${{ needs.version.outputs.version }}" > src/version.txt
 
-      - name: Set up the MinGW64 toolchain
+      - name: Set up the UCRT64 toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-libpng
-            mingw-w64-x86_64-libopenmpt
-            mingw-w64-x86_64-glslang
-            mingw-w64-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-libopenmpt
+            mingw-w64-ucrt-x86_64-glslang
+            mingw-w64-ucrt-x86_64-ntldd
             zip
 
       - name: Build and install SDL3
-        # Installed into the mingw64 prefix so pkg-config finds sdl3.pc on
+        # Installed into the ucrt64 prefix so pkg-config finds sdl3.pc on
         # its default search path: the msys2 shell does not convert
         # PKG_CONFIG_PATH for the native Windows pkgconf, and a workspace
         # path with a drive letter cannot be listed portably there.
@@ -196,7 +196,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_SHARED=ON -DSDL_STATIC=OFF \
-            -DCMAKE_INSTALL_PREFIX=/mingw64
+            -DCMAKE_INSTALL_PREFIX=/ucrt64
           cmake --build SDL-build --parallel
           cmake --install SDL-build
 
@@ -216,13 +216,13 @@ jobs:
           cp -r assets package/assets
           cp src/version.txt package/version.txt
           # Bundle every non-system DLL dependency (SDL3, openmpt, png and the
-          # MinGW runtime) so the zip runs on a plain Windows install. ntldd
+          # UCRT64 runtime) so the zip runs on a plain Windows install. ntldd
           # reports Windows paths, so each one goes through cygpath before
-          # the mingw64 match; system DLLs do not match and stay out.
+          # the ucrt64 match; system DLLs do not match and stay out.
           ntldd -R package/velocitor.exe | awk '{print $3}' | while read -r dll; do
             [ -n "$dll" ] || continue
             dll="$(cygpath -u "$dll" 2>/dev/null)" && case "$dll" in
-              /mingw64/bin/*) cp "$dll" package/ ;;
+              /ucrt64/bin/*) cp "$dll" package/ ;;
             esac
           done
 
