@@ -44,9 +44,9 @@ static const ThemePreset kThemes[] = {
 
 typedef enum {
     ENT_CAT_ALL = 0,
-    ENT_CAT_BUILDINGS,
-    ENT_CAT_GROUND,
-    ENT_CAT_AIR
+    ENT_CAT_TARGETS,
+    ENT_CAT_POWERUPS,
+    ENT_CAT_ENEMIES
 } EntityCategory;
 
 struct TvEditor {
@@ -107,6 +107,7 @@ struct TvEditor {
     int paint_dragging;
     int paint_button;
     int last_mouse_x, last_mouse_y;
+    int rmb_down_x, rmb_down_y;
     int has_hit;
     int hit_tx, hit_tz;
 
@@ -227,7 +228,7 @@ TvEditor *tv_editor_create(SDL_Window *window, SDL_Renderer *renderer,
     ed->brush_radius = 5;
     ed->brush_strength = 8;
     ed->flatten_target = 64;
-    ed->entity_cat = ENT_CAT_BUILDINGS;
+    ed->entity_cat = ENT_CAT_TARGETS;
     ed->auto_target = 1;
     ed->confirm_theme_index = -1;
     SDL_strlcpy(ed->episode_title, "My Custom Episode", sizeof(ed->episode_title));
@@ -429,16 +430,22 @@ static int object_is_target(const TvMission *m, int32_t obj_id)
     return 0;
 }
 
-static EntityCategory classify_logic(int32_t logic)
+static int is_enemy_logic(int32_t logic)
 {
-    if (logic == 2 || logic == 4 || logic == 7 || logic == 16
-        || logic == 17 || logic == 18 || logic == 28 || logic == 32)
-        return ENT_CAT_AIR;
-    if (logic == 6 || logic == 10 || logic == 11 || logic == 12 || logic == 13
-        || logic == 19 || logic == 22 || logic == 25 || logic == 26
-        || logic == 31 || logic == 35)
-        return ENT_CAT_GROUND;
-    return ENT_CAT_BUILDINGS;
+    return logic == 2 || logic == 4 || logic == 6 || logic == 7 || logic == 8
+        || logic == 10 || logic == 11 || logic == 12 || logic == 13 || logic == 14
+        || logic == 17 || logic == 18 || logic == 19 || logic == 22 || logic == 23
+        || logic == 25 || logic == 26 || logic == 27 || logic == 28 || logic == 29
+        || logic == 30 || logic == 31 || logic == 32 || logic == 35 || logic == 38
+        || logic == 39;
+}
+
+static EntityCategory classify_definition(const TvObjectDefinition *def)
+{
+    if (!def) return ENT_CAT_TARGETS;
+    if (is_enemy_logic(def->logic)) return ENT_CAT_ENEMIES;
+    if (def->attributes[2] > 0) return ENT_CAT_POWERUPS;
+    return ENT_CAT_TARGETS;
 }
 
 static uint32_t hash2i(int x, int z, uint32_t seed)
@@ -983,8 +990,10 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
     obj->strength = obj->initial_strength = 40;
     if (ed->auto_target && ed->mission) {
         const TvObjectDefinition *def = &ed->objects->definitions[obj->definition];
-        add_waypoint(ed->mission, 0, tx + 0.5, h, tz + 0.5,
-                     def->description[0] ? def->description : def->model, (int32_t)obj_idx);
+        if (classify_definition(def) == ENT_CAT_TARGETS) {
+            add_waypoint(ed->mission, 0, tx + 0.5, h, tz + 0.5,
+                         def->description[0] ? def->description : def->model, (int32_t)obj_idx);
+        }
     }
     {
         char msg[64];
@@ -992,6 +1001,38 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
                  ed->objects->definitions[obj->definition].model, ed->objects->object_count);
         set_status(ed, msg);
     }
+}
+
+static void remove_entity_near(TvEditor *ed, double wx, double wz)
+{
+    int best = -1;
+    double best_d2 = 2.5 * 2.5;
+    if (!ed || !ed->objects || ed->objects->object_count == 0) return;
+    for (size_t i = 0; i < ed->objects->object_count; ++i) {
+        const TvObject *o = &ed->objects->objects[i];
+        double dx = tv_world_to_map(o->x) - wx;
+        double dz = tv_world_to_map(o->z) - wz;
+        dx -= floor((dx + 128.0) / 256.0) * 256.0;
+        dz -= floor((dz + 128.0) / 256.0) * 256.0;
+        double d2 = dx * dx + dz * dz;
+        if (d2 <= best_d2) {
+            best_d2 = d2;
+            best = (int)i;
+        }
+    }
+    if (best < 0) return;
+    {
+        const TvObjectDefinition *def = &ed->objects->definitions[ed->objects->objects[best].definition];
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Removed %s", def->model);
+        set_status(ed, msg);
+    }
+    if ((size_t)best + 1 < ed->objects->object_count) {
+        memmove(&ed->objects->objects[best], &ed->objects->objects[best + 1],
+                (ed->objects->object_count - (size_t)best - 1) * sizeof(ed->objects->objects[0]));
+    }
+    --ed->objects->object_count;
+    remove_object_from_mission(ed->mission, best);
 }
 
 static void paint_tunnel_tile(TvEditor *ed, int tx, int tz, const char *mouth_name)
@@ -1105,15 +1146,21 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
                 ed->drag_timer = 0.0;
                 apply_brush(ed, ed->hit_tx, ed->hit_tz, 1);
             } else {
+                ed->rmb_down_x = ed->last_mouse_x;
+                ed->rmb_down_y = ed->last_mouse_y;
                 ed->look_dragging = 1;
             }
         } else if (ev->button.button == SDL_BUTTON_LEFT && !ui_hovered) {
             if (ed->placing_dun && ed->has_hit && ed->terrain && ed->mission) {
+                int had_dun = 0;
+                for (size_t i = 0; i < ed->mission->waypoint_count; ++i) {
+                    if (ed->mission->waypoints[i].type == 3) { had_dun = 1; break; }
+                }
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
                 double py = tv_terrain_height(ed->terrain, px, pz) + 2.0;
                 add_waypoint(ed->mission, 3, px, py, pz, "DUN", -1);
                 ed->placing_dun = 0;
-                set_status(ed, "DUN endpoint placed!");
+                set_status(ed, had_dun ? "Replaced previous DUN endpoint!" : "DUN endpoint placed!");
             } else if (ed->placing_tunnel == 1 && ed->has_hit && ed->terrain) {
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
                 ed->pending_tunnel_in[0] = px;
@@ -1142,7 +1189,16 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
         return 1;
     }
     if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP) {
-        if (ev->button.button == SDL_BUTTON_RIGHT) ed->look_dragging = 0;
+        if (ev->button.button == SDL_BUTTON_RIGHT) {
+            if (ed->look_dragging && ed->mode == TV_EDITOR_MODE_ENTITIES && !ui_hovered
+                && abs((int)ev->button.x - ed->rmb_down_x) <= 4
+                && abs((int)ev->button.y - ed->rmb_down_y) <= 4) {
+                int tx, tz;
+                if (raycast_terrain(ed, (int)ev->button.x, (int)ev->button.y, &tx, &tz))
+                    remove_entity_near(ed, tx + 0.5, tz + 0.5);
+            }
+            ed->look_dragging = 0;
+        }
         if (ev->button.button == ed->paint_button) {
             ed->paint_dragging = 0;
             if (ed->stroke_dirty) {
@@ -2165,6 +2221,32 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
         if (nk_button_label(ctx, "Redo (Ctrl+Y)")) apply_redo(ed);
 
         if (ed->mode == TV_EDITOR_MODE_TERRAIN) {
+            nk_layout_row_dynamic(ctx, 20, 1);
+            nk_label(ctx, "Planet Theme Preset:", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, 22, 3);
+            for (int i = 0; i < (int)SDL_arraysize(kThemes); ++i) {
+                if (nk_button_label(ctx, kThemes[i].label))
+                    ed->confirm_theme_index = i;
+            }
+            if (ed->confirm_theme_index >= 0
+                && ed->confirm_theme_index < (int)SDL_arraysize(kThemes)) {
+                char msg[128];
+                snprintf(msg, sizeof(msg), "Switch to %s & create new flat terrain?",
+                         kThemes[ed->confirm_theme_index].label);
+                nk_layout_row_dynamic(ctx, 20, 1);
+                nk_label_colored(ctx, msg, NK_TEXT_LEFT, nk_rgb(255, 200, 70));
+                nk_layout_row_dynamic(ctx, 24, 2);
+                if (nk_button_label(ctx, "Confirm")) {
+                    ed->theme_index = ed->confirm_theme_index;
+                    ed->confirm_theme_index = -1;
+                    ed->pending_flat_after_theme = 1;
+                    for (size_t t = 0; t < ed->tunnels.count; ++t)
+                        apply_theme_to_portal(ed, &ed->tunnels.portals[t]);
+                    ed->pending_action = TV_EDITOR_SWITCH_THEME;
+                }
+                if (nk_button_label(ctx, "Cancel"))
+                    ed->confirm_theme_index = -1;
+            }
             nk_layout_row_dynamic(ctx, 24, 2);
             if (nk_option_label(ctx, "Raise", ed->sculpt_tool == TV_SCULPT_RAISE))
                 ed->sculpt_tool = TV_SCULPT_RAISE;
@@ -2245,15 +2327,15 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             nk_layout_row_dynamic(ctx, 22, 4);
             if (nk_option_label(ctx, "All", ed->entity_cat == ENT_CAT_ALL))
                 ed->entity_cat = ENT_CAT_ALL;
-            if (nk_option_label(ctx, "Bldg", ed->entity_cat == ENT_CAT_BUILDINGS))
-                ed->entity_cat = ENT_CAT_BUILDINGS;
-            if (nk_option_label(ctx, "Ground", ed->entity_cat == ENT_CAT_GROUND))
-                ed->entity_cat = ENT_CAT_GROUND;
-            if (nk_option_label(ctx, "Air", ed->entity_cat == ENT_CAT_AIR))
-                ed->entity_cat = ENT_CAT_AIR;
+            if (nk_option_label(ctx, "Targets", ed->entity_cat == ENT_CAT_TARGETS))
+                ed->entity_cat = ENT_CAT_TARGETS;
+            if (nk_option_label(ctx, "Powerup", ed->entity_cat == ENT_CAT_POWERUPS))
+                ed->entity_cat = ENT_CAT_POWERUPS;
+            if (nk_option_label(ctx, "Enemies", ed->entity_cat == ENT_CAT_ENEMIES))
+                ed->entity_cat = ENT_CAT_ENEMIES;
 
             nk_layout_row_dynamic(ctx, 20, 1);
-            nk_checkbox_label(ctx, "Auto-add as Mission Target", &ed->auto_target);
+            nk_checkbox_label(ctx, "Auto-target (Targets only)", &ed->auto_target);
 
             nk_layout_row_dynamic(ctx, 22, 2);
             if (nk_button_label(ctx, "Undo Entity") && ed->objects->object_count > 0) {
@@ -2270,19 +2352,22 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 set_status(ed, "Cleared all entities");
             }
             nk_layout_row_dynamic(ctx, 20, 1);
-            nk_label(ctx, "LMB on terrain places model:", NK_TEXT_LEFT);
+            nk_label(ctx, "LMB: Place | RMB click: Remove", NK_TEXT_LEFT);
             nk_layout_row_dynamic(ctx, 210, 1);
             if (nk_group_begin(ctx, "Definitions", NK_WINDOW_BORDER)) {
                 nk_layout_row_dynamic(ctx, 22, 1);
                 for (size_t i = 0; i < ed->objects->definition_count; ++i) {
-                    char label[96];
+                    char label[112];
                     const TvObjectDefinition *d = &ed->objects->definitions[i];
                     if (is_dun_model(d->model))
                         continue;
-                    if (ed->entity_cat != ENT_CAT_ALL && classify_logic(d->logic) != ed->entity_cat)
+                    EntityCategory cat = classify_definition(d);
+                    if (ed->entity_cat != ENT_CAT_ALL && cat != ed->entity_cat)
                         continue;
+                    const char *ctag = cat == ENT_CAT_ENEMIES ? "ENM"
+                                     : cat == ENT_CAT_POWERUPS ? "PWR" : "TGT";
                     int sel = (ed->selected_def == (int)i);
-                    snprintf(label, sizeof(label), "%zu: %s (%s)", i, d->model,
+                    snprintf(label, sizeof(label), "[%s] %s (%s)", ctag, d->model,
                              d->description[0] ? d->description : "obj");
                     if (nk_selectable_label(ctx, label, NK_TEXT_LEFT, &sel))
                         ed->selected_def = (int)i;
@@ -2385,32 +2470,6 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 nk_group_end(ctx);
             }
         } else if (ed->mode == TV_EDITOR_MODE_EPISODE) {
-            nk_layout_row_dynamic(ctx, 22, 1);
-            nk_label(ctx, "Planet Theme Preset:", NK_TEXT_LEFT);
-            nk_layout_row_dynamic(ctx, 22, 3);
-            for (int i = 0; i < (int)SDL_arraysize(kThemes); ++i) {
-                if (nk_button_label(ctx, kThemes[i].label))
-                    ed->confirm_theme_index = i;
-            }
-            if (ed->confirm_theme_index >= 0
-                && ed->confirm_theme_index < (int)SDL_arraysize(kThemes)) {
-                char msg[128];
-                snprintf(msg, sizeof(msg), "Switch to %s & create new flat terrain?",
-                         kThemes[ed->confirm_theme_index].label);
-                nk_layout_row_dynamic(ctx, 20, 1);
-                nk_label_colored(ctx, msg, NK_TEXT_LEFT, nk_rgb(255, 200, 70));
-                nk_layout_row_dynamic(ctx, 24, 2);
-                if (nk_button_label(ctx, "Confirm")) {
-                    ed->theme_index = ed->confirm_theme_index;
-                    ed->confirm_theme_index = -1;
-                    ed->pending_flat_after_theme = 1;
-                    for (size_t t = 0; t < ed->tunnels.count; ++t)
-                        apply_theme_to_portal(ed, &ed->tunnels.portals[t]);
-                    ed->pending_action = TV_EDITOR_SWITCH_THEME;
-                }
-                if (nk_button_label(ctx, "Cancel"))
-                    ed->confirm_theme_index = -1;
-            }
             if (ed->loaded_slot > 0 && ed->loaded_mod_index >= 0
                 && (size_t)ed->loaded_mod_index < ed->existing_mods.count) {
                 const TvModEpisode *loaded = &ed->existing_mods.items[ed->loaded_mod_index];
