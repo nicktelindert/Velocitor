@@ -1396,7 +1396,8 @@ static int append_object_at(TvObjects *objs, TvTerrain *terrain,
     if (!objs || !terrain || def_idx >= objs->definition_count) return -1;
     wx -= floor(wx / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
     wz -= floor(wz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
-    if (!is_flying_enemy_logic(objs->definitions[def_idx].logic))
+    int32_t logic = objs->definitions[def_idx].logic;
+    if (!is_enemy_logic(logic) || logic == 1 || logic == 3)
         flatten_ground_under(terrain, wx, wz, 1);
     grown = realloc(objs->objects, (objs->object_count + 1) * sizeof(*grown));
     if (!grown) return -1;
@@ -1422,7 +1423,8 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
     obj_idx = append_object_at(ed->objects, ed->terrain, (size_t)ed->selected_def,
                                tx + 0.5, tz + 0.5);
     if (obj_idx < 0) return;
-    if (!is_flying_enemy_logic(ed->objects->definitions[ed->selected_def].logic))
+    int32_t logic = ed->objects->definitions[ed->selected_def].logic;
+    if (!is_enemy_logic(logic) || logic == 1 || logic == 3)
         sync_terrain_gpu(ed);
     if (ed->auto_target && ed->mission) {
         const TvObjectDefinition *def = &ed->objects->definitions[ed->selected_def];
@@ -1514,12 +1516,31 @@ static void generate_mission_route(TvEditor *ed)
                 ++placed_pwr;
         }
         if (n_enm > 0) {
-            for (int e = 0; e < 2; ++e) {
+            /* 4 close-in guards inside radar (3.5) and AI wake-up (5.0) radius of the target. */
+            for (int e = 0; e < 4; ++e) {
                 size_t edef = enm_defs[hash2i(sec, 30 + e, s) % n_enm];
-                double ex = cx + (e == 0 ? 7.0 : -6.5);
-                double ez = cz + (e == 0 ? 5.5 : -6.0);
-                if (append_object_at(ed->objects, ed->terrain, edef, ex, ez) >= 0)
+                double ea = a + (double)e * (6.283185307179586 / 4.0) + 0.4;
+                double er = 2.6 + (double)(hash2i(sec, 50 + e, s) % 20) * 0.1;
+                double ex = cx + cos(ea) * er;
+                double ez = cz + sin(ea) * er;
+                int oid = append_object_at(ed->objects, ed->terrain, edef, ex, ez);
+                if (oid >= 0) {
+                    ed->objects->objects[oid].yaw = (int32_t)(hash2i(sec * 7 + e, 91, s) % 65536);
                     ++placed_enm;
+                }
+            }
+            /* 4 corridor patrol interceptors between previous point and this sector. */
+            for (int c = 1; c <= 4; ++c) {
+                double frac = (double)c / 5.0;
+                double ix = last_x + (cx - last_x) * frac + (c & 1 ? 2.2 : -2.2);
+                double iz = last_z + (cz - last_z) * frac + (c & 2 ? -2.0 : 2.0);
+                if (hypot(ix - 128.0, iz - 128.0) < 8.0) continue;
+                size_t edef = enm_defs[hash2i(sec * 5 + c, 61, s) % n_enm];
+                int oid = append_object_at(ed->objects, ed->terrain, edef, ix, iz);
+                if (oid >= 0) {
+                    ed->objects->objects[oid].yaw = (int32_t)(hash2i(sec + c * 11, 77, s) % 65536);
+                    ++placed_enm;
+                }
             }
         }
         if (n_prop > 0) {
@@ -1528,6 +1549,46 @@ static void generate_mission_route(TvEditor *ed)
         }
         last_x = cx;
         last_z = cz;
+    }
+
+    /* Populate patrolling aircraft & ground defenses densely across the entire 256x256 map (16x16 grid). */
+    if (n_enm > 0) {
+        for (int gz = 0; gz < 16; ++gz) {
+            for (int gx = 0; gx < 16; ++gx) {
+                int per_cell = ((gx + gz) & 1) ? 2 : 1;
+                for (int k = 0; k < per_cell; ++k) {
+                    if (ed->objects->object_count >= 455) break;
+                    double ex = gx * 16.0 + 2.0 + (double)(hash2i(gx * 16 + gz, k * 2 + 100, s) % 12);
+                    double ez = gz * 16.0 + 2.0 + (double)(hash2i(gx * 16 + gz, k * 2 + 101, s) % 12);
+                    double d_spawn = hypot(ex - 128.0, ez - 128.0);
+                    if (d_spawn < 8.0) continue;
+                    size_t edef = enm_defs[hash2i(gx * 19 + k, gz * 23 + 7, s) % n_enm];
+                    int oid = append_object_at(ed->objects, ed->terrain, edef, ex, ez);
+                    if (oid >= 0) {
+                        ed->objects->objects[oid].yaw =
+                            (int32_t)(hash2i(gx + k * 31, gz + 53, s) % 65536);
+                        ++placed_enm;
+                    }
+                }
+            }
+        }
+    }
+    if (n_pwr > 0) {
+        for (int b = 0; b < 6 && ed->objects->object_count < 470; ++b) {
+            double bx = 16.0 + (double)(hash2i(b, 200, s) % 224);
+            double bz = 16.0 + (double)(hash2i(b, 201, s) % 224);
+            size_t pdef = pwr_defs[hash2i(b, 202, s) % n_pwr];
+            if (append_object_at(ed->objects, ed->terrain, pdef, bx, bz) >= 0)
+                ++placed_pwr;
+        }
+    }
+    if (n_prop > 0) {
+        for (int p = 0; p < 14 && ed->objects->object_count < 485; ++p) {
+            double px = 12.0 + (double)(hash2i(p, 300, s) % 232);
+            double pz = 12.0 + (double)(hash2i(p, 301, s) % 232);
+            size_t rdef = prop_defs[hash2i(p, 302, s) % n_prop];
+            append_object_at(ed->objects, ed->terrain, rdef, px, pz);
+        }
     }
 
     {
