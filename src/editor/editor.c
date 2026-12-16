@@ -86,6 +86,8 @@ struct TvEditor {
 
     CustomTexEntry custom_tex[MAX_CUSTOM_TEX];
     int custom_tex_count;
+    SDL_Texture *tex_previews[TV_MAX_TEXTURES];
+    size_t tex_preview_count;
     int initialized_flat;
     double drag_timer;
 
@@ -189,9 +191,50 @@ TvEditor *tv_editor_create(SDL_Window *window, SDL_Renderer *renderer,
     return ed;
 }
 
+static void destroy_tex_previews(TvEditor *ed)
+{
+    if (!ed) return;
+    for (size_t i = 0; i < ed->tex_preview_count; ++i) {
+        if (ed->tex_previews[i]) {
+            SDL_DestroyTexture(ed->tex_previews[i]);
+            ed->tex_previews[i] = NULL;
+        }
+    }
+    ed->tex_preview_count = 0;
+}
+
+static void rebuild_tex_previews(TvEditor *ed)
+{
+    if (!ed || !ed->renderer || !ed->terrain || !ed->terrain->textures) return;
+    destroy_tex_previews(ed);
+    size_t count = ed->terrain->texture_count;
+    if (count > TV_MAX_TEXTURES) count = TV_MAX_TEXTURES;
+    for (size_t i = 0; i < count; ++i) {
+        SDL_Surface *surf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+        if (!surf) break;
+        const unsigned char *src = ed->terrain->textures + i * 4096;
+        for (int y = 0; y < 64; ++y) {
+            unsigned char *row = (unsigned char *)surf->pixels + (size_t)y * surf->pitch;
+            for (int x = 0; x < 64; ++x) {
+                unsigned idx = src[y * 64 + x];
+                memcpy(row + x * 4, ed->terrain->palette + idx * 3, 3);
+                row[x * 4 + 3] = 255;
+            }
+        }
+        SDL_Texture *tex = SDL_CreateTextureFromSurface(ed->renderer, surf);
+        SDL_DestroySurface(surf);
+        if (tex) {
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+        }
+        ed->tex_previews[ed->tex_preview_count++] = tex;
+    }
+}
+
 void tv_editor_destroy(TvEditor *ed)
 {
     if (!ed) return;
+    destroy_tex_previews(ed);
     clear_undo(ed);
     tv_nk_sdl3_shutdown(ed->nk);
     free(ed);
@@ -267,6 +310,7 @@ void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas
             }
         }
     }
+    rebuild_tex_previews(ed);
 }
 
 void tv_editor_input_begin(TvEditor *ed)
@@ -1047,27 +1091,46 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             }
             if (nk_button_label(ctx, "Load Folder..."))
                 SDL_ShowOpenFolderDialog(custom_tex_folder_cb, ed, ed->window, NULL, false);
-            nk_layout_row_dynamic(ctx, 20, 1);
-            nk_label(ctx, "LMB: Paint | RMB: Reset tile 0", NK_TEXT_LEFT);
-            nk_layout_row_dynamic(ctx, 210, 1);
-            if (nk_group_begin(ctx, "Textures", NK_WINDOW_BORDER)) {
-                nk_layout_row_dynamic(ctx, 22, 1);
-                for (size_t i = 0; i < ed->terrain->texture_count; ++i) {
-                    char label[96];
-                    const char *display = ed->terrain->texture_names[i];
-                    for (int c = 0; c < ed->custom_tex_count; ++c) {
-                        if (strcmp(ed->custom_tex[c].name, display) == 0 && ed->custom_tex[c].label[0]) {
-                            display = ed->custom_tex[c].label;
-                            break;
-                        }
+            {
+                const char *cur_name = (ed->selected_texture >= 0
+                    && (size_t)ed->selected_texture < ed->terrain->texture_count)
+                    ? ed->terrain->texture_names[ed->selected_texture] : "";
+                for (int c = 0; c < ed->custom_tex_count; ++c) {
+                    if (strcmp(ed->custom_tex[c].name, cur_name) == 0 && ed->custom_tex[c].label[0]) {
+                        cur_name = ed->custom_tex[c].label;
+                        break;
                     }
-                    int sel = (ed->selected_texture == (int)i);
-                    snprintf(label, sizeof(label), "%zu: %s", i, display);
-                    if (nk_selectable_label(ctx, label, NK_TEXT_LEFT, &sel))
-                        ed->selected_texture = (int)i;
+                }
+                char info[96];
+                snprintf(info, sizeof(info), "#%d: %s", ed->selected_texture, cur_name);
+                nk_layout_row_dynamic(ctx, 20, 1);
+                nk_label(ctx, info, NK_TEXT_LEFT);
+            }
+            nk_layout_row_dynamic(ctx, 230, 1);
+            if (nk_group_begin(ctx, "Textures", NK_WINDOW_BORDER)) {
+                struct nk_style_button sel_style = ctx->style.button;
+                sel_style.border = 2.0f;
+                sel_style.border_color = nk_rgb(255, 180, 40);
+                sel_style.normal = nk_style_item_color(nk_rgb(90, 60, 20));
+                sel_style.hover = nk_style_item_color(nk_rgb(110, 75, 25));
+                nk_layout_row_dynamic(ctx, 72, 3);
+                for (size_t i = 0; i < ed->terrain->texture_count; ++i) {
+                    const struct nk_style_button *st = (ed->selected_texture == (int)i)
+                        ? &sel_style : &ctx->style.button;
+                    if (i < ed->tex_preview_count && ed->tex_previews[i]) {
+                        if (nk_button_image_styled(ctx, st, nk_image_ptr(ed->tex_previews[i])))
+                            ed->selected_texture = (int)i;
+                    } else {
+                        char num[16];
+                        snprintf(num, sizeof(num), "%zu", i);
+                        if (nk_button_label_styled(ctx, st, num))
+                            ed->selected_texture = (int)i;
+                    }
                 }
                 nk_group_end(ctx);
             }
+            nk_layout_row_dynamic(ctx, 18, 1);
+            nk_label(ctx, "LMB: Paint | RMB: Reset tile 0", NK_TEXT_LEFT);
         } else if (ed->mode == TV_EDITOR_MODE_ENTITIES && ed->objects) {
             nk_layout_row_dynamic(ctx, 22, 2);
             if (nk_button_label(ctx, "Undo Entity") && ed->objects->object_count > 0) {
