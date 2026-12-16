@@ -215,8 +215,10 @@ static void rebuild_tex_previews(TvEditor *ed)
         const unsigned char *src = ed->terrain->textures + i * 4096;
         for (int y = 0; y < 64; ++y) {
             unsigned char *row = (unsigned char *)surf->pixels + (size_t)y * surf->pitch;
+            int u = 63 - y;
             for (int x = 0; x < 64; ++x) {
-                unsigned idx = src[y * 64 + x];
+                /* Terrain UVs map u along +z (bottom->top) and v along +x (left->right). */
+                unsigned idx = src[x * 64 + u];
                 memcpy(row + x * 4, ed->terrain->palette + idx * 3, 3);
                 row[x * 4 + 3] = 255;
             }
