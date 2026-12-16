@@ -38,6 +38,13 @@ static const ThemePreset kThemes[] = {
     {"Asteroid", "ASTROID.LVL"}
 };
 
+typedef enum {
+    ENT_CAT_ALL = 0,
+    ENT_CAT_BUILDINGS,
+    ENT_CAT_GROUND,
+    ENT_CAT_AIR
+} EntityCategory;
+
 struct TvEditor {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -54,6 +61,8 @@ struct TvEditor {
 
     TvEditorMode mode;
     TvSculptTool sculpt_tool;
+    EntityCategory entity_cat;
+    int auto_target;
     int brush_radius;
     int brush_strength;
     int flatten_target;
@@ -182,6 +191,8 @@ TvEditor *tv_editor_create(SDL_Window *window, SDL_Renderer *renderer,
     ed->brush_radius = 5;
     ed->brush_strength = 8;
     ed->flatten_target = 64;
+    ed->entity_cat = ENT_CAT_BUILDINGS;
+    ed->auto_target = 1;
     SDL_strlcpy(ed->episode_title, "My Custom Episode", sizeof(ed->episode_title));
     SDL_strlcpy(ed->mod_filename, "custom", sizeof(ed->mod_filename));
     SDL_strlcpy(ed->briefing_text,
@@ -269,12 +280,110 @@ static int load_textures_from_folder(TvEditor *ed, const char *folder, int repla
     return added;
 }
 
+static void clear_mission_waypoints(TvMission *m)
+{
+    if (!m) return;
+    for (size_t i = 0; i < m->waypoint_count; ++i)
+        free(m->waypoints[i].target_ids);
+    free(m->waypoints);
+    m->waypoints = NULL;
+    m->waypoint_count = 0;
+}
+
+static int add_waypoint(TvMission *m, int type, double mx, double my, double mz,
+                        const char *desc, int32_t target_obj_id)
+{
+    if (!m) return 0;
+    TvWaypoint *grown = realloc(m->waypoints, (m->waypoint_count + 1) * sizeof(*grown));
+    if (!grown) return 0;
+    m->waypoints = grown;
+    TvWaypoint *w = &m->waypoints[m->waypoint_count++];
+    memset(w, 0, sizeof(*w));
+    w->type = type;
+    w->x = (int32_t)(mx * 1048576.0);
+    w->y = (int32_t)(my * 1048576.0);
+    w->z = (int32_t)(mz * 1048576.0);
+    SDL_strlcpy(w->description, desc ? desc : "WAYPOINT", sizeof(w->description));
+    if (type == 0 && target_obj_id >= 0) {
+        w->target_ids = malloc(sizeof(*w->target_ids));
+        if (!w->target_ids) return 0;
+        w->target_ids[0] = target_obj_id;
+        w->target_count = 1;
+    }
+    return 1;
+}
+
+static void remove_waypoint_at(TvMission *m, size_t idx)
+{
+    if (!m || idx >= m->waypoint_count) return;
+    free(m->waypoints[idx].target_ids);
+    if (idx + 1 < m->waypoint_count)
+        memmove(&m->waypoints[idx], &m->waypoints[idx + 1],
+                (m->waypoint_count - idx - 1) * sizeof(m->waypoints[0]));
+    --m->waypoint_count;
+}
+
+static void remove_object_from_mission(TvMission *m, int32_t obj_id)
+{
+    if (!m) return;
+    for (size_t i = 0; i < m->waypoint_count; ) {
+        TvWaypoint *w = &m->waypoints[i];
+        if (w->type == 0) {
+            for (size_t j = 0; j < w->target_count; ) {
+                if (w->target_ids[j] == obj_id) {
+                    if (j + 1 < w->target_count)
+                        memmove(&w->target_ids[j], &w->target_ids[j + 1],
+                                (w->target_count - j - 1) * sizeof(w->target_ids[0]));
+                    --w->target_count;
+                } else {
+                    if (w->target_ids[j] > obj_id) --w->target_ids[j];
+                    ++j;
+                }
+            }
+            if (w->target_count == 0) {
+                remove_waypoint_at(m, i);
+                continue;
+            }
+        }
+        ++i;
+    }
+}
+
+static int object_is_target(const TvMission *m, int32_t obj_id)
+{
+    if (!m) return 0;
+    for (size_t i = 0; i < m->waypoint_count; ++i) {
+        const TvWaypoint *w = &m->waypoints[i];
+        if (w->type == 0 || w->type == 5) {
+            for (size_t j = 0; j < w->target_count; ++j)
+                if (w->target_ids[j] == obj_id) return 1;
+        }
+    }
+    return 0;
+}
+
+static EntityCategory classify_logic(int32_t logic)
+{
+    if (logic == 2 || logic == 4 || logic == 7 || logic == 16
+        || logic == 17 || logic == 18 || logic == 28 || logic == 32)
+        return ENT_CAT_AIR;
+    if (logic == 6 || logic == 10 || logic == 11 || logic == 12 || logic == 13
+        || logic == 19 || logic == 22 || logic == 25 || logic == 26
+        || logic == 31 || logic == 35)
+        return ENT_CAT_GROUND;
+    return ENT_CAT_BUILDINGS;
+}
+
 static void reset_flat_terrain(TvEditor *ed)
 {
     if (!ed || !ed->terrain) return;
     memset(ed->terrain->heights, 64, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE);
     memset(ed->terrain->tiles, 0, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE);
     if (ed->objects) ed->objects->object_count = 0;
+    if (ed->mission) {
+        clear_mission_waypoints(ed->mission);
+        add_waypoint(ed->mission, 6, 128.0, 2.5, 128.0, "START", -1);
+    }
     sync_terrain_gpu(ed);
     clear_undo(ed);
     push_undo(ed);
@@ -454,13 +563,20 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
                               (ed->objects->object_count + 1) * sizeof(*grown));
     if (!grown) return;
     ed->objects->objects = grown;
-    TvObject *obj = &ed->objects->objects[ed->objects->object_count++];
+    size_t obj_idx = ed->objects->object_count++;
+    TvObject *obj = &ed->objects->objects[obj_idx];
     memset(obj, 0, sizeof(*obj));
     obj->definition = (uint32_t)ed->selected_def;
     obj->x = (int32_t)((tx + 0.5) * 1048576.0);
     obj->z = (int32_t)((tz + 0.5) * 1048576.0);
-    obj->y = (int32_t)(tv_terrain_height(ed->terrain, tx + 0.5, tz + 0.5) * 32.0);
+    double h = tv_terrain_height(ed->terrain, tx + 0.5, tz + 0.5);
+    obj->y = (int32_t)(h * 32.0);
     obj->strength = obj->initial_strength = 40;
+    if (ed->auto_target && ed->mission) {
+        const TvObjectDefinition *def = &ed->objects->definitions[obj->definition];
+        add_waypoint(ed->mission, 0, tx + 0.5, h, tz + 0.5,
+                     def->description[0] ? def->description : def->model, (int32_t)obj_idx);
+    }
     {
         char msg[64];
         snprintf(msg, sizeof(msg), "Placed %s (%zu total)",
@@ -678,6 +794,34 @@ void tv_editor_draw_overlay(const TvEditor *ed, SDL_Renderer *renderer,
             && project_world_point(camera, &view, cx, cy_h, cz + 0.35, &x1, &y1))
             SDL_RenderLine(renderer, x0, y0, x1, y1);
     }
+    /* Draw 3D markers for mission targets and waypoints. */
+    if (ed->mission) {
+        for (size_t i = 0; i < ed->mission->waypoint_count; ++i) {
+            const TvWaypoint *w = &ed->mission->waypoints[i];
+            double wx = tv_world_to_map(w->x), wz = tv_world_to_map(w->z);
+            if (w->type == 0 && w->target_count > 0 && ed->objects) {
+                int32_t id = w->target_ids[0];
+                if (id >= 0 && (size_t)id < ed->objects->object_count) {
+                    wx = tv_world_to_map(ed->objects->objects[id].x);
+                    wz = tv_world_to_map(ed->objects->objects[id].z);
+                }
+            }
+            double wy = tv_terrain_height(ed->terrain, wx, wz) + 0.15;
+            float sx0, sy0, sx1, sy1, sx2, sy2, sx3, sy3;
+            if (w->type == 6) SDL_SetRenderDrawColor(renderer, 80, 255, 100, 230);
+            else if (w->type == 0 || w->type == 5) SDL_SetRenderDrawColor(renderer, 255, 70, 70, 240);
+            else SDL_SetRenderDrawColor(renderer, 80, 220, 255, 230);
+            if (project_world_point(camera, &view, wx, wy + 0.6, wz, &sx0, &sy0)
+                && project_world_point(camera, &view, wx - 0.35, wy, wz, &sx1, &sy1)
+                && project_world_point(camera, &view, wx + 0.35, wy, wz, &sx2, &sy2)
+                && project_world_point(camera, &view, wx, wy, wz + 0.35, &sx3, &sy3)) {
+                SDL_RenderLine(renderer, sx0, sy0, sx1, sy1);
+                SDL_RenderLine(renderer, sx0, sy0, sx2, sy2);
+                SDL_RenderLine(renderer, sx0, sy0, sx3, sy3);
+                SDL_RenderLine(renderer, sx1, sy1, sx2, sy2);
+            }
+        }
+    }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
 }
 
@@ -810,10 +954,10 @@ int tv_editor_write_pod(const TvEditor *ed, const char *out_path)
 {
     PodWriteEntry files[10 + MAX_CUSTOM_TEX];
     char custom_names[MAX_CUSTOM_TEX][33];
-    char vox_buf[256], lvl_buf[2048], tex_buf[8192], nav_buf[512];
-    char *def_buf = NULL;
+    char vox_buf[256], lvl_buf[2048], tex_buf[8192];
+    char *def_buf = NULL, *nav_buf = NULL;
     unsigned char *base_lvl_raw = NULL, *base_def_raw = NULL;
-    size_t tex_pos = 0, file_count = 0, def_total = 0;
+    size_t tex_pos = 0, file_count = 0, def_total = 0, nav_pos = 0, nav_cap = 0;
     char theme_lvl_res[48], theme_def_name[64] = "";
     int ok = 0;
     if (!ed || !ed->terrain || !out_path || !out_path[0]) return 0;
@@ -855,10 +999,41 @@ int tv_editor_write_pod(const TvEditor *ed, const char *out_path)
                                     "%s\r\n", tname);
     }
 
-    snprintf(nav_buf, sizeof(nav_buf), "1\r\n6\r\n%d,%d,%d\r\nSTART\r\n0,0,0\r\n",
-             (int)(ed->camera.x * 1048576.0),
-             (int)(ed->camera.y * 32.0),
-             (int)(ed->camera.z * 1048576.0));
+    if (ed->mission && ed->mission->waypoint_count > 0) {
+        nav_cap = 128 + ed->mission->waypoint_count * 192;
+        nav_buf = malloc(nav_cap);
+        if (nav_buf) {
+            nav_pos += (size_t)snprintf(nav_buf + nav_pos, nav_cap - nav_pos,
+                                        "%zu\r\n", ed->mission->waypoint_count);
+            for (size_t i = 0; i < ed->mission->waypoint_count && nav_pos + 160 < nav_cap; ++i) {
+                const TvWaypoint *w = &ed->mission->waypoints[i];
+                nav_pos += (size_t)snprintf(nav_buf + nav_pos, nav_cap - nav_pos,
+                                            "%d\r\n%d,%d,%d\r\n%s\r\n",
+                                            w->type, w->x, w->y, w->z,
+                                            w->description[0] ? w->description : "POINT");
+                if (w->type == 6) {
+                    nav_pos += (size_t)snprintf(nav_buf + nav_pos, nav_cap - nav_pos,
+                                                "%d,%d,%d\r\n", w->pitch, w->roll, w->yaw);
+                } else if (w->type == 0) {
+                    nav_pos += (size_t)snprintf(nav_buf + nav_pos, nav_cap - nav_pos,
+                                                "%zu\r\n", w->target_count);
+                    for (size_t j = 0; j < w->target_count && nav_pos + 32 < nav_cap; ++j) {
+                        nav_pos += (size_t)snprintf(nav_buf + nav_pos, nav_cap - nav_pos,
+                                                    "%d\r\n", w->target_ids[j]);
+                    }
+                }
+            }
+        }
+    } else {
+        nav_cap = 128;
+        nav_buf = malloc(nav_cap);
+        if (nav_buf) {
+            nav_pos = (size_t)snprintf(nav_buf, nav_cap, "1\r\n6\r\n%d,%d,%d\r\nSTART\r\n0,0,0\r\n",
+                                       (int)(ed->camera.x * 1048576.0),
+                                       (int)(ed->camera.y * 1048576.0),
+                                       (int)(ed->camera.z * 1048576.0));
+        }
+    }
 
     if (theme_def_name[0] && ed->objects) {
         char def_res[80];
@@ -893,7 +1068,8 @@ int tv_editor_write_pod(const TvEditor *ed, const char *out_path)
     files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.RAW", ed->terrain->heights, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE};
     files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.CLR", ed->terrain->tiles, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE};
     files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.TEX", (unsigned char *)tex_buf, tex_pos};
-    files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.NAV", (unsigned char *)nav_buf, strlen(nav_buf)};
+    if (nav_buf && nav_pos > 0)
+        files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.NAV", (unsigned char *)nav_buf, nav_pos};
     if (def_buf && def_total > 0)
         files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.DEF", (unsigned char *)def_buf, def_total};
 
@@ -907,6 +1083,7 @@ int tv_editor_write_pod(const TvEditor *ed, const char *out_path)
     }
 
     ok = write_pod_archive(out_path, ed->episode_title, files, file_count);
+    free(nav_buf);
     free(def_buf);
     free(base_def_raw);
     free(base_lvl_raw);
@@ -1049,12 +1226,13 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
     if (!ed || !renderer) return;
     ctx = tv_nk_sdl3_context(ed->nk);
 
-    if (nk_begin(ctx, "Level Editor", nk_rect(12, 12, 310, 560),
+    if (nk_begin(ctx, "Level Editor", nk_rect(12, 12, 330, 580),
                  NK_WINDOW_BORDER | NK_WINDOW_MOVABLE | NK_WINDOW_SCALABLE | NK_WINDOW_TITLE)) {
-        nk_layout_row_dynamic(ctx, 26, 4);
+        nk_layout_row_dynamic(ctx, 26, 5);
         if (nk_button_label(ctx, "Terrain")) ed->mode = TV_EDITOR_MODE_TERRAIN;
         if (nk_button_label(ctx, "Texture")) ed->mode = TV_EDITOR_MODE_TEXTURE;
         if (nk_button_label(ctx, "Entity")) ed->mode = TV_EDITOR_MODE_ENTITIES;
+        if (nk_button_label(ctx, "Targets")) ed->mode = TV_EDITOR_MODE_TARGETS;
         if (nk_button_label(ctx, "Episode")) ed->mode = TV_EDITOR_MODE_EPISODE;
 
         nk_layout_row_dynamic(ctx, 22, 2);
@@ -1134,28 +1312,116 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             nk_layout_row_dynamic(ctx, 18, 1);
             nk_label(ctx, "LMB: Paint | RMB: Reset tile 0", NK_TEXT_LEFT);
         } else if (ed->mode == TV_EDITOR_MODE_ENTITIES && ed->objects) {
+            nk_layout_row_dynamic(ctx, 22, 4);
+            if (nk_option_label(ctx, "All", ed->entity_cat == ENT_CAT_ALL))
+                ed->entity_cat = ENT_CAT_ALL;
+            if (nk_option_label(ctx, "Bldg", ed->entity_cat == ENT_CAT_BUILDINGS))
+                ed->entity_cat = ENT_CAT_BUILDINGS;
+            if (nk_option_label(ctx, "Ground", ed->entity_cat == ENT_CAT_GROUND))
+                ed->entity_cat = ENT_CAT_GROUND;
+            if (nk_option_label(ctx, "Air", ed->entity_cat == ENT_CAT_AIR))
+                ed->entity_cat = ENT_CAT_AIR;
+
+            nk_layout_row_dynamic(ctx, 20, 1);
+            nk_checkbox_label(ctx, "Auto-add as Mission Target", &ed->auto_target);
+
             nk_layout_row_dynamic(ctx, 22, 2);
             if (nk_button_label(ctx, "Undo Entity") && ed->objects->object_count > 0) {
-                --ed->objects->object_count;
+                int32_t removed = (int32_t)(--ed->objects->object_count);
+                remove_object_from_mission(ed->mission, removed);
                 set_status(ed, "Removed last entity");
             }
             if (nk_button_label(ctx, "Clear Entities")) {
                 ed->objects->object_count = 0;
+                if (ed->mission) {
+                    clear_mission_waypoints(ed->mission);
+                    add_waypoint(ed->mission, 6, ed->camera.x, ed->camera.y, ed->camera.z, "START", -1);
+                }
                 set_status(ed, "Cleared all entities");
             }
             nk_layout_row_dynamic(ctx, 20, 1);
             nk_label(ctx, "LMB on terrain places model:", NK_TEXT_LEFT);
-            nk_layout_row_dynamic(ctx, 220, 1);
+            nk_layout_row_dynamic(ctx, 210, 1);
             if (nk_group_begin(ctx, "Definitions", NK_WINDOW_BORDER)) {
                 nk_layout_row_dynamic(ctx, 22, 1);
                 for (size_t i = 0; i < ed->objects->definition_count; ++i) {
                     char label[96];
                     const TvObjectDefinition *d = &ed->objects->definitions[i];
+                    if (ed->entity_cat != ENT_CAT_ALL && classify_logic(d->logic) != ed->entity_cat)
+                        continue;
                     int sel = (ed->selected_def == (int)i);
                     snprintf(label, sizeof(label), "%zu: %s (%s)", i, d->model,
                              d->description[0] ? d->description : "obj");
                     if (nk_selectable_label(ctx, label, NK_TEXT_LEFT, &sel))
                         ed->selected_def = (int)i;
+                }
+                nk_group_end(ctx);
+            }
+        } else if (ed->mode == TV_EDITOR_MODE_TARGETS && ed->mission && ed->objects) {
+            nk_layout_row_dynamic(ctx, 24, 3);
+            if (nk_button_label(ctx, "Set Spawn")) {
+                if (ed->mission->waypoint_count > 0 && ed->mission->waypoints[0].type == 6) {
+                    ed->mission->waypoints[0].x = (int32_t)(ed->camera.x * 1048576.0);
+                    ed->mission->waypoints[0].y = (int32_t)(ed->camera.y * 1048576.0);
+                    ed->mission->waypoints[0].z = (int32_t)(ed->camera.z * 1048576.0);
+                } else {
+                    add_waypoint(ed->mission, 6, ed->camera.x, ed->camera.y, ed->camera.z, "START", -1);
+                }
+                set_status(ed, "Spawn set to camera");
+            }
+            if (nk_button_label(ctx, "+ Nav Pt")) {
+                double px = ed->has_hit ? ed->hit_tx + 0.5 : ed->camera.x;
+                double pz = ed->has_hit ? ed->hit_tz + 0.5 : ed->camera.z;
+                add_waypoint(ed->mission, 2, px, tv_terrain_height(ed->terrain, px, pz), pz, "NAV", -1);
+                set_status(ed, "Added nav checkpoint");
+            }
+            if (nk_button_label(ctx, "+ Exit")) {
+                double px = ed->has_hit ? ed->hit_tx + 0.5 : ed->camera.x;
+                double pz = ed->has_hit ? ed->hit_tz + 0.5 : ed->camera.z;
+                add_waypoint(ed->mission, 3, px, tv_terrain_height(ed->terrain, px, pz), pz, "EXIT", -1);
+                set_status(ed, "Added level exit");
+            }
+            nk_layout_row_dynamic(ctx, 18, 1);
+            nk_label(ctx, "Placed Objects (click to make target):", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, 115, 1);
+            if (nk_group_begin(ctx, "PlacedObjs", NK_WINDOW_BORDER)) {
+                nk_layout_row_dynamic(ctx, 22, 1);
+                for (size_t i = 0; i < ed->objects->object_count; ++i) {
+                    const TvObject *o = &ed->objects->objects[i];
+                    const TvObjectDefinition *d = &ed->objects->definitions[o->definition];
+                    int is_t = object_is_target(ed->mission, (int32_t)i);
+                    char label[96];
+                    snprintf(label, sizeof(label), "%s#%zu: %s",
+                             is_t ? "[T] " : "+ ", i, d->model);
+                    if (nk_button_label(ctx, label) && !is_t) {
+                        double ox = tv_world_to_map(o->x), oz = tv_world_to_map(o->z);
+                        add_waypoint(ed->mission, 0, ox, tv_terrain_height(ed->terrain, ox, oz), oz,
+                                     d->description[0] ? d->description : d->model, (int32_t)i);
+                        set_status(ed, "Added mission target");
+                    }
+                }
+                nk_group_end(ctx);
+            }
+            nk_layout_row_dynamic(ctx, 18, 1);
+            nk_label(ctx, "Mission Route (click to remove):", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, 115, 1);
+            if (nk_group_begin(ctx, "Waypoints", NK_WINDOW_BORDER)) {
+                nk_layout_row_dynamic(ctx, 22, 1);
+                for (size_t i = 0; i < ed->mission->waypoint_count; ++i) {
+                    const TvWaypoint *w = &ed->mission->waypoints[i];
+                    const char *tag = w->type == 6 ? "START" : w->type == 0 ? "TARGET"
+                        : w->type == 2 ? "NAV" : w->type == 3 ? "EXIT"
+                        : w->type == 5 ? "BOSS" : "WP";
+                    char label[96];
+                    if (w->type == 0 && w->target_count > 0)
+                        snprintf(label, sizeof(label), "%zu: [%s #%d] %s",
+                                 i, tag, w->target_ids[0], w->description);
+                    else
+                        snprintf(label, sizeof(label), "%zu: [%s] %s", i, tag, w->description);
+                    if (nk_button_label(ctx, label)) {
+                        remove_waypoint_at(ed->mission, i);
+                        break;
+                    }
                 }
                 nk_group_end(ctx);
             }
