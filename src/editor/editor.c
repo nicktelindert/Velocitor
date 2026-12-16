@@ -70,6 +70,7 @@ struct TvEditor {
     int brush_radius;
     int brush_strength;
     int flatten_target;
+    int struct_paint_height;
     int selected_texture;
     int selected_def;
     int selected_wp_type;
@@ -500,13 +501,35 @@ static int str_contains_ci(const char *haystack, const char *needle)
 static int is_tunnel_mouth_texture(const char *name)
 {
     return name && (str_contains_ci(name, "HOLE")
+                    || str_contains_ci(name, "ICEHO")
+                    || str_contains_ci(name, "LAVAHO")
+                    || str_contains_ci(name, "ASTDHLE")
+                    || str_contains_ci(name, "DRIHO")
                     || str_contains_ci(name, "TUNM")
-                    || str_contains_ci(name, "TUNNEL"));
+                    || str_contains_ci(name, "TUNNEL")
+                    || str_contains_ci(name, "APANENT")
+                    || str_contains_ci(name, "DENTER")
+                    || str_contains_ci(name, "CNOMTNL")
+                    || str_contains_ci(name, "GBRCKCVR")
+                    || str_contains_ci(name, "GBUBCOVR")
+                    || str_contains_ci(name, "GIGFANG")
+                    || str_contains_ci(name, "ABSBOT10")
+                    || str_contains_ci(name, "CANYN-T"));
+}
+
+static const char *tex_base_name(const char *name)
+{
+    if (!name) return "";
+    if (SDL_strncasecmp(name, "ART\\", 4) == 0 || SDL_strncasecmp(name, "ART/", 4) == 0)
+        return name + 4;
+    return name;
 }
 
 static int is_structure_texture(const char *name)
 {
+    const char *base = tex_base_name(name);
     return is_tunnel_mouth_texture(name)
+        || (SDL_strncasecmp(base, "DESERT", 6) == 0 && base[6] >= '1' && base[6] <= '9')
         || str_contains_ci(name, "BASE")
         || str_contains_ci(name, "COMP")
         || str_contains_ci(name, "DOOR")
@@ -518,7 +541,40 @@ static int is_structure_texture(const char *name)
         || str_contains_ci(name, "FORT")
         || str_contains_ci(name, "FLOOR")
         || str_contains_ci(name, "ASTRAN")
-        || str_contains_ci(name, "ABSMET");
+        || str_contains_ci(name, "ABSMET")
+        || str_contains_ci(name, "REFINE")
+        || str_contains_ci(name, "SKELETN")
+        || str_contains_ci(name, "SPINE")
+        || str_contains_ci(name, "GRAVE")
+        || str_contains_ci(name, "BOSS")
+        || str_contains_ci(name, "ABSBOT")
+        || str_contains_ci(name, "ABSTOP")
+        || str_contains_ci(name, "ATBASE")
+        || str_contains_ci(name, "ICEG")
+        || str_contains_ci(name, "ICEDO")
+        || str_contains_ci(name, "ICELIT")
+        || str_contains_ci(name, "ICEJOE")
+        || str_contains_ci(name, "RUSTPLAT")
+        || str_contains_ci(name, "ICESTCK")
+        || str_contains_ci(name, "IRIS")
+        || str_contains_ci(name, "TRI");
+}
+
+static void flatten_ground_under(TvTerrain *t, double wx, double wz, int radius)
+{
+    int cx, cz;
+    unsigned char h;
+    if (!t) return;
+    cx = ((int)floor(wx)) & (TV_TERRAIN_SIZE - 1);
+    cz = ((int)floor(wz)) & (TV_TERRAIN_SIZE - 1);
+    h = t->heights[cz * TV_TERRAIN_SIZE + cx];
+    for (int dz = -radius; dz <= radius + 1; ++dz) {
+        for (int dx = -radius; dx <= radius + 1; ++dx) {
+            int px = (cx + dx) & (TV_TERRAIN_SIZE - 1);
+            int pz = (cz + dz) & (TV_TERRAIN_SIZE - 1);
+            t->heights[pz * TV_TERRAIN_SIZE + px] = h;
+        }
+    }
 }
 
 static void smooth_level_grid(unsigned char *lvl, int passes)
@@ -547,14 +603,6 @@ static void smooth_level_grid(unsigned char *lvl, int passes)
             }
         }
     }
-}
-
-static const char *tex_base_name(const char *name)
-{
-    if (!name) return "";
-    if (SDL_strncasecmp(name, "ART\\", 4) == 0 || SDL_strncasecmp(name, "ART/", 4) == 0)
-        return name + 4;
-    return name;
 }
 
 static int find_texture_index(const TvTerrain *t, const char *name)
@@ -701,18 +749,12 @@ static void assign_theme_textures(TvTerrain *t, int theme, uint32_t seed)
         for (size_t i = 0; i < count; ++i) {
             const char *nm = tex_base_name(t->texture_names[i]);
             if (is_structure_texture(nm)) continue;
-            if (theme == 2) { /* Desert: GOODSAND main dunes, DESERT4/5 flat cores, DESERT1..9 patches */
-                if (SDL_strcasecmp(nm, "GOODSAND.RAW") == 0) {
-                    if (n_flat < 8) flat_pool[n_flat++] = (unsigned char)i;
-                } else if (SDL_strncasecmp(nm, "DESERT", 6) == 0 && n_patch < 16) {
-                    patch_pool[n_patch++] = (unsigned char)i;
-                }
-            } else if (theme == 5) { /* Asteroid: ASTRO4 base, ASTROD/ASTRO5 rocky zones */
-                if (SDL_strcasecmp(nm, "ASTRO4.RAW") == 0) {
-                    if (n_flat < 8) flat_pool[n_flat++] = (unsigned char)i;
-                } else if (SDL_strncasecmp(nm, "ASTRO", 5) == 0 && n_patch < 16) {
-                    patch_pool[n_patch++] = (unsigned char)i;
-                }
+            if (theme == 2) { /* Desert: GOODSAND main dunes (DESERT1..9 are base structures) */
+                if (SDL_strcasecmp(nm, "GOODSAND.RAW") == 0 && n_flat < 8)
+                    flat_pool[n_flat++] = (unsigned char)i;
+            } else if (theme == 5) { /* Asteroid: ASTRO4 natural asteroid rock */
+                if (SDL_strcasecmp(nm, "ASTRO4.RAW") == 0 && n_flat < 8)
+                    flat_pool[n_flat++] = (unsigned char)i;
             }
         }
         if (n_flat > 0) {
@@ -873,6 +915,17 @@ static void generate_theme_terrain(TvEditor *ed)
     }
 
     assign_theme_textures(ed->terrain, theme, seed);
+    if (ed->objects) {
+        for (size_t i = 0; i < ed->objects->object_count; ++i) {
+            TvObject *o = &ed->objects->objects[i];
+            const TvObjectDefinition *def = &ed->objects->definitions[o->definition];
+            if (!is_enemy_logic(def->logic)) {
+                double ox = tv_world_to_map(o->x), oz = tv_world_to_map(o->z);
+                flatten_ground_under(ed->terrain, ox, oz, 1);
+                o->y = (int32_t)(tv_terrain_height(ed->terrain, ox, oz) * 32.0);
+            }
+        }
+    }
     sync_terrain_gpu(ed);
     {
         double min_y = tv_terrain_height(ed->terrain, ed->camera.x, ed->camera.z) + 3.0;
@@ -1107,12 +1160,28 @@ static void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
     } else if (ed->mode == TV_EDITOR_MODE_TEXTURE) {
         int r = ed->brush_radius / 2;
         unsigned char tile_idx = right_click ? 0 : (unsigned char)ed->selected_texture;
+        int flat_struct = !right_click && ed->terrain && tile_idx < ed->terrain->texture_count
+            && is_structure_texture(ed->terrain->texture_names[tile_idx])
+            && !is_tunnel_mouth_texture(ed->terrain->texture_names[tile_idx]);
+        if (flat_struct && !ed->stroke_dirty) {
+            ed->struct_paint_height = ed->terrain->heights[(tz & (TV_TERRAIN_SIZE - 1)) * TV_TERRAIN_SIZE
+                                                           + (tx & (TV_TERRAIN_SIZE - 1))];
+        }
+        unsigned char flat_h = (unsigned char)ed->struct_paint_height;
         for (int dz = -r; dz <= r; ++dz) {
             for (int dx = -r; dx <= r; ++dx) {
                 if (dx * dx + dz * dz > r * r + 1) continue;
                 int px = (tx + dx) & (TV_TERRAIN_SIZE - 1);
                 int pz = (tz + dz) & (TV_TERRAIN_SIZE - 1);
                 ed->terrain->tiles[pz * TV_TERRAIN_SIZE + px] = tile_idx;
+                if (flat_struct) {
+                    int px1 = (px + 1) & (TV_TERRAIN_SIZE - 1);
+                    int pz1 = (pz + 1) & (TV_TERRAIN_SIZE - 1);
+                    ed->terrain->heights[pz * TV_TERRAIN_SIZE + px] = flat_h;
+                    ed->terrain->heights[pz * TV_TERRAIN_SIZE + px1] = flat_h;
+                    ed->terrain->heights[pz1 * TV_TERRAIN_SIZE + px] = flat_h;
+                    ed->terrain->heights[pz1 * TV_TERRAIN_SIZE + px1] = flat_h;
+                }
             }
         }
         ed->stroke_dirty = 1;
@@ -1120,7 +1189,7 @@ static void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
     }
 }
 
-static int append_object_at(TvObjects *objs, const TvTerrain *terrain,
+static int append_object_at(TvObjects *objs, TvTerrain *terrain,
                             size_t def_idx, double wx, double wz)
 {
     TvObject *grown, *obj;
@@ -1128,6 +1197,8 @@ static int append_object_at(TvObjects *objs, const TvTerrain *terrain,
     if (!objs || !terrain || def_idx >= objs->definition_count) return -1;
     wx -= floor(wx / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
     wz -= floor(wz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
+    if (!is_enemy_logic(objs->definitions[def_idx].logic))
+        flatten_ground_under(terrain, wx, wz, 1);
     grown = realloc(objs->objects, (objs->object_count + 1) * sizeof(*grown));
     if (!grown) return -1;
     objs->objects = grown;
@@ -1152,6 +1223,8 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
     obj_idx = append_object_at(ed->objects, ed->terrain, (size_t)ed->selected_def,
                                tx + 0.5, tz + 0.5);
     if (obj_idx < 0) return;
+    if (!is_enemy_logic(ed->objects->definitions[ed->selected_def].logic))
+        sync_terrain_gpu(ed);
     if (ed->auto_target && ed->mission) {
         const TvObjectDefinition *def = &ed->objects->definitions[ed->selected_def];
         if (classify_definition(def) == ENT_CAT_TARGETS) {
@@ -1254,6 +1327,7 @@ static void generate_mission_route(TvEditor *ed)
         dz -= floor(dz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
         add_waypoint(ed->mission, 3, dx, tv_terrain_height(ed->terrain, dx, dz) + 2.0, dz, "DUN", -1);
     }
+    sync_terrain_gpu(ed);
     {
         char msg[96];
         snprintf(msg, sizeof(msg), "Mission: %d targets, %d powerups, %d enemies + DUN",
