@@ -46,7 +46,8 @@ typedef enum {
     ENT_CAT_ALL = 0,
     ENT_CAT_TARGETS,
     ENT_CAT_POWERUPS,
-    ENT_CAT_ENEMIES
+    ENT_CAT_ENEMIES,
+    ENT_CAT_PROPS
 } EntityCategory;
 
 struct TvEditor {
@@ -431,19 +432,95 @@ static int object_is_target(const TvMission *m, int32_t obj_id)
 
 static int is_enemy_logic(int32_t logic)
 {
-    return logic == 2 || logic == 4 || logic == 6 || logic == 7 || logic == 8
-        || logic == 10 || logic == 11 || logic == 12 || logic == 13 || logic == 14
-        || logic == 17 || logic == 18 || logic == 19 || logic == 22 || logic == 23
-        || logic == 25 || logic == 26 || logic == 27 || logic == 28 || logic == 29
-        || logic == 30 || logic == 31 || logic == 32 || logic == 35 || logic == 38
+    return logic == 1 || logic == 2 || logic == 3 || logic == 4 || logic == 6
+        || logic == 7 || logic == 8 || logic == 10 || logic == 11 || logic == 12
+        || logic == 13 || logic == 14 || logic == 17 || logic == 19 || logic == 22
+        || logic == 25 || logic == 29 || logic == 32 || logic == 35 || logic == 38
         || logic == 39;
+}
+
+static int is_flying_enemy_logic(int32_t logic)
+{
+    return logic == 2 || logic == 4 || logic == 7 || logic == 14 || logic == 15
+        || logic == 17 || logic == 19 || logic == 29 || logic == 32;
+}
+
+static int is_boss_definition(const TvObjectDefinition *def)
+{
+    static const char *const kBossModels[] = {
+        "ARCANI.BIN", "LAVAKNG.BIN", "DBOSS.BIN", "MOTHER.BIN",
+        "ALIENB.BIN", "NAVICOMP.BIN", "HITZO1.BIN", "CGNOMFAC.BIN",
+        "CBOSS.BIN", "MINBOSS.BIN", "CRITR.BIN", "SPI.BIN"
+    };
+    if (!def) return 0;
+    if (def->logic == 27 || def->logic == 28 || def->logic == 30
+        || def->logic == 31 || def->logic == 34)
+        return 1;
+    for (size_t i = 0; i < SDL_arraysize(kBossModels); ++i) {
+        if (SDL_strcasecmp(def->model, kBossModels[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int is_prop_definition(const TvObjectDefinition *def)
+{
+    static const char *const kPropModels[] = {
+        "FIRSMALL.BIN", "FIRLARGE.BIN", "SKULL.BIN", "VOLTOW.BIN",
+        "VOLLY.BIN", "COM.BIN", "SUP1.BIN", "TO.BIN",
+        "CANN.BIN", "STROID.BIN", "STROID2.BIN", "CUBE.BIN"
+    };
+    if (!def) return 0;
+    if (def->logic == 18 || def->logic == 23 || def->logic == 33) return 1;
+    if (SDL_strncasecmp(def->model, "VOLROC", 6) == 0
+        || SDL_strncasecmp(def->model, "PBASE", 5) == 0)
+        return 1;
+    for (size_t i = 0; i < SDL_arraysize(kPropModels); ++i) {
+        if (SDL_strcasecmp(def->model, kPropModels[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int is_powerup_definition(const TvObjectDefinition *def)
+{
+    if (!def) return 0;
+    return SDL_strcasecmp(def->model, "BUNKER.BIN") == 0
+        || (def->logic == 9 && def->attributes[2] >= 100);
+}
+
+static int is_theme_standard_target(int theme, const TvObjectDefinition *def)
+{
+    if (!def || is_dun_model(def->model) || is_boss_definition(def)
+        || is_prop_definition(def) || is_powerup_definition(def))
+        return 0;
+    switch (theme) {
+    case 0: /* Arctic */
+        return SDL_strcasecmp(def->model, "COMMLOWA.BIN") == 0
+            || SDL_strcasecmp(def->model, "ICEBASEE.BIN") == 0;
+    case 1: /* Lava */
+        return SDL_strcasecmp(def->model, "LAVOH.BIN") == 0
+            || SDL_strcasecmp(def->model, "VOLTOWR.BIN") == 0
+            || SDL_strcasecmp(def->model, "REFINE.BIN") == 0;
+    case 2: /* Desert */
+        return (SDL_strcasecmp(def->model, "HELICOPT.BIN") == 0 && def->logic == 15);
+    case 3: /* Canyon */
+        return SDL_strcasecmp(def->model, "FILD.BIN") == 0;
+    case 4: /* Alien */
+        return SDL_strcasecmp(def->model, "DISHGUN2.BIN") == 0
+            || SDL_strcasecmp(def->model, "DISHGUN.BIN") == 0;
+    case 5: /* Asteroid */
+        return SDL_strcasecmp(def->model, "ASSTWR.BIN") == 0;
+    default:
+        return 0;
+    }
 }
 
 static EntityCategory classify_definition(const TvObjectDefinition *def)
 {
     if (!def) return ENT_CAT_TARGETS;
+    if (SDL_strcasecmp(def->model, "FILD.BIN") == 0) return ENT_CAT_TARGETS;
+    if (is_powerup_definition(def)) return ENT_CAT_POWERUPS;
+    if (is_prop_definition(def)) return ENT_CAT_PROPS;
     if (is_enemy_logic(def->logic)) return ENT_CAT_ENEMIES;
-    if (def->attributes[2] > 0) return ENT_CAT_POWERUPS;
     return ENT_CAT_TARGETS;
 }
 
@@ -839,6 +916,113 @@ static void assign_theme_textures(TvTerrain *t, int theme, uint32_t seed)
     }
 }
 
+static void flatten_rect_plateau(TvTerrain *t, int cx, int cz, int w, int h)
+{
+    unsigned char base_h;
+    if (!t || w <= 0 || h <= 0) return;
+    base_h = t->heights[(((cz + h / 2) & (TV_TERRAIN_SIZE - 1)) * TV_TERRAIN_SIZE)
+                        + ((cx + w / 2) & (TV_TERRAIN_SIZE - 1))];
+    for (int dz = 0; dz <= h; ++dz) {
+        int pz = (cz + dz) & (TV_TERRAIN_SIZE - 1);
+        for (int dx = 0; dx <= w; ++dx) {
+            int px = (cx + dx) & (TV_TERRAIN_SIZE - 1);
+            t->heights[pz * TV_TERRAIN_SIZE + px] = base_h;
+        }
+    }
+}
+
+static int stamp_grid_structure(TvTerrain *t, int cx, int cz, int w, int h,
+                                const char *const *names)
+{
+    int ids[16];
+    if (!t || !names || w <= 0 || h <= 0 || w * h > 16) return 0;
+    for (int i = 0; i < w * h; ++i) {
+        ids[i] = find_texture_index(t, names[i]);
+        if (ids[i] < 0) return 0;
+    }
+    flatten_rect_plateau(t, cx, cz, w, h);
+    for (int dz = 0; dz < h; ++dz) {
+        int pz = (cz + dz) & (TV_TERRAIN_SIZE - 1);
+        for (int dx = 0; dx < w; ++dx) {
+            int px = (cx + dx) & (TV_TERRAIN_SIZE - 1);
+            t->tiles[pz * TV_TERRAIN_SIZE + px] = (unsigned char)ids[dz * w + dx];
+        }
+    }
+    return 1;
+}
+
+static void stamp_themed_structures(TvTerrain *t, int theme, uint32_t seed)
+{
+    static const char *const kArcticBase[9] = {
+        "ICEBASE1.RAW", "ICEBASE4.RAW", "ICEBASE7.RAW",
+        "ICEBASE2.RAW", "ICEBASE5.RAW", "ICEBASE8.RAW",
+        "ICEBASE3.RAW", "ICEBASE6.RAW", "ICEBASE9.RAW"
+    };
+    static const char *const kArcticComp[4] = {
+        "COMPAN2.RAW", "COMPAN3.RAW", "COMPAN4.RAW", "COMPAN5.RAW"
+    };
+    static const char *const kLavaRefine[4] = {
+        "REFINE.RAW", "REFINE.RAW", "REFINE.RAW", "REFINE.RAW"
+    };
+    static const char *const kDesertFort[9] = {
+        "FORT-UL.RAW", "FORT-FL1.RAW", "FORT-LL.RAW",
+        "FORT-FL3.RAW", "FORT-FL.RAW",  "FORT-FL2.RAW",
+        "FORT-UR.RAW", "FORT-FL5.RAW", "FORT-LR.RAW"
+    };
+    static const char *const kDesertBase[9] = {
+        "DESERT1.RAW", "DESERT4.RAW", "DESERT7.RAW",
+        "DESERT2.RAW", "DESERT5.RAW", "DESERT8.RAW",
+        "DESERT3.RAW", "DESERT6.RAW", "DESERT9.RAW"
+    };
+    static const char *const kDesertPad[4] = {
+        "DESERT5.RAW", "DESERT5.RAW", "DESERT5.RAW", "DESERT5.RAW"
+    };
+    static const char *const kCanyonBase[9] = {
+        "CANBASE0.RAW", "CANBASE3.RAW", "CANBASE6.RAW",
+        "CANBASE1.RAW", "CANBASE4.RAW", "CANBASE7.RAW",
+        "CANBASE2.RAW", "CANBASE5.RAW", "CANBASE8.RAW"
+    };
+    static const char *const kCanyonPad[4] = {
+        "CANPAD.RAW", "CANPAD.RAW", "CANPAD.RAW", "CANPAD.RAW"
+    };
+    static const char *const kAlienPad[4] = {
+        "AMPAD.RAW", "AMPAD.RAW", "AMPAD.RAW", "AMPAD.RAW"
+    };
+    static const char *const kAstroBase[4] = {
+        "ATBASET1.RAW", "ATBASEB1.RAW", "ATBASET2.RAW", "ATBASEB2.RAW"
+    };
+    static const char *const kAstroTech[4] = {
+        "ASTRAN2.RAW", "ASTRAN2.RAW", "ASTRAN2.RAW", "ASTRAN2.RAW"
+    };
+    if (!t) return;
+    double base_ang = (double)(hash2i(3, 7, seed) % 360) * 0.017453292519943295;
+    for (int k = 0; k < 6; ++k) {
+        double a = base_ang + (double)k * (6.283185307179586 / 6.0);
+        double r = 26.0 + (double)(hash2i(k, 11, seed) % 62);
+        int cx = ((int)llround(128.0 + cos(a) * r)) & (TV_TERRAIN_SIZE - 1);
+        int cz = ((int)llround(128.0 + sin(a) * r)) & (TV_TERRAIN_SIZE - 1);
+        if (theme == 0) {
+            if ((k & 1) == 0) stamp_grid_structure(t, cx, cz, 3, 3, kArcticBase);
+            else stamp_grid_structure(t, cx, cz, 2, 2, kArcticComp);
+        } else if (theme == 1) {
+            stamp_grid_structure(t, cx, cz, 2, 2, kLavaRefine);
+        } else if (theme == 2) {
+            int variant = k % 3;
+            if (variant == 0) stamp_grid_structure(t, cx, cz, 3, 3, kDesertFort);
+            else if (variant == 1) stamp_grid_structure(t, cx, cz, 3, 3, kDesertBase);
+            else stamp_grid_structure(t, cx, cz, 2, 2, kDesertPad);
+        } else if (theme == 3) {
+            if ((k & 1) == 0) stamp_grid_structure(t, cx, cz, 3, 3, kCanyonBase);
+            else stamp_grid_structure(t, cx, cz, 2, 2, kCanyonPad);
+        } else if (theme == 4) {
+            stamp_grid_structure(t, cx, cz, 2, 2, kAlienPad);
+        } else if (theme == 5) {
+            if ((k & 1) == 0) stamp_grid_structure(t, cx, cz, 2, 2, kAstroBase);
+            else stamp_grid_structure(t, cx, cz, 2, 2, kAstroTech);
+        }
+    }
+}
+
 static void generate_theme_terrain(TvEditor *ed)
 {
     uint32_t seed;
@@ -915,14 +1099,25 @@ static void generate_theme_terrain(TvEditor *ed)
     }
 
     assign_theme_textures(ed->terrain, theme, seed);
+    stamp_themed_structures(ed->terrain, theme, seed);
     if (ed->objects) {
         for (size_t i = 0; i < ed->objects->object_count; ++i) {
             TvObject *o = &ed->objects->objects[i];
             const TvObjectDefinition *def = &ed->objects->definitions[o->definition];
-            if (!is_enemy_logic(def->logic)) {
+            if (!is_flying_enemy_logic(def->logic)) {
                 double ox = tv_world_to_map(o->x), oz = tv_world_to_map(o->z);
                 flatten_ground_under(ed->terrain, ox, oz, 1);
                 o->y = (int32_t)(tv_terrain_height(ed->terrain, ox, oz) * 32.0);
+            }
+        }
+    }
+    if (ed->mission) {
+        for (size_t i = 0; i < ed->mission->waypoint_count; ++i) {
+            TvWaypoint *w = &ed->mission->waypoints[i];
+            if (w->type == 3) {
+                double wx = tv_world_to_map(w->x), wz = tv_world_to_map(w->z);
+                flatten_ground_under(ed->terrain, wx, wz, 2);
+                w->y = (int32_t)((tv_terrain_height(ed->terrain, wx, wz) + 2.0) * 1048576.0);
             }
         }
     }
@@ -963,9 +1158,13 @@ void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas
     ed->mission = mission;
     if (ed->objects && ed->selected_def >= 0
         && (size_t)ed->selected_def < ed->objects->definition_count
-        && is_dun_model(ed->objects->definitions[ed->selected_def].model)) {
+        && (is_dun_model(ed->objects->definitions[ed->selected_def].model)
+            || is_boss_definition(&ed->objects->definitions[ed->selected_def])
+            || SDL_strcasecmp(ed->objects->definitions[ed->selected_def].model, "CUBE.BIN") == 0)) {
         for (size_t i = 0; i < ed->objects->definition_count; ++i) {
-            if (!is_dun_model(ed->objects->definitions[i].model)) {
+            const TvObjectDefinition *d = &ed->objects->definitions[i];
+            if (!is_dun_model(d->model) && !is_boss_definition(d)
+                && SDL_strcasecmp(d->model, "CUBE.BIN") != 0) {
                 ed->selected_def = (int)i;
                 break;
             }
@@ -1197,7 +1396,7 @@ static int append_object_at(TvObjects *objs, TvTerrain *terrain,
     if (!objs || !terrain || def_idx >= objs->definition_count) return -1;
     wx -= floor(wx / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
     wz -= floor(wz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
-    if (!is_enemy_logic(objs->definitions[def_idx].logic))
+    if (!is_flying_enemy_logic(objs->definitions[def_idx].logic))
         flatten_ground_under(terrain, wx, wz, 1);
     grown = realloc(objs->objects, (objs->object_count + 1) * sizeof(*grown));
     if (!grown) return -1;
@@ -1223,7 +1422,7 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
     obj_idx = append_object_at(ed->objects, ed->terrain, (size_t)ed->selected_def,
                                tx + 0.5, tz + 0.5);
     if (obj_idx < 0) return;
-    if (!is_enemy_logic(ed->objects->definitions[ed->selected_def].logic))
+    if (!is_flying_enemy_logic(ed->objects->definitions[ed->selected_def].logic))
         sync_terrain_gpu(ed);
     if (ed->auto_target && ed->mission) {
         const TvObjectDefinition *def = &ed->objects->definitions[ed->selected_def];
@@ -1243,8 +1442,8 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
 
 static void generate_mission_route(TvEditor *ed)
 {
-    size_t tgt_defs[64], pwr_defs[64], enm_defs[64];
-    size_t n_tgt = 0, n_pwr = 0, n_enm = 0;
+    size_t tgt_defs[64], fallback_tgts[64], pwr_defs[64], enm_defs[64], prop_defs[64];
+    size_t n_tgt = 0, n_fb_tgt = 0, n_pwr = 0, n_enm = 0, n_prop = 0;
     uint32_t s;
     double base_ang;
     int placed_tgt = 0, placed_pwr = 0, placed_enm = 0;
@@ -1253,11 +1452,19 @@ static void generate_mission_route(TvEditor *ed)
 
     for (size_t i = 0; i < ed->objects->definition_count; ++i) {
         const TvObjectDefinition *d = &ed->objects->definitions[i];
-        if (is_dun_model(d->model)) continue;
+        if (is_dun_model(d->model) || is_boss_definition(d)) continue;
+        if (SDL_strcasecmp(d->model, "CUBE.BIN") == 0) continue;
+        if (is_theme_standard_target(ed->theme_index, d) && n_tgt < 64) {
+            tgt_defs[n_tgt++] = i;
+        }
         EntityCategory cat = classify_definition(d);
-        if (cat == ENT_CAT_TARGETS && n_tgt < 64) tgt_defs[n_tgt++] = i;
+        if (cat == ENT_CAT_TARGETS && n_fb_tgt < 64) fallback_tgts[n_fb_tgt++] = i;
         else if (cat == ENT_CAT_POWERUPS && n_pwr < 64) pwr_defs[n_pwr++] = i;
         else if (cat == ENT_CAT_ENEMIES && n_enm < 64) enm_defs[n_enm++] = i;
+        else if (cat == ENT_CAT_PROPS && n_prop < 64) prop_defs[n_prop++] = i;
+    }
+    if (n_tgt == 0) {
+        for (size_t i = 0; i < n_fb_tgt; ++i) tgt_defs[n_tgt++] = fallback_tgts[i];
     }
     if (n_tgt == 0 && n_enm > 0) tgt_defs[n_tgt++] = enm_defs[0];
     if (n_tgt == 0) return;
@@ -1315,6 +1522,10 @@ static void generate_mission_route(TvEditor *ed)
                     ++placed_enm;
             }
         }
+        if (n_prop > 0) {
+            size_t rdef = prop_defs[hash2i(sec, 40, s) % n_prop];
+            append_object_at(ed->objects, ed->terrain, rdef, cx - 9.0, cz - 3.5);
+        }
         last_x = cx;
         last_z = cz;
     }
@@ -1325,6 +1536,7 @@ static void generate_mission_route(TvEditor *ed)
         double dz = last_z + sin(da) * 20.0;
         dx -= floor(dx / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
         dz -= floor(dz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
+        flatten_ground_under(ed->terrain, dx, dz, 2);
         add_waypoint(ed->mission, 3, dx, tv_terrain_height(ed->terrain, dx, dz) + 2.0, dz, "DUN", -1);
     }
     sync_terrain_gpu(ed);
@@ -1489,6 +1701,8 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
                     if (ed->mission->waypoints[i].type == 3) { had_dun = 1; break; }
                 }
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
+                flatten_ground_under(ed->terrain, px, pz, 2);
+                sync_terrain_gpu(ed);
                 double py = tv_terrain_height(ed->terrain, px, pz) + 2.0;
                 add_waypoint(ed->mission, 3, px, py, pz, "DUN", -1);
                 ed->placing_dun = 0;
@@ -2656,7 +2870,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             nk_layout_row_dynamic(ctx, 18, 1);
             nk_label(ctx, "LMB: Paint | RMB: Reset tile 0", NK_TEXT_LEFT);
         } else if (ed->mode == TV_EDITOR_MODE_ENTITIES && ed->objects) {
-            nk_layout_row_dynamic(ctx, 22, 4);
+            nk_layout_row_dynamic(ctx, 22, 5);
             if (nk_option_label(ctx, "All", ed->entity_cat == ENT_CAT_ALL))
                 ed->entity_cat = ENT_CAT_ALL;
             if (nk_option_label(ctx, "Targets", ed->entity_cat == ENT_CAT_TARGETS))
@@ -2665,6 +2879,8 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 ed->entity_cat = ENT_CAT_POWERUPS;
             if (nk_option_label(ctx, "Enemies", ed->entity_cat == ENT_CAT_ENEMIES))
                 ed->entity_cat = ENT_CAT_ENEMIES;
+            if (nk_option_label(ctx, "Props", ed->entity_cat == ENT_CAT_PROPS))
+                ed->entity_cat = ENT_CAT_PROPS;
 
             nk_layout_row_dynamic(ctx, 20, 1);
             nk_checkbox_label(ctx, "Auto-target (Targets only)", &ed->auto_target);
@@ -2691,13 +2907,15 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 for (size_t i = 0; i < ed->objects->definition_count; ++i) {
                     char label[112];
                     const TvObjectDefinition *d = &ed->objects->definitions[i];
-                    if (is_dun_model(d->model))
+                    if (is_dun_model(d->model) || is_boss_definition(d)
+                        || SDL_strcasecmp(d->model, "CUBE.BIN") == 0)
                         continue;
                     EntityCategory cat = classify_definition(d);
                     if (ed->entity_cat != ENT_CAT_ALL && cat != ed->entity_cat)
                         continue;
                     const char *ctag = cat == ENT_CAT_ENEMIES ? "ENM"
-                                     : cat == ENT_CAT_POWERUPS ? "PWR" : "TGT";
+                                     : cat == ENT_CAT_POWERUPS ? "PWR"
+                                     : cat == ENT_CAT_PROPS ? "PRP" : "TGT";
                     int sel = (ed->selected_def == (int)i);
                     snprintf(label, sizeof(label), "[%s] %s (%s)", ctag, d->model,
                              d->description[0] ? d->description : "obj");
