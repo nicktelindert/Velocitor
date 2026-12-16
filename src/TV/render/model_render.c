@@ -762,6 +762,137 @@ static int register_scene_texture(TvModelScene *scene, const char *resource,
 static TvModelProgressFn model_progress_fn;
 static void *model_progress_userdata;
 
+typedef struct {
+    PendingModelList *list;
+    const size_t *up_idx;
+    size_t offset;
+    unsigned in_batch;
+    unsigned cols;
+    int pad;
+    int p1_stride;
+    int p2_stride;
+    int ultra;
+    const unsigned char *palette;
+    SDL_Surface *upscaled;
+    SDL_Surface *pass2_out;
+    int ok;
+} ModelAlbedoEncodeJob;
+
+static int SDLCALL model_albedo_encode_worker(void *data)
+{
+    ModelAlbedoEncodeJob *job = (ModelAlbedoEncodeJob *)data;
+    job->ok = 1;
+    for (unsigned c = 0; c < job->in_batch; ++c) {
+        PendingModelTex *it = &job->list->items[job->up_idx[job->offset + c]];
+        int col = (int)(c % job->cols), row = (int)(c / job->cols);
+        if (job->ultra && job->pass2_out) {
+            SDL_Surface *raw_1024 = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
+            SDL_Rect s2 = {(col * job->p2_stride + job->pad) * 4,
+                           (row * job->p2_stride + job->pad) * 4, 1024, 1024};
+            SDL_Rect d2 = {0, 0, 1024, 1024};
+            if (raw_1024 && SDL_BlitSurface(job->pass2_out, &s2, raw_1024, &d2))
+                it->albedo_surf = tv_ai_scale_downsample_half(raw_1024);
+            SDL_DestroySurface(raw_1024);
+        } else if (!job->ultra && job->upscaled) {
+            SDL_Surface *p1 = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
+            SDL_Rect s1 = {(col * job->p1_stride + job->pad) * 4,
+                           (row * job->p1_stride + job->pad) * 4, 256, 256};
+            SDL_Rect d1 = {0, 0, 256, 256};
+            if (p1 && SDL_BlitSurface(job->upscaled, &s1, p1, &d1))
+                it->albedo_surf = p1;
+            else
+                SDL_DestroySurface(p1);
+        }
+        if (!it->albedo_surf) {
+            it->ai_mode = 0;
+            it->cell = it->side;
+            it->mips = tv_bc7_mip_count(it->cell, it->cell);
+            it->albedo_prefix = it->masked ? "orig_m_" : "orig_";
+            it->albedo_surf = indexed_model_surface(it->pixels, it->side,
+                                                    job->palette, it->masked);
+        }
+        if (!it->albedo_surf || !tv_bc7_encode_surface_mips(it->albedo_surf, &it->albedo_bc7)) {
+            job->ok = 0;
+            break;
+        }
+        if (model_cache_level[0])
+            tv_texture_cache_store_bc7(model_cache_level, it->albedo_prefix,
+                                         it->resource, &it->albedo_bc7);
+    }
+    SDL_DestroySurface(job->pass2_out);
+    SDL_DestroySurface(job->upscaled);
+    job->pass2_out = NULL;
+    job->upscaled = NULL;
+    return job->ok ? 0 : 1;
+}
+
+typedef struct {
+    PendingModelList *list;
+    const size_t *group;
+    size_t offset;
+    unsigned in_batch;
+    unsigned cols;
+    int cell;
+    int pad;
+    int stride;
+    int scale;
+    TvAiPbrMap map;
+    SDL_Surface *gen;
+    TvBc7Image imgs[24];
+    int img_ok[24];
+} ModelPbrEncodeJob;
+
+static int SDLCALL model_pbr_encode_worker(void *data)
+{
+    ModelPbrEncodeJob *job = (ModelPbrEncodeJob *)data;
+    for (unsigned c = 0; c < job->in_batch; ++c) {
+        PendingModelTex *it = &job->list->items[job->group[job->offset + c]];
+        int col = (int)(c % job->cols), row = (int)(c / job->cols);
+        SDL_Surface *cropped = SDL_CreateSurface(job->cell, job->cell, SDL_PIXELFORMAT_RGBA32);
+        int ok = 0;
+        memset(&job->imgs[c], 0, sizeof(job->imgs[c]));
+        if (cropped) {
+            SDL_Rect src = {(col * job->stride + job->pad) * job->scale,
+                            (row * job->stride + job->pad) * job->scale,
+                            job->cell * job->scale, job->cell * job->scale};
+            SDL_Rect dst = {0, 0, job->cell, job->cell};
+            ok = job->scale == 1
+                ? (SDL_BlitSurface(job->gen, &src, cropped, &dst) ? 1 : 0)
+                : (SDL_BlitSurfaceScaled(job->gen, &src, cropped, &dst,
+                                         SDL_SCALEMODE_LINEAR) ? 1 : 0);
+            if (ok) {
+                ok = (job->map == TV_AI_PBR_NORMAL)
+                    ? tv_bc7_encode_surface_normal_mips(cropped, &job->imgs[c])
+                    : tv_bc7_encode_surface_linear_mips(cropped, &job->imgs[c]);
+            }
+            SDL_DestroySurface(cropped);
+        }
+        if (ok && model_cache_level[0]) {
+            const char *pfx = model_pbr_prefix(it->ai_mode, job->map);
+            tv_texture_cache_store_bc7(model_cache_level, pfx, it->resource, &job->imgs[c]);
+        }
+        job->img_ok[c] = ok;
+    }
+    SDL_DestroySurface(job->gen);
+    job->gen = NULL;
+    return 0;
+}
+
+static void finish_pbr_encode_job(ModelPbrEncodeJob *job, SDL_Renderer *renderer)
+{
+    for (unsigned c = 0; c < job->in_batch; ++c) {
+        if (job->img_ok[c]) {
+            PendingModelTex *it = &job->list->items[job->group[job->offset + c]];
+            SDL_GPUDevice *dev = NULL;
+            it->pbr_tex[job->map] = tv_gpu_texture_from_bc7_2d(
+                renderer, job->cell, job->cell, it->mips,
+                job->imgs[c].blocks, job->imgs[c].size, &dev);
+            if (dev) it->pbr_dev = dev;
+        }
+        tv_bc7_free(&job->imgs[c]);
+    }
+}
+
 static int build_pending_model_textures(TvModelScene *scene, PendingModelList *list,
                                         SDL_Renderer *renderer, const TvTerrain *terrain)
 {
@@ -812,15 +943,21 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
         }
     }
 
-    /* Batch-upscale missing 64x64 model textures in 2D grids on the GPU. */
+    /* Batch-upscale missing 64x64 model textures in 2D grids on the GPU,
+       pipelined with CPU BC7 compression on a worker thread. */
     if (up_count > 0) {
         const int pad = 32;
         const int p1_stride = 64 + pad * 2;
+        const int p2_stride = 256 + pad * 2;
         const int ultra = ai_4x >= 2;
         const unsigned max_cols = ultra ? 4u : 6u;
         const unsigned max_rows = 4u;
         const unsigned batch_cap = max_cols * max_rows;
         size_t offset = 0;
+        ModelAlbedoEncodeJob jobs[2] = {{0}, {0}};
+        int job_idx = 0;
+        SDL_Thread *encode_thread = NULL;
+        size_t prev_done = 0;
         if (model_progress_fn)
             model_progress_fn("UPSCALING MODEL TEXTURES", 0, (int)up_count,
                               model_progress_userdata);
@@ -849,7 +986,6 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
                 if (ok) upscaled = tv_ai_scale_level_4x(grid);
                 SDL_DestroySurface(grid);
             }
-            const int p2_stride = 256 + pad * 2;
             if (ultra && upscaled) {
                 SDL_Surface *p2_grid = SDL_CreateSurface((int)cols * p2_stride,
                                                          (int)rows * p2_stride,
@@ -869,39 +1005,60 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
                 SDL_DestroySurface(p1_tile);
                 SDL_DestroySurface(p2_grid);
             }
-            for (unsigned c = 0; c < in_batch; ++c) {
-                PendingModelTex *it = &list->items[up_idx[offset + c]];
-                int col = (int)(c % cols), row = (int)(c / cols);
-                if (ultra && pass2_out) {
-                    SDL_Surface *raw_1024 = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
-                    SDL_Rect s2 = {(col * p2_stride + pad) * 4, (row * p2_stride + pad) * 4, 1024, 1024};
-                    SDL_Rect d2 = {0, 0, 1024, 1024};
-                    if (raw_1024 && SDL_BlitSurface(pass2_out, &s2, raw_1024, &d2))
-                        it->albedo_surf = tv_ai_scale_downsample_half(raw_1024);
-                    SDL_DestroySurface(raw_1024);
-                } else if (!ultra && upscaled) {
-                    SDL_Surface *p1 = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
-                    SDL_Rect s1 = {(col * p1_stride + pad) * 4, (row * p1_stride + pad) * 4, 256, 256};
-                    SDL_Rect d1 = {0, 0, 256, 256};
-                    if (p1 && SDL_BlitSurface(upscaled, &s1, p1, &d1))
-                        it->albedo_surf = p1;
-                    else
-                        SDL_DestroySurface(p1);
+            if (encode_thread) {
+                SDL_WaitThread(encode_thread, NULL);
+                encode_thread = NULL;
+                ModelAlbedoEncodeJob *prev = &jobs[job_idx ^ 1];
+                if (!prev->ok) {
+                    SDL_DestroySurface(pass2_out);
+                    SDL_DestroySurface(upscaled);
+                    free(up_idx);
+                    return 0;
                 }
-                if (!it->albedo_surf) {
-                    it->ai_mode = 0;
-                    it->cell = it->side;
-                    it->mips = tv_bc7_mip_count(it->cell, it->cell);
-                    it->albedo_prefix = it->masked ? "orig_m_" : "orig_";
-                    it->albedo_surf = indexed_model_surface(it->pixels, it->side,
-                                                            terrain->palette, it->masked);
-                }
+                if (model_progress_fn)
+                    model_progress_fn("UPSCALING MODEL TEXTURES", (int)prev_done, (int)up_count,
+                                      model_progress_userdata);
             }
-            SDL_DestroySurface(pass2_out);
-            SDL_DestroySurface(upscaled);
+            ModelAlbedoEncodeJob *curr = &jobs[job_idx];
+            *curr = (ModelAlbedoEncodeJob){
+                .list = list,
+                .up_idx = up_idx,
+                .offset = offset,
+                .in_batch = in_batch,
+                .cols = cols,
+                .pad = pad,
+                .p1_stride = p1_stride,
+                .p2_stride = p2_stride,
+                .ultra = ultra,
+                .palette = terrain->palette,
+                .upscaled = upscaled,
+                .pass2_out = pass2_out,
+                .ok = 0
+            };
+            prev_done = offset + in_batch;
+            encode_thread = SDL_CreateThread(model_albedo_encode_worker, "model_alb_bc7", curr);
+            if (!encode_thread) {
+                model_albedo_encode_worker(curr);
+                if (!curr->ok) {
+                    free(up_idx);
+                    return 0;
+                }
+                if (model_progress_fn)
+                    model_progress_fn("UPSCALING MODEL TEXTURES", (int)prev_done, (int)up_count,
+                                      model_progress_userdata);
+            }
+            job_idx ^= 1;
             offset += in_batch;
+        }
+        if (encode_thread) {
+            SDL_WaitThread(encode_thread, NULL);
+            ModelAlbedoEncodeJob *last = &jobs[job_idx ^ 1];
+            if (!last->ok) {
+                free(up_idx);
+                return 0;
+            }
             if (model_progress_fn)
-                model_progress_fn("UPSCALING MODEL TEXTURES", (int)offset, (int)up_count,
+                model_progress_fn("UPSCALING MODEL TEXTURES", (int)prev_done, (int)up_count,
                                   model_progress_userdata);
         }
     }
@@ -996,7 +1153,11 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
                     if (max_cols > 6) max_cols = 6;
                     unsigned max_rows = max_cols > 4 ? 4 : max_cols;
                     unsigned batch_cap = max_cols * max_rows;
+                    if (batch_cap > 24) batch_cap = 24;
                     size_t offset = 0;
+                    ModelPbrEncodeJob jobs[2] = {{0}, {0}};
+                    int job_idx = 0;
+                    SDL_Thread *encode_thread = NULL;
                     while (offset < group_count) {
                         unsigned in_batch = batch_cap;
                         if ((size_t)in_batch > group_count - offset)
@@ -1024,48 +1185,57 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
                             if (ok) gen = tv_ai_pbr_generate(grid, (TvAiPbrMap)map);
                             SDL_DestroySurface(grid);
                         }
+                        if (encode_thread) {
+                            SDL_WaitThread(encode_thread, NULL);
+                            encode_thread = NULL;
+                            ModelPbrEncodeJob *prev = &jobs[job_idx ^ 1];
+                            finish_pbr_encode_job(prev, renderer);
+                            pbr_done += prev->in_batch;
+                            if (model_progress_fn)
+                                model_progress_fn(kModelPbrStageNames[map], (int)pbr_done,
+                                                  (int)miss_count, model_progress_userdata);
+                        }
                         if (gen) {
                             int scale = gen->w / ((int)cols * stride);
                             if (scale < 1) scale = 1;
-                            for (unsigned c = 0; c < in_batch; ++c) {
-                                PendingModelTex *it = &list->items[group[offset + c]];
-                                int col = (int)(c % cols), row = (int)(c / cols);
-                                SDL_Surface *cropped = SDL_CreateSurface(cell, cell,
-                                                                         SDL_PIXELFORMAT_RGBA32);
-                                TvBc7Image img = {0};
-                                int ok = 0;
-                                if (cropped) {
-                                    SDL_Rect src = {(col * stride + pad) * scale,
-                                                    (row * stride + pad) * scale,
-                                                    cell * scale, cell * scale};
-                                    SDL_Rect dst = {0, 0, cell, cell};
-                                    ok = scale == 1
-                                        ? (SDL_BlitSurface(gen, &src, cropped, &dst) ? 1 : 0)
-                                        : (SDL_BlitSurfaceScaled(gen, &src, cropped, &dst,
-                                                                 SDL_SCALEMODE_LINEAR) ? 1 : 0);
-                                    if (ok) {
-                                        ok = (map == TV_AI_PBR_NORMAL)
-                                            ? tv_bc7_encode_surface_normal_mips(cropped, &img)
-                                            : tv_bc7_encode_surface_linear_mips(cropped, &img);
-                                    }
-                                    SDL_DestroySurface(cropped);
-                                }
-                                if (ok) {
-                                    const char *pfx = model_pbr_prefix(it->ai_mode, (TvAiPbrMap)map);
-                                    if (model_cache_level[0])
-                                        tv_texture_cache_store_bc7(model_cache_level, pfx,
-                                                                     it->resource, &img);
-                                    SDL_GPUDevice *dev = NULL;
-                                    it->pbr_tex[map] = tv_gpu_texture_from_bc7_2d(
-                                        renderer, cell, cell, it->mips, img.blocks, img.size, &dev);
-                                    if (dev) it->pbr_dev = dev;
-                                }
-                                tv_bc7_free(&img);
+                            ModelPbrEncodeJob *curr = &jobs[job_idx];
+                            memset(curr, 0, sizeof(*curr));
+                            curr->list = list;
+                            curr->group = group;
+                            curr->offset = offset;
+                            curr->in_batch = in_batch;
+                            curr->cols = cols;
+                            curr->cell = cell;
+                            curr->pad = pad;
+                            curr->stride = stride;
+                            curr->scale = scale;
+                            curr->map = (TvAiPbrMap)map;
+                            curr->gen = gen;
+                            encode_thread = SDL_CreateThread(model_pbr_encode_worker,
+                                                             "model_pbr_bc7", curr);
+                            if (!encode_thread) {
+                                model_pbr_encode_worker(curr);
+                                finish_pbr_encode_job(curr, renderer);
+                                pbr_done += in_batch;
+                                if (model_progress_fn)
+                                    model_progress_fn(kModelPbrStageNames[map], (int)pbr_done,
+                                                      (int)miss_count, model_progress_userdata);
+                            } else {
+                                job_idx ^= 1;
                             }
-                            SDL_DestroySurface(gen);
+                        } else {
+                            pbr_done += in_batch;
+                            if (model_progress_fn)
+                                model_progress_fn(kModelPbrStageNames[map], (int)pbr_done,
+                                                  (int)miss_count, model_progress_userdata);
                         }
                         offset += in_batch;
-                        pbr_done += in_batch;
+                    }
+                    if (encode_thread) {
+                        SDL_WaitThread(encode_thread, NULL);
+                        ModelPbrEncodeJob *last = &jobs[job_idx ^ 1];
+                        finish_pbr_encode_job(last, renderer);
+                        pbr_done += last->in_batch;
                         if (model_progress_fn)
                             model_progress_fn(kModelPbrStageNames[map], (int)pbr_done,
                                               (int)miss_count, model_progress_userdata);
