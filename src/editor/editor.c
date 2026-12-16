@@ -29,15 +29,17 @@ typedef struct {
 typedef struct {
     const char *label;
     const char *base_level;
+    const char *tunnel_level;
+    const char *mouth_tex;
 } ThemePreset;
 
 static const ThemePreset kThemes[] = {
-    {"Arctic",   "ARTIC.LVL"},
-    {"Lava",     "LAVA.LVL"},
-    {"Desert",   "DESERT.LVL"},
-    {"Canyon",   "CANYON.LVL"},
-    {"Alien",    "ALIEN.LVL"},
-    {"Asteroid", "ASTROID.LVL"}
+    {"Arctic",   "ARTIC.LVL",   "ARTIC-T1.LVL", "icehole.raw"},
+    {"Lava",     "LAVA.LVL",    "LAVA-T1.LVL",  "lavaho16.raw"},
+    {"Desert",   "DESERT.LVL",  "DESRT-T1.LVL", "hole.raw"},
+    {"Canyon",   "CANYON.LVL",  "CANYN-T1.LVL", "canhole.raw"},
+    {"Alien",    "ALIEN.LVL",   "ALIEN-T1.LVL", "hole.raw"},
+    {"Asteroid", "ASTROID.LVL", "ASTRO-T1.LVL", "astdhle.raw"}
 };
 
 typedef enum {
@@ -89,6 +91,8 @@ struct TvEditor {
     int custom_mod_loaded;
     int loaded_mod_index;
     size_t loaded_slot;
+    int confirm_theme_index;
+    int pending_flat_after_theme;
     char requested_mod_path[512];
     char requested_mod_level[64];
 
@@ -224,6 +228,7 @@ TvEditor *tv_editor_create(SDL_Window *window, SDL_Renderer *renderer,
     ed->flatten_target = 64;
     ed->entity_cat = ENT_CAT_BUILDINGS;
     ed->auto_target = 1;
+    ed->confirm_theme_index = -1;
     SDL_strlcpy(ed->episode_title, "My Custom Episode", sizeof(ed->episode_title));
     SDL_strlcpy(ed->mod_filename, "custom", sizeof(ed->mod_filename));
     SDL_strlcpy(ed->briefing_text,
@@ -527,9 +532,12 @@ void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas
                 ed->camera.pitch = -0.35;
                 ed->camera.near_clip = 0.05;
             }
-            if (!ed->initialized_flat && terrain && atlas) {
+            if ((!ed->initialized_flat || ed->pending_flat_after_theme) && terrain && atlas) {
                 ed->initialized_flat = 1;
+                ed->pending_flat_after_theme = 0;
                 reset_flat_terrain(ed);
+                clear_undo(ed);
+                push_undo(ed);
                 if (terrain) {
                     ed->camera.y = tv_terrain_height(terrain, 128.0, 128.0) + 4.5;
                 }
@@ -739,12 +747,27 @@ static void paint_tunnel_tile(TvEditor *ed, int tx, int tz, const char *mouth_na
     }
 }
 
+static void apply_theme_to_portal(const TvEditor *ed, TvTunnelPortal *p)
+{
+    int idx = (ed && ed->theme_index >= 0 && ed->theme_index < (int)SDL_arraysize(kThemes))
+        ? ed->theme_index : 0;
+    const ThemePreset *th = &kThemes[idx];
+    if (!p) return;
+    SDL_strlcpy(p->level, th->tunnel_level, sizeof(p->level));
+    SDL_strlcpy(p->entrance_texture, "DBROWN.RAW", sizeof(p->entrance_texture));
+    SDL_strlcpy(p->entrance_mouth, th->mouth_tex, sizeof(p->entrance_mouth));
+    SDL_strlcpy(p->exit_texture, "DBROWN.RAW", sizeof(p->exit_texture));
+    SDL_strlcpy(p->exit_mouth, th->mouth_tex, sizeof(p->exit_mouth));
+    p->entrance_mode = 1;
+    p->exit_mode = 1;
+    p->cave_flag = 0;
+}
+
 static int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z,
                              double out_x, double out_y, double out_z)
 {
     TvTunnelPortal *grown;
     TvTunnelPortal *p;
-    TvTunnelPortals base = {0};
     if (!ed || !ed->mission) return 0;
     in_y = tv_terrain_height(ed->terrain, in_x, in_z);
     out_y = tv_terrain_height(ed->terrain, out_x, out_z);
@@ -753,20 +776,7 @@ static int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z
     ed->tunnels.portals = grown;
     p = &ed->tunnels.portals[ed->tunnels.count++];
     memset(p, 0, sizeof(*p));
-
-    if (tv_tunnel_portals_load(ed->pod_path,
-                               ed->active_level[0] ? ed->active_level : "ARTIC.LVL",
-                               &base)
-        && base.count > 0) {
-        *p = base.portals[0];
-    } else {
-        SDL_strlcpy(p->level, "ARTIC1.LVL", sizeof(p->level));
-        SDL_strlcpy(p->entrance_texture, "ROCK2.RAW", sizeof(p->entrance_texture));
-        SDL_strlcpy(p->entrance_mouth, "TUNMOUTH.RAW", sizeof(p->entrance_mouth));
-        SDL_strlcpy(p->exit_texture, "ROCK2.RAW", sizeof(p->exit_texture));
-        SDL_strlcpy(p->exit_mouth, "TUNMTH2.RAW", sizeof(p->exit_mouth));
-    }
-    tv_tunnel_portals_free(&base);
+    apply_theme_to_portal(ed, p);
 
     p->entrance[0] = (int32_t)(in_x * 1048576.0);
     p->entrance[1] = (int32_t)(in_y * 32.0);
@@ -2108,10 +2118,27 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             nk_label(ctx, "Planet Theme Preset:", NK_TEXT_LEFT);
             nk_layout_row_dynamic(ctx, 22, 3);
             for (int i = 0; i < (int)SDL_arraysize(kThemes); ++i) {
-                if (nk_button_label(ctx, kThemes[i].label)) {
-                    ed->theme_index = i;
+                if (nk_button_label(ctx, kThemes[i].label))
+                    ed->confirm_theme_index = i;
+            }
+            if (ed->confirm_theme_index >= 0
+                && ed->confirm_theme_index < (int)SDL_arraysize(kThemes)) {
+                char msg[128];
+                snprintf(msg, sizeof(msg), "Switch to %s & create new flat terrain?",
+                         kThemes[ed->confirm_theme_index].label);
+                nk_layout_row_dynamic(ctx, 20, 1);
+                nk_label_colored(ctx, msg, NK_TEXT_LEFT, nk_rgb(255, 200, 70));
+                nk_layout_row_dynamic(ctx, 24, 2);
+                if (nk_button_label(ctx, "Confirm")) {
+                    ed->theme_index = ed->confirm_theme_index;
+                    ed->confirm_theme_index = -1;
+                    ed->pending_flat_after_theme = 1;
+                    for (size_t t = 0; t < ed->tunnels.count; ++t)
+                        apply_theme_to_portal(ed, &ed->tunnels.portals[t]);
                     ed->pending_action = TV_EDITOR_SWITCH_THEME;
                 }
+                if (nk_button_label(ctx, "Cancel"))
+                    ed->confirm_theme_index = -1;
             }
             if (ed->loaded_slot > 0 && ed->loaded_mod_index >= 0
                 && (size_t)ed->loaded_mod_index < ed->existing_mods.count) {
