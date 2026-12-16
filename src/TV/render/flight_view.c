@@ -955,10 +955,25 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         whole.clip_z_max = (int)floor(camera->z) + range + 1;
         if (!overlay(overlay_context, renderer, terrain, &whole)) goto done;
     }
-    if (weapon && view.gpu) {
+    if (view.gpu) {
         TvFlightCamera projectile_view = view;
         projectile_view.light = NULL;
-        if (!tv_draw_player_projectiles(renderer, models, terrain, &projectile_view, weapon)) goto done;
+        if (weapon && !tv_draw_player_projectiles(renderer, models, terrain, &projectile_view, weapon)) goto done;
+        if (effects && models) {
+            size_t available = tv_model_scene_projectile_count(models);
+            if (available > 1) {
+                TvDebrisPose debris[64];
+                size_t n = tv_effects_collect_debris(effects, debris, SDL_arraysize(debris));
+                for (size_t i = 0; i < n; ++i) {
+                    if (debris[i].model_index < available
+                        && !tv_model_scene_draw_projectile(models, renderer, terrain, &projectile_view,
+                                                           debris[i].model_index,
+                                                           debris[i].x, debris[i].y, debris[i].z,
+                                                           debris[i].yaw, debris[i].pitch, debris[i].roll))
+                        goto done;
+                }
+            }
+        }
     }
     if (view.gpu && space != TV_SPACE_CAVE && !above_clouds && tv_gpu_scene_raytracing() > 0 && models && player) {
         static const float sun_w[3] = {-0.48f, 0.80f, 0.36f};

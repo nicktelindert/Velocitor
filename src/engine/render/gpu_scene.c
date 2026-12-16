@@ -158,6 +158,7 @@ static SDL_Texture *wrap_texture(SDL_Renderer *renderer, SDL_GPUDevice *device,
     if (!SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture),
                                            TEXTURE_OWNER_PROPERTY, gpu, release_texture, device)) {
         SDL_DestroyTexture(texture);
+        SDL_ReleaseGPUTexture(device, gpu);
         return NULL;
     }
     return texture;
@@ -165,8 +166,15 @@ static SDL_Texture *wrap_texture(SDL_Renderer *renderer, SDL_GPUDevice *device,
 
 static SDL_GPUTexture *native_texture(SDL_Texture *texture)
 {
+    if (!texture) return NULL;
     return SDL_GetPointerProperty(SDL_GetTextureProperties(texture),
                                   SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
+}
+
+static SDL_GPUTexture *sample_texture(const TvGpuScene *scene, SDL_Texture *texture)
+{
+    SDL_GPUTexture *gpu = native_texture(texture);
+    return gpu ? gpu : native_texture(scene->white);
 }
 
 /* The render preset for the next tv_gpu_scene_create: the MSAA sample count
@@ -1338,6 +1346,7 @@ void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *frag
 void tv_gpu_scene_destroy(TvGpuScene *scene)
 {
     if (!scene) return;
+    if (scene->renderer) SDL_FlushRenderer(scene->renderer);
     if (tv_gpu_scene_get(scene->renderer) == scene)
         SDL_ClearProperty(SDL_GetRendererProperties(scene->renderer), SCENE_PROPERTY);
     SDL_DestroyTexture(scene->color);
@@ -1471,6 +1480,7 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
             SDL_DestroyTexture(fogged);
             return 0;
         }
+        if (scene->renderer) SDL_FlushRenderer(scene->renderer);
         SDL_DestroyTexture(scene->color);
         SDL_DestroyTexture(scene->composite);
         SDL_DestroyTexture(scene->fogged);
@@ -2059,6 +2069,7 @@ static int ensure_rt_targets(TvGpuScene *scene, int quality)
             if (gi) SDL_ReleaseGPUTexture(scene->device, gi);
             return 0;
         }
+        if (scene->renderer) SDL_FlushRenderer(scene->renderer);
         if (scene->rt_refl) SDL_ReleaseGPUTexture(scene->device, scene->rt_refl);
         if (scene->rt_gi) SDL_ReleaseGPUTexture(scene->device, scene->rt_gi);
         scene->rt_refl = refl;
@@ -2084,6 +2095,7 @@ static int ensure_rt_targets(TvGpuScene *scene, int quality)
             SDL_DestroyTexture(out);
             return 0;
         }
+        if (scene->renderer) SDL_FlushRenderer(scene->renderer);
         SDL_DestroyTexture(scene->rt_out);
         scene->rt_out = out;
         scene->rt_out_width = scene->width;
@@ -2260,7 +2272,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         for (size_t i = 0; i < scene->draw_count; ++i) {
             const Draw *draw = &scene->draws[i];
             if (draw->kind != DRAW_POLYGON && draw->kind != DRAW_SHADOW_ONLY) continue;
-            SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), scene->sampler};
+            SDL_GPUTextureSamplerBinding sample = {sample_texture(scene, draw->texture), scene->sampler};
             SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
             SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
         }
@@ -2409,7 +2421,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
                 SDL_PushGPUFragmentUniformData(commands, 0, &scene->lighting, sizeof(scene->lighting));
             }
             SDL_GPUTextureSamplerBinding samples[5] = {
-                {native_texture(draw->texture), draw_sampler},
+                {sample_texture(scene, draw->texture), draw_sampler},
                 {(pbr && pbr->normal) ? pbr->normal : scene->pbr2d_fallback_normal, scene->surface_sampler},
                 {(pbr && pbr->roughness) ? pbr->roughness : scene->pbr2d_fallback_roughness, scene->surface_sampler},
                 {(pbr && pbr->height) ? pbr->height : scene->pbr2d_fallback_height, scene->surface_sampler},
@@ -2417,7 +2429,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             };
             SDL_BindGPUFragmentSamplers(pass, 0, samples, 5);
         } else {
-            SDL_GPUTextureSamplerBinding sample = {native_texture(draw->texture), draw_sampler};
+            SDL_GPUTextureSamplerBinding sample = {sample_texture(scene, draw->texture), draw_sampler};
             SDL_BindGPUFragmentSamplers(pass, 0, &sample, 1);
         }
         if (draw->kind == DRAW_TERRAIN || draw->kind == DRAW_TERRAIN_ARRAY)
@@ -2583,7 +2595,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             SDL_ScaleMode mode = SDL_SCALEMODE_NEAREST;
             SDL_GetTextureScaleMode(draw->texture, &mode);
             SDL_GPUTextureSamplerBinding samples[] = {
-                {native_texture(draw->texture),
+                {sample_texture(scene, draw->texture),
                  mode == SDL_SCALEMODE_NEAREST ? scene->sampler : scene->linear_sampler},
                 {scene->depth_color, scene->sampler}
             };

@@ -3568,6 +3568,7 @@ done:
         reload_level = -1;
     }
 release_level:
+    if (renderer) SDL_FlushRenderer(renderer);
     if (gpu_scene) tv_gpu_scene_terrain_clear(gpu_scene);
     saved_sound = front.sound_volume;
     saved_music = front.music_volume;
@@ -3613,7 +3614,7 @@ release_level:
         shots = (TvEnemyShots){0};
         models = tunnel_models = pickup_models = NULL;
         sky = NULL; atlas = NULL;
-        effects = NULL; notice = NULL;
+        hud = NULL; effects = NULL; notice = NULL;
         cinema = (TvCinematic){0};
         status_notice_time = 0;
         status_notice = NULL;

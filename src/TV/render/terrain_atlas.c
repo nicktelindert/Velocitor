@@ -213,19 +213,21 @@ static void detect_tile_wrap_rgba(const SDL_Surface *tile, int *wrap_x, int *wra
     *wrap_y = (v_wrap <= v_int * 1.45 + 6.0);
 }
 
-static void fill_strip_cell(SDL_Surface *strip, const TvTerrain *terrain,
-                            size_t tile_index, unsigned cell, int fog_enabled, int clamp_only)
+static void fill_strip_cell_at(SDL_Surface *strip, const TvTerrain *terrain,
+                               size_t tile_index, int col, int row,
+                               int fog_enabled, int clamp_only)
 {
     const int tile = TV_TILE_SIZE, pad = tv_terrain_atlas_strip_pad();
     const int stride = tv_terrain_atlas_strip_stride();
     const unsigned char *indices = terrain->textures + tile_index * tile * tile;
-    SDL_Rect interior = tv_terrain_atlas_strip_interior(cell);
-    int window_x = interior.x - pad;
+    int window_x = col * stride;
+    int window_y = row * stride;
     int wrap_x = 0, wrap_y = 0;
     if (!clamp_only)
         detect_tile_wrap_indexed(indices, terrain, fog_enabled, &wrap_x, &wrap_y);
     for (int y = 0; y < stride; ++y) {
-        unsigned char *out = (unsigned char *)strip->pixels + (size_t)y * strip->pitch
+        unsigned char *out = (unsigned char *)strip->pixels
+                             + (size_t)(window_y + y) * strip->pitch
                              + (size_t)window_x * 4;
         int ly = y - pad;
         if (clamp_only) {
@@ -250,6 +252,12 @@ static void fill_strip_cell(SDL_Surface *strip, const TvTerrain *terrain,
     }
 }
 
+static void fill_strip_cell(SDL_Surface *strip, const TvTerrain *terrain,
+                            size_t tile_index, unsigned cell, int fog_enabled, int clamp_only)
+{
+    fill_strip_cell_at(strip, terrain, tile_index, (int)cell, 0, fog_enabled, clamp_only);
+}
+
 SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
                                      unsigned cells, int fog_enabled)
 {
@@ -265,19 +273,22 @@ SDL_Surface *tv_terrain_atlas_strip(const TvTerrain *terrain, size_t first,
     return strip;
 }
 
-static SDL_Surface *build_strip_indices(const TvTerrain *terrain, const size_t *indices,
-                                        unsigned cells, int fog_enabled)
+static SDL_Surface *build_grid_indices(const TvTerrain *terrain, const size_t *indices,
+                                        unsigned cells, unsigned cols, unsigned rows, int fog_enabled)
 {
     const int stride = tv_terrain_atlas_strip_stride();
-    SDL_Surface *strip = SDL_CreateSurface((int)cells * stride, stride, SDL_PIXELFORMAT_RGBA32);
-    unsigned cell;
-    if (!strip) {
-        fprintf(stderr, "Cannot allocate the AI strip: %s\n", SDL_GetError());
+    SDL_Surface *grid = SDL_CreateSurface((int)cols * stride, (int)rows * stride,
+                                          SDL_PIXELFORMAT_RGBA32);
+    if (!grid) {
+        fprintf(stderr, "Cannot allocate the AI grid: %s\n", SDL_GetError());
         return NULL;
     }
-    for (cell = 0; cell < cells; ++cell)
-        fill_strip_cell(strip, terrain, indices[cell], cell, fog_enabled, 0);
-    return strip;
+    for (unsigned cell = 0; cell < cells; ++cell) {
+        int col = (int)(cell % cols);
+        int row = (int)(cell / cols);
+        fill_strip_cell_at(grid, terrain, indices[cell], col, row, fog_enabled, 0);
+    }
+    return grid;
 }
 
 static void tile_cache_name(const TvTerrain *terrain, size_t index, char out[48])
@@ -295,13 +306,14 @@ static void free_bc7_tiles(TvBc7Image *tiles, size_t count)
     free(tiles);
 }
 
-/* Copies one RGBA32 tile into a wrap/mirror padded strip cell so SPAN's
+/* Copies one RGBA32 tile into a wrap/mirror padded grid cell so SPAN's
    convolutional receptive field never sees neighbour tiles or 1D clamp streaks. */
-static void fill_padded_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
-                                   unsigned cell_idx, int cell, int pad)
+static void fill_padded_strip_cell_at(SDL_Surface *strip, const SDL_Surface *tile,
+                                      int col, int row, int cell, int pad)
 {
     const int stride = cell + pad * 2;
-    const int origin_x = (int)cell_idx * stride;
+    const int origin_x = col * stride;
+    const int origin_y = row * stride;
     int wrap_x = 0, wrap_y = 0;
     detect_tile_wrap_rgba(tile, &wrap_x, &wrap_y);
     for (int y = 0; y < stride; ++y) {
@@ -309,12 +321,104 @@ static void fill_padded_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
         const unsigned char *srow = (const unsigned char *)tile->pixels
             + (size_t)sy * (size_t)tile->pitch;
         unsigned char *drow = (unsigned char *)strip->pixels
-            + (size_t)y * (size_t)strip->pitch + (size_t)origin_x * 4u;
+            + (size_t)(origin_y + y) * (size_t)strip->pitch + (size_t)origin_x * 4u;
         for (int x = 0; x < stride; ++x) {
             int sx = wrap_x ? wrap_index(x - pad, cell) : mirror_index(x - pad, cell);
             memcpy(drow + (size_t)x * 4u, srow + (size_t)sx * 4u, 4u);
         }
     }
+}
+
+static void fill_padded_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
+                                   unsigned cell_idx, int cell, int pad)
+{
+    fill_padded_strip_cell_at(strip, tile, (int)cell_idx, 0, cell, pad);
+}
+
+typedef struct {
+    const TvTerrain *terrain;
+    const size_t *missing;
+    size_t offset;
+    unsigned in_batch;
+    unsigned cols;
+    int cell;
+    int p1_cell;
+    int p2_stride;
+    int p2_pad;
+    int ultra;
+    int fog_enabled;
+    SDL_Surface *upscaled;
+    SDL_Surface *pass2_out;
+    TvBc7Image *tiles;
+    const char *level_name;
+    const char *prefix;
+    int ok;
+} AtlasEncodeJob;
+
+static int SDLCALL atlas_encode_batch_worker(void *data)
+{
+    AtlasEncodeJob *job = (AtlasEncodeJob *)data;
+    const int pad = tv_terrain_atlas_strip_pad();
+    const int stride = tv_terrain_atlas_strip_stride();
+    job->ok = 1;
+    for (unsigned c = 0; c < job->in_batch; ++c) {
+        const size_t idx = job->missing[job->offset + c];
+        const int col = (int)(c % job->cols);
+        const int row = (int)(c / job->cols);
+        SDL_Surface *tile_surface = NULL;
+        int ok = 0;
+        if (job->ultra && job->pass2_out) {
+            SDL_Surface *raw_1024 = SDL_CreateSurface(job->p1_cell * 4, job->p1_cell * 4,
+                                                      SDL_PIXELFORMAT_RGBA32);
+            if (raw_1024) {
+                SDL_Rect src = {(col * job->p2_stride + job->p2_pad) * 4,
+                                (row * job->p2_stride + job->p2_pad) * 4,
+                                job->p1_cell * 4, job->p1_cell * 4};
+                SDL_Rect dst = {0, 0, job->p1_cell * 4, job->p1_cell * 4};
+                if (SDL_BlitSurface(job->pass2_out, &src, raw_1024, &dst)) {
+                    tile_surface = tv_ai_scale_downsample_half(raw_1024);
+                    ok = tile_surface != NULL;
+                }
+                SDL_DestroySurface(raw_1024);
+            }
+        } else {
+            tile_surface = SDL_CreateSurface(job->cell, job->cell, SDL_PIXELFORMAT_RGBA32);
+            if (tile_surface) {
+                if (job->upscaled) {
+                    SDL_Rect src = {(col * stride + pad) * 4, (row * stride + pad) * 4,
+                                    TV_TILE_SIZE * 4, TV_TILE_SIZE * 4};
+                    SDL_Rect dst = {0, 0, job->cell, job->cell};
+                    ok = (job->cell == job->p1_cell)
+                        ? (SDL_BlitSurface(job->upscaled, &src, tile_surface, &dst) ? 1 : 0)
+                        : (SDL_BlitSurfaceScaled(job->upscaled, &src, tile_surface, &dst,
+                                                 SDL_SCALEMODE_LINEAR) ? 1 : 0);
+                } else {
+                    blit_cell(tile_surface, 0, 0, 0,
+                              job->terrain->textures + idx * TV_TILE_SIZE * TV_TILE_SIZE,
+                              job->terrain, job->fog_enabled, job->cell);
+                    ok = 1;
+                }
+            }
+        }
+        if (!tile_surface || !ok || !tv_bc7_encode_surface_mips(tile_surface, &job->tiles[idx])) {
+            fprintf(stderr, "Cannot BC7-encode upscaled tile %zu\n", idx);
+            SDL_DestroySurface(tile_surface);
+            job->ok = 0;
+            break;
+        }
+        if ((job->ultra ? job->pass2_out != NULL : job->upscaled != NULL)
+            && job->level_name && *job->level_name) {
+            char name[48];
+            tile_cache_name(job->terrain, idx, name);
+            tv_texture_cache_store_bc7(job->level_name, job->prefix, name, &job->tiles[idx]);
+        }
+        SDL_DestroySurface(tile_surface);
+    }
+    SDL_DestroySurface(job->pass2_out);
+    SDL_DestroySurface(job->upscaled);
+    job->pass2_out = NULL;
+    job->upscaled = NULL;
+    return job->ok ? 0 : 1;
 }
 
 /* Loads or generates single BC7 tiles for every texture in the level.
@@ -363,96 +467,107 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             missing = NULL;
             *ai_textures = 0;
         } else if (missing_count > 0) {
+            const int pad = tv_terrain_atlas_strip_pad();
             const int stride = tv_terrain_atlas_strip_stride();
-            unsigned batch_cells = (unsigned)(TV_AI_MAX_INPUT_SIDE / (stride * 2));
+            const unsigned max_cols = ultra ? 4u : 6u;
+            const unsigned max_rows = 4u;
+            const unsigned batch_cells = max_cols * max_rows;
             size_t offset = 0;
             const char *stage = ultra ? "UPSCALING TERRAIN (ULTRA)" : "UPSCALING TERRAIN";
-            if (ultra && batch_cells > 4) batch_cells = 4;
-            if (batch_cells < 1) batch_cells = 1;
+            AtlasEncodeJob jobs[2] = {{0}, {0}};
+            int job_idx = 0;
+            SDL_Thread *encode_thread = NULL;
+            size_t prev_done = 0;
             report_atlas_progress(stage, 0, (int)missing_count);
             while (offset < missing_count) {
                 unsigned in_batch = batch_cells;
                 if ((size_t)in_batch > missing_count - offset)
                     in_batch = (unsigned)(missing_count - offset);
-                SDL_Surface *strip = build_strip_indices(terrain, missing + offset,
-                                                         in_batch, fog_enabled);
+                unsigned cols = in_batch < max_cols ? in_batch : max_cols;
+                unsigned rows = (in_batch + cols - 1u) / cols;
+                SDL_Surface *strip = build_grid_indices(terrain, missing + offset,
+                                                        in_batch, cols, rows, fog_enabled);
                 SDL_Surface *upscaled = strip ? tv_ai_scale_level_4x(strip) : NULL;
                 SDL_Surface *pass2_out = NULL;
                 const int p2_pad = 32;
                 const int p2_stride = p1_cell + p2_pad * 2;
                 if (ultra && upscaled) {
-                    SDL_Surface *p2_strip = SDL_CreateSurface((int)in_batch * p2_stride, p2_stride,
-                                                              SDL_PIXELFORMAT_RGBA32);
+                    SDL_Surface *p2_grid = SDL_CreateSurface((int)cols * p2_stride,
+                                                             (int)rows * p2_stride,
+                                                             SDL_PIXELFORMAT_RGBA32);
                     SDL_Surface *p1_tile = SDL_CreateSurface(p1_cell, p1_cell, SDL_PIXELFORMAT_RGBA32);
-                    if (p2_strip && p1_tile) {
+                    if (p2_grid && p1_tile) {
                         for (unsigned c = 0; c < in_batch; ++c) {
-                            SDL_Rect src = tv_terrain_atlas_strip_interior_4x(c);
+                            int col = (int)(c % cols);
+                            int row = (int)(c / cols);
+                            SDL_Rect src = {(col * stride + pad) * 4, (row * stride + pad) * 4,
+                                            p1_cell, p1_cell};
                             SDL_Rect dst = {0, 0, p1_cell, p1_cell};
                             SDL_BlitSurface(upscaled, &src, p1_tile, &dst);
-                            fill_padded_strip_cell(p2_strip, p1_tile, c, p1_cell, p2_pad);
+                            fill_padded_strip_cell_at(p2_grid, p1_tile, col, row, p1_cell, p2_pad);
                         }
-                        pass2_out = tv_ai_scale_level_4x(p2_strip);
+                        pass2_out = tv_ai_scale_level_4x(p2_grid);
                     }
                     SDL_DestroySurface(p1_tile);
-                    SDL_DestroySurface(p2_strip);
+                    SDL_DestroySurface(p2_grid);
                 }
-                for (unsigned c = 0; c < in_batch; ++c) {
-                    const size_t idx = missing[offset + c];
-                    SDL_Surface *tile_surface = NULL;
-                    int ok = 0;
-                    if (ultra && pass2_out) {
-                        SDL_Surface *raw_1024 = SDL_CreateSurface(p1_cell * 4, p1_cell * 4,
-                                                                  SDL_PIXELFORMAT_RGBA32);
-                        if (raw_1024) {
-                            SDL_Rect src = {((int)c * p2_stride + p2_pad) * 4, p2_pad * 4,
-                                            p1_cell * 4, p1_cell * 4};
-                            SDL_Rect dst = {0, 0, p1_cell * 4, p1_cell * 4};
-                            if (SDL_BlitSurface(pass2_out, &src, raw_1024, &dst)) {
-                                tile_surface = tv_ai_scale_downsample_half(raw_1024);
-                                ok = tile_surface != NULL;
-                            }
-                            SDL_DestroySurface(raw_1024);
-                        }
-                    } else {
-                        tile_surface = SDL_CreateSurface(cell, cell, SDL_PIXELFORMAT_RGBA32);
-                        if (tile_surface) {
-                            if (upscaled) {
-                                SDL_Rect src = tv_terrain_atlas_strip_interior_4x(c);
-                                SDL_Rect dst = {0, 0, cell, cell};
-                                ok = (cell == p1_cell)
-                                    ? (SDL_BlitSurface(upscaled, &src, tile_surface, &dst) ? 1 : 0)
-                                    : (SDL_BlitSurfaceScaled(upscaled, &src, tile_surface, &dst,
-                                                             SDL_SCALEMODE_LINEAR) ? 1 : 0);
-                            } else {
-                                blit_cell(tile_surface, 0, 0, 0,
-                                          terrain->textures + idx * TV_TILE_SIZE * TV_TILE_SIZE,
-                                          terrain, fog_enabled, cell);
-                                ok = 1;
-                            }
-                        }
-                    }
-                    if (!tile_surface || !ok || !tv_bc7_encode_surface_mips(tile_surface, &tiles[idx])) {
-                        fprintf(stderr, "Cannot BC7-encode upscaled tile %zu\n", idx);
-                        SDL_DestroySurface(tile_surface);
+                SDL_DestroySurface(strip);
+                if (encode_thread) {
+                    SDL_WaitThread(encode_thread, NULL);
+                    encode_thread = NULL;
+                    AtlasEncodeJob *prev = &jobs[job_idx ^ 1];
+                    if (!prev->ok) {
                         SDL_DestroySurface(pass2_out);
                         SDL_DestroySurface(upscaled);
-                        SDL_DestroySurface(strip);
                         free(missing);
                         free_bc7_tiles(tiles, count);
                         return NULL;
                     }
-                    if ((ultra ? pass2_out != NULL : upscaled != NULL) && level_name && *level_name) {
-                        char name[48];
-                        tile_cache_name(terrain, idx, name);
-                        tv_texture_cache_store_bc7(level_name, prefix, name, &tiles[idx]);
-                    }
-                    SDL_DestroySurface(tile_surface);
-                    report_atlas_progress(stage, (int)(offset + c + 1), (int)missing_count);
+                    report_atlas_progress(stage, (int)prev_done, (int)missing_count);
                 }
-                SDL_DestroySurface(pass2_out);
-                SDL_DestroySurface(upscaled);
-                SDL_DestroySurface(strip);
+                AtlasEncodeJob *curr = &jobs[job_idx];
+                *curr = (AtlasEncodeJob){
+                    .terrain = terrain,
+                    .missing = missing,
+                    .offset = offset,
+                    .in_batch = in_batch,
+                    .cols = cols,
+                    .cell = cell,
+                    .p1_cell = p1_cell,
+                    .p2_stride = p2_stride,
+                    .p2_pad = p2_pad,
+                    .ultra = ultra,
+                    .fog_enabled = fog_enabled,
+                    .upscaled = upscaled,
+                    .pass2_out = pass2_out,
+                    .tiles = tiles,
+                    .level_name = level_name,
+                    .prefix = prefix,
+                    .ok = 0
+                };
+                prev_done = offset + in_batch;
+                encode_thread = SDL_CreateThread(atlas_encode_batch_worker, "atlas_bc7", curr);
+                if (!encode_thread) {
+                    atlas_encode_batch_worker(curr);
+                    if (!curr->ok) {
+                        free(missing);
+                        free_bc7_tiles(tiles, count);
+                        return NULL;
+                    }
+                    report_atlas_progress(stage, (int)prev_done, (int)missing_count);
+                }
+                job_idx ^= 1;
                 offset += in_batch;
+            }
+            if (encode_thread) {
+                SDL_WaitThread(encode_thread, NULL);
+                AtlasEncodeJob *last = &jobs[job_idx ^ 1];
+                if (!last->ok) {
+                    free(missing);
+                    free_bc7_tiles(tiles, count);
+                    return NULL;
+                }
+                report_atlas_progress(stage, (int)prev_done, (int)missing_count);
             }
         }
         free(missing);

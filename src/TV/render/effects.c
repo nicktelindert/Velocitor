@@ -17,7 +17,8 @@
    the original sixteen indexed 64x64 frames from STARTUP.POD. Projectile
    trails keep the procedural glow sprites introduced with the particle
    system. */
-enum { EFFECT_LIMIT = 16,
+enum { EFFECT_LIMIT = 16, DEBRIS_LIMIT = 64,
+       DEBRIS_FIRST_MODEL = 1, DEBRIS_MODEL_COUNT = 4,
        FIRE_FRAMES = 4, GLOW_SPRITE = FIRE_FRAMES + 1, PARTICLE_SPRITES = GLOW_SPRITE + 1 };
 
 /* Blender art directories holding frames named 0000.png, 0001.png, ...
@@ -54,11 +55,20 @@ typedef struct {
     int active;
 } Explosion;
 
+typedef struct {
+    double x, y, z, vx, vy, vz, ground_y;
+    double yaw, pitch, roll, dyaw, dpitch, droll;
+    double age, lifetime;
+    size_t model_index;
+    int active;
+} Debris;
+
 struct TvEffects {
     SDL_Texture *frames[TV_EXPLOSION_KINDS][TV_EXPLOSION_MAX_FRAMES];
     int frame_count[TV_EXPLOSION_KINDS];
     int classic_frames; /* the original sprites are drawn with a vertical flip */
     Explosion explosions[EFFECT_LIMIT];
+    Debris debris[DEBRIS_LIMIT];
     EngineParticles projectiles;
     SDL_Texture *sprite;
     SDL_Texture *cloud;
@@ -88,6 +98,7 @@ static double noise(double x, double y)
 void tv_effects_clear(TvEffects *effects)
 {
     memset(effects->explosions, 0, sizeof(effects->explosions));
+    memset(effects->debris, 0, sizeof(effects->debris));
     engine_particles_clear(&effects->projectiles);
 }
 
@@ -356,6 +367,60 @@ fail:
     return NULL;
 }
 
+static uint32_t next_rand(TvEffects *effects)
+{
+    uint32_t x = effects->random ? effects->random : 0x6d2b79f5u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    effects->random = x;
+    return x;
+}
+
+static double rand_unit(TvEffects *effects)
+{
+    return (next_rand(effects) & 0xffffffu) / (double)0x1000000u;
+}
+
+static void spawn_debris(TvEffects *effects, const TvWeaponImpact *impact)
+{
+    int count = 8 + (int)(next_rand(effects) % 5u);
+    double spread = impact->size > 0.15 ? impact->size * 0.25 : 0.1;
+    int cursor = 0;
+    for (int n = 0; n < count; ++n) {
+        int slot = -1;
+        for (int k = 0; k < DEBRIS_LIMIT; ++k) {
+            int idx = (cursor + k) % DEBRIS_LIMIT;
+            if (!effects->debris[idx].active) { slot = idx; break; }
+        }
+        if (slot < 0) slot = (int)(next_rand(effects) % DEBRIS_LIMIT);
+        cursor = (slot + 1) % DEBRIS_LIMIT;
+
+        double angle = rand_unit(effects) * 6.283185307179586;
+        double hspeed = 1.4 + rand_unit(effects) * 3.2;
+        double r_off = rand_unit(effects) * spread;
+        effects->debris[slot] = (Debris){
+            .x = impact->x + cos(angle) * r_off,
+            .y = impact->y + 0.08 + rand_unit(effects) * 0.18,
+            .z = impact->z + sin(angle) * r_off,
+            .vx = cos(angle) * hspeed,
+            .vy = 2.8 + rand_unit(effects) * 3.8,
+            .vz = sin(angle) * hspeed,
+            .ground_y = impact->y,
+            .yaw = rand_unit(effects) * 6.283185307179586,
+            .pitch = rand_unit(effects) * 6.283185307179586,
+            .roll = rand_unit(effects) * 6.283185307179586,
+            .dyaw = (rand_unit(effects) - 0.5) * 14.0,
+            .dpitch = (rand_unit(effects) - 0.5) * 14.0,
+            .droll = (rand_unit(effects) - 0.5) * 14.0,
+            .age = 0.0,
+            .lifetime = 1.8 + rand_unit(effects) * 1.1,
+            .model_index = DEBRIS_FIRST_MODEL + (next_rand(effects) % DEBRIS_MODEL_COUNT),
+            .active = 1
+        };
+    }
+}
+
 void tv_effects_add(TvEffects *effects, const TvWeaponImpact *impact)
 {
     int i;
@@ -365,6 +430,8 @@ void tv_effects_add(TvEffects *effects, const TvWeaponImpact *impact)
         impact->x, impact->y, impact->z,
         impact->size, 0, impact->type, 1
     };
+    if (impact->destroyed && impact->type == TV_IMPACT_GROUND)
+        spawn_debris(effects, impact);
 }
 
 void tv_effects_step(TvEffects *effects, double dt)
@@ -377,6 +444,44 @@ void tv_effects_step(TvEffects *effects, double dt)
         e->age += dt;
         if (e->age >= explosion_duration(impact_kind(e->type), e->type)) e->active = 0;
     }
+    for (i = 0; i < DEBRIS_LIMIT; ++i) {
+        Debris *d = &effects->debris[i];
+        if (!d->active) continue;
+        d->age += dt;
+        if (d->age >= d->lifetime) {
+            d->active = 0;
+            continue;
+        }
+        d->vy -= 9.5 * dt;
+        d->x += d->vx * dt;
+        d->y += d->vy * dt;
+        d->z += d->vz * dt;
+        d->yaw += d->dyaw * dt;
+        d->pitch += d->dpitch * dt;
+        d->roll += d->droll * dt;
+        if (d->y < d->ground_y && d->vy < 0) {
+            d->y = d->ground_y;
+            d->vy = -d->vy * 0.35;
+            d->vx *= 0.6;
+            d->vz *= 0.6;
+        }
+    }
+}
+
+size_t tv_effects_collect_debris(const TvEffects *effects, TvDebrisPose *out, size_t max_count)
+{
+    size_t count = 0;
+    if (!effects || !out || !max_count) return 0;
+    for (int i = 0; i < DEBRIS_LIMIT && count < max_count; ++i) {
+        const Debris *d = &effects->debris[i];
+        if (!d->active) continue;
+        out[count++] = (TvDebrisPose){
+            .x = d->x, .y = d->y, .z = d->z,
+            .yaw = d->yaw, .pitch = d->pitch, .roll = d->roll,
+            .model_index = d->model_index
+        };
+    }
+    return count;
 }
 
 static int draw_explosions(const TvEffects *effects, SDL_Renderer *renderer,
