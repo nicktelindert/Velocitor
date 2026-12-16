@@ -1,0 +1,15 @@
+De core bevestigt wat de journal-stack liet zien, plus iets nieuws.
+
+Waar: SIGSEGV in VULKAN_BindFragmentSamplers, uit het uitvoeren van een wachtend SDL-tekencommando binnen SDL_DestroyTexture(scene->color) in tv_gpu_scene_begin.
+De gebonden texture is ongeldig. r15 is de pointer naar de SDL_GPUTexture (de container) uit de sampler-binding. De container staat op 0x2d4d9810. Daar bevindt zich het veld activeTexture op +0x28, en dat is 0. De aanmaak-info ervoor staat ook op nul (type en formaat 0, 1×1) en is dus niet meer geldig.
+Wat dat betekent: een wachtend tekencommando in de SDL-renderer verwijst naar een GPU-texture die al is vrijgegeven of overschreven. Het is dus een use-after-free van een GPU-texture. Het is geen driverfout en geen ontbrekende GPU-fout in het log, en het is niet iets dat alleen zonder cache gebeurt.
+Past bij de heap-corruptie van die avond. Samen met de SIGABRT van 5 minuten eerder (ongeldige free vanuit SDL) wijst dit op een dubbele of te vroege vrijgave van textures. De hud-textures bij een reload zijn mijn beste kandidaat. Dat is nog niet bewezen.
+Beperking
+
+De binary velocitor in de map is na de crash herbouwd (20:37, na de crash om 20:28). gdb meldt dat het build-id niet klopt. Daardoor kan ik de eigen game-frames niet symbolisch uit de core halen. De frames uit coredumpctl info (via de journal-stack) blijven wel geldig. Ik kan dus niet zien welke SDL_Texture het precies was.
+
+Voorstel
+Fix hud. Zet hud = NULL; (en controleer sight, sky en andere pointers) in het reload-blok na de release_level-vrijgave.
+Harden tv_gpu_scene_begin. Roep SDL_FlushRenderer(scene->renderer) aan voor het vrijgeven van de oude 3D-targets, en controleer waar een SDL_Texture zijn GPU-texture niet meer bezit. Eigendom is het probleem: wrap_texture geeft de GPU-texture een eigenaar via een property-cleanup, terwijl de atlas, de PBR-arrays en de fallbacks hun GPU-textures soms direct met SDL_ReleaseGPUTexture vrijgeven.
+Bewaar de build. Houd bij elke build de binary naast de core (-g). Dan kan gdb alle frames lezen. Ik kan hier een cmake-build met -DCMAKE_BUILD_TYPE=RelWithDebInfo voor klaarzetten.
+Ruim op. De 795 MB staat in je werkmap. Zet hem desnoods buiten het project, of verwijder hem als we klaar zijn.
