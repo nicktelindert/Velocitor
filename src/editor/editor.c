@@ -970,27 +970,42 @@ static void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
     }
 }
 
+static int append_object_at(TvObjects *objs, const TvTerrain *terrain,
+                            size_t def_idx, double wx, double wz)
+{
+    TvObject *grown, *obj;
+    double h;
+    if (!objs || !terrain || def_idx >= objs->definition_count) return -1;
+    wx -= floor(wx / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
+    wz -= floor(wz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
+    grown = realloc(objs->objects, (objs->object_count + 1) * sizeof(*grown));
+    if (!grown) return -1;
+    objs->objects = grown;
+    size_t obj_idx = objs->object_count++;
+    obj = &objs->objects[obj_idx];
+    memset(obj, 0, sizeof(*obj));
+    obj->definition = (uint32_t)def_idx;
+    obj->x = (int32_t)(wx * 1048576.0);
+    obj->z = (int32_t)(wz * 1048576.0);
+    h = tv_terrain_height(terrain, wx, wz);
+    obj->y = (int32_t)(h * 32.0);
+    obj->strength = obj->initial_strength = 40;
+    return (int)obj_idx;
+}
+
 static void place_entity_at(TvEditor *ed, int tx, int tz)
 {
+    int obj_idx;
     if (!ed || !ed->objects || ed->selected_def < 0
         || (size_t)ed->selected_def >= ed->objects->definition_count
         || is_dun_model(ed->objects->definitions[ed->selected_def].model)) return;
-    TvObject *grown = realloc(ed->objects->objects,
-                              (ed->objects->object_count + 1) * sizeof(*grown));
-    if (!grown) return;
-    ed->objects->objects = grown;
-    size_t obj_idx = ed->objects->object_count++;
-    TvObject *obj = &ed->objects->objects[obj_idx];
-    memset(obj, 0, sizeof(*obj));
-    obj->definition = (uint32_t)ed->selected_def;
-    obj->x = (int32_t)((tx + 0.5) * 1048576.0);
-    obj->z = (int32_t)((tz + 0.5) * 1048576.0);
-    double h = tv_terrain_height(ed->terrain, tx + 0.5, tz + 0.5);
-    obj->y = (int32_t)(h * 32.0);
-    obj->strength = obj->initial_strength = 40;
+    obj_idx = append_object_at(ed->objects, ed->terrain, (size_t)ed->selected_def,
+                               tx + 0.5, tz + 0.5);
+    if (obj_idx < 0) return;
     if (ed->auto_target && ed->mission) {
-        const TvObjectDefinition *def = &ed->objects->definitions[obj->definition];
+        const TvObjectDefinition *def = &ed->objects->definitions[ed->selected_def];
         if (classify_definition(def) == ENT_CAT_TARGETS) {
+            double h = tv_terrain_height(ed->terrain, tx + 0.5, tz + 0.5);
             add_waypoint(ed->mission, 0, tx + 0.5, h, tz + 0.5,
                          def->description[0] ? def->description : def->model, (int32_t)obj_idx);
         }
@@ -998,7 +1013,101 @@ static void place_entity_at(TvEditor *ed, int tx, int tz)
     {
         char msg[64];
         snprintf(msg, sizeof(msg), "Placed %s (%zu total)",
-                 ed->objects->definitions[obj->definition].model, ed->objects->object_count);
+                 ed->objects->definitions[ed->selected_def].model, ed->objects->object_count);
+        set_status(ed, msg);
+    }
+}
+
+static void generate_mission_route(TvEditor *ed)
+{
+    size_t tgt_defs[64], pwr_defs[64], enm_defs[64];
+    size_t n_tgt = 0, n_pwr = 0, n_enm = 0;
+    uint32_t s;
+    double base_ang;
+    int placed_tgt = 0, placed_pwr = 0, placed_enm = 0;
+    if (!ed || !ed->terrain || !ed->objects || !ed->mission
+        || ed->objects->definition_count == 0) return;
+
+    for (size_t i = 0; i < ed->objects->definition_count; ++i) {
+        const TvObjectDefinition *d = &ed->objects->definitions[i];
+        if (is_dun_model(d->model)) continue;
+        EntityCategory cat = classify_definition(d);
+        if (cat == ENT_CAT_TARGETS && n_tgt < 64) tgt_defs[n_tgt++] = i;
+        else if (cat == ENT_CAT_POWERUPS && n_pwr < 64) pwr_defs[n_pwr++] = i;
+        else if (cat == ENT_CAT_ENEMIES && n_enm < 64) enm_defs[n_enm++] = i;
+    }
+    if (n_tgt == 0 && n_enm > 0) tgt_defs[n_tgt++] = enm_defs[0];
+    if (n_tgt == 0) return;
+
+    ed->objects->object_count = 0;
+    clear_mission_waypoints(ed->mission);
+    tv_tunnel_portals_free(&ed->tunnels);
+    ed->placing_tunnel = 0;
+    ed->placing_dun = 0;
+
+    s = ++ed->gen_seed * 2654435761u + 4242u;
+    base_ang = (double)(hash2i(1, 0, s) % 360) * 0.017453292519943295;
+    {
+        double sy = tv_terrain_height(ed->terrain, 128.0, 128.0) + 4.5;
+        add_waypoint(ed->mission, 6, 128.0, sy, 128.0, "START", -1);
+    }
+
+    static const double radii[3] = {24.0, 52.0, 82.0};
+    static const double ang_off[3] = {0.0, 0.35, -0.25};
+    static const int sector_tgts[3] = {1, 2, 2};
+    double last_x = 128.0, last_z = 128.0;
+
+    for (int sec = 0; sec < 3; ++sec) {
+        double a = base_ang + ang_off[sec];
+        double cx = 128.0 + cos(a) * radii[sec];
+        double cz = 128.0 + sin(a) * radii[sec];
+        if (sec == 1) {
+            double nx = 128.0 + cos(a - 0.18) * 38.0;
+            double nz = 128.0 + sin(a - 0.18) * 38.0;
+            add_waypoint(ed->mission, 2, nx, tv_terrain_height(ed->terrain, nx, nz), nz, "NAV", -1);
+        }
+        for (int t = 0; t < sector_tgts[sec]; ++t) {
+            size_t def_i = tgt_defs[hash2i(sec, t + 10, s) % n_tgt];
+            double tx = cx + (t == 0 ? 0.0 : 5.5);
+            double tz = cz + (t == 0 ? 0.0 : -4.5);
+            int oid = append_object_at(ed->objects, ed->terrain, def_i, tx, tz);
+            if (oid >= 0) {
+                const TvObjectDefinition *def = &ed->objects->definitions[def_i];
+                add_waypoint(ed->mission, 0, tx, tv_terrain_height(ed->terrain, tx, tz), tz,
+                             def->description[0] ? def->description : def->model, (int32_t)oid);
+                ++placed_tgt;
+            }
+        }
+        if (n_pwr > 0) {
+            size_t pdef = pwr_defs[hash2i(sec, 20, s) % n_pwr];
+            if (append_object_at(ed->objects, ed->terrain, pdef, cx - 5.0, cz + 4.0) >= 0)
+                ++placed_pwr;
+        }
+        if (n_enm > 0) {
+            for (int e = 0; e < 2; ++e) {
+                size_t edef = enm_defs[hash2i(sec, 30 + e, s) % n_enm];
+                double ex = cx + (e == 0 ? 7.0 : -6.5);
+                double ez = cz + (e == 0 ? 5.5 : -6.0);
+                if (append_object_at(ed->objects, ed->terrain, edef, ex, ez) >= 0)
+                    ++placed_enm;
+            }
+        }
+        last_x = cx;
+        last_z = cz;
+    }
+
+    {
+        double da = base_ang - 0.25;
+        double dx = last_x + cos(da) * 20.0;
+        double dz = last_z + sin(da) * 20.0;
+        dx -= floor(dx / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
+        dz -= floor(dz / (double)TV_TERRAIN_SIZE) * (double)TV_TERRAIN_SIZE;
+        add_waypoint(ed->mission, 3, dx, tv_terrain_height(ed->terrain, dx, dz) + 2.0, dz, "DUN", -1);
+    }
+    {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Mission: %d targets, %d powerups, %d enemies + DUN",
+                 placed_tgt, placed_pwr, placed_enm);
         set_status(ed, msg);
     }
 }
@@ -2206,7 +2315,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
         if (nk_button_label(ctx, "Terrain")) ed->mode = TV_EDITOR_MODE_TERRAIN;
         if (nk_button_label(ctx, "Texture")) ed->mode = TV_EDITOR_MODE_TEXTURE;
         if (nk_button_label(ctx, "Entity")) ed->mode = TV_EDITOR_MODE_ENTITIES;
-        if (nk_button_label(ctx, "Targets")) ed->mode = TV_EDITOR_MODE_TARGETS;
+        if (nk_button_label(ctx, "Mission")) ed->mode = TV_EDITOR_MODE_TARGETS;
         if (nk_button_label(ctx, "Episode")) {
             ed->mode = TV_EDITOR_MODE_EPISODE;
             refresh_existing_mods(ed);
@@ -2375,6 +2484,9 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 nk_group_end(ctx);
             }
         } else if (ed->mode == TV_EDITOR_MODE_TARGETS && ed->mission && ed->objects) {
+            nk_layout_row_dynamic(ctx, 24, 1);
+            if (nk_button_label(ctx, "Generate Mission"))
+                generate_mission_route(ed);
             nk_layout_row_dynamic(ctx, 24, 4);
             if (nk_button_label(ctx, "Spawn")) {
                 if (ed->mission->waypoint_count > 0 && ed->mission->waypoints[0].type == 6) {
