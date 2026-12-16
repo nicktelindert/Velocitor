@@ -579,6 +579,7 @@ int tv_game_run(int argc, char **argv)
     TvEditor *editor = NULL;
     int editor_active = 0;
     int editor_playtest = 0;
+    double editor_exit_guard = 0.0;
     TvPilotProfile profile = {0};
     int reload_level = 0, load_reason = 0, check_level = 0, loading_level = 0;
     int menu_started = 0, menu_start = 0;
@@ -2294,6 +2295,10 @@ run_loop:
                 last = SDL_GetPerformanceCounter();
             }
         }
+        if (editor_exit_guard > 0.0) {
+            editor_exit_guard -= dt;
+            if (editor_exit_guard < 0.0) editor_exit_guard = 0.0;
+        }
         if (editor_active && editor) tv_editor_input_begin(editor);
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) { running = 0; break; }
@@ -2313,6 +2318,10 @@ run_loop:
                 continue;
             }
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
+                if (editor_exit_guard > 0.0
+                    && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN
+                        || event.type == SDL_EVENT_KEY_DOWN))
+                    continue;
                 SDL_Event fev = event;
                 int from_gamepad = 0;
                 int osk_handled = 0;
@@ -2407,7 +2416,7 @@ run_loop:
                     game_over_partial = (TvDebrief){0};
                 }
                 if (action == TV_FRONT_EXIT) running = 0;
-                if (action == TV_FRONT_EDITOR) {
+                if (action == TV_FRONT_EDITOR && editor_exit_guard <= 0.0) {
                     if (!editor) editor = tv_editor_create(window, renderer, path, mods_dir);
                     if (editor) {
                         editor_active = 1;
@@ -2860,6 +2869,7 @@ run_loop:
             if (ed_act == TV_EDITOR_EXIT) {
                 editor_active = 0;
                 editor_playtest = 0;
+                editor_exit_guard = 0.4;
                 tv_pod_set_overlay(NULL);
                 tv_terrain_atlas_set_skip_pbr(0);
                 tv_model_scene_set_skip_pbr(0);
