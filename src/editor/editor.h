@@ -6,6 +6,7 @@
 #include "objects.h"
 #include "terrain.h"
 #include "terrain_atlas.h"
+#include "tunnel.h"
 #include <SDL3/SDL.h>
 
 typedef struct TvEditor TvEditor;
@@ -55,6 +56,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer);
 
 const TvFlightCamera *tv_editor_camera(const TvEditor *ed);
 const char *tv_editor_requested_theme_level(const TvEditor *ed);
+const TvTunnelPortals *tv_editor_tunnels(const TvEditor *ed);
 
 /* Writes a native Terminal Velocity .pod archive containing the current
    custom episode and level data. */

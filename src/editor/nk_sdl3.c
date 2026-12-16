@@ -163,9 +163,16 @@ int tv_nk_sdl3_handle_event(TvNkSdl3 *nk, const SDL_Event *ev)
         nk_input_motion(ctx, (int)ev->motion.x, (int)ev->motion.y);
         return 1;
     case SDL_EVENT_TEXT_INPUT: {
-        nk_glyph glyph;
-        memcpy(glyph, ev->text.text, NK_UTF_SIZE);
-        nk_input_glyph(ctx, glyph);
+        const char *p = ev->text.text;
+        int rem = p ? (int)strlen(p) : 0;
+        while (rem > 0) {
+            nk_rune rune = 0;
+            int dec = nk_utf_decode(p, &rune, rem);
+            if (dec <= 0) break;
+            nk_input_unicode(ctx, rune);
+            p += dec;
+            rem -= dec;
+        }
         return 1;
     }
     case SDL_EVENT_MOUSE_WHEEL:

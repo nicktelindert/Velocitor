@@ -1811,16 +1811,33 @@ run_loop:
             fprintf(stderr, "Boss integration check timed out at stage %d\n", boss_check_stage); goto done;
         }
         if (dt > 0.1) dt = 0.1;
-        int entering_text = frontend_enabled
-            && ((front.screen == TV_FRONT_PILOT && front.selection < 2)
-                || (front.screen == TV_FRONT_SAVE && front.save_editing)
-                || front.screen == TV_FRONT_WISDOM);
+        int entering_text = editor_active
+            || (frontend_enabled
+                && ((front.screen == TV_FRONT_PILOT && front.selection < 2)
+                    || (front.screen == TV_FRONT_SAVE && front.save_editing)
+                    || front.screen == TV_FRONT_WISDOM));
         if (entering_text != SDL_TextInputActive(window)
             && !(entering_text ? SDL_StartTextInput(window) : SDL_StopTextInput(window))) {
             fprintf(stderr, "Cannot change pilot text input: %s\n", SDL_GetError()); goto done;
         }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT
             && cinema.phase == TV_CINEMATIC_FLIGHT && health.shields <= 0) {
+            if (editor_playtest && editor) {
+                editor_playtest = 0;
+                editor_active = 1;
+                tunnel.active = 0;
+                world_space = TV_SPACE_SURFACE;
+                flight_controls = (TvFlightControls){0};
+                tv_weapon_clear_projectiles(&weapon);
+                shots.count = 0;
+                accumulator = 0;
+                afterburner.active = 0;
+                if (audio) tv_audio_stop_effects(audio);
+                SDL_ShowCursor();
+                SDL_StartTextInput(window);
+                last = SDL_GetPerformanceCounter();
+                continue;
+            }
             game_over_partial = (TvDebrief){0};
             debrief_objects(&game_over_partial, &objects);
             debrief_objects(&game_over_partial, &tunnel_objects);
@@ -1834,6 +1851,23 @@ run_loop:
             if (audio) tv_audio_stop_effects(audio);
         }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT && cinema.phase == TV_CINEMATIC_COMPLETE) {
+            if (editor_playtest && editor) {
+                editor_playtest = 0;
+                editor_active = 1;
+                tunnel.active = 0;
+                world_space = TV_SPACE_SURFACE;
+                cinema.phase = TV_CINEMATIC_FLIGHT;
+                flight_controls = (TvFlightControls){0};
+                tv_weapon_clear_projectiles(&weapon);
+                shots.count = 0;
+                accumulator = 0;
+                afterburner.active = 0;
+                if (audio) tv_audio_stop_effects(audio);
+                SDL_ShowCursor();
+                SDL_StartTextInput(window);
+                last = SDL_GetPerformanceCounter();
+                continue;
+            }
             TvDebrief stats = {.tunnels = tunnels_found};
             debrief_objects(&stats, &objects);
             debrief_objects(&stats, &tunnel_objects);
@@ -2839,6 +2873,16 @@ run_loop:
                 free(fighters); fighters = NULL;
                 free(tanks); tanks = NULL;
                 free(weapon_targets); weapon_targets = NULL;
+                for (size_t n = 0; n < objects.object_count; ++n) {
+                    objects.objects[n].destroyed = 0;
+                    objects.objects[n].strength = objects.objects[n].initial_strength;
+                }
+                tunnel.active = 0;
+                world_space = TV_SPACE_SURFACE;
+                tunnels_found = 0;
+                if (found_tunnels && tunnel_count) memset(found_tunnels, 0, tunnel_count);
+                afterburner.active = 0;
+                status_notice_time = 0;
                 if (objects.object_count) {
                     if (fighter_ai) fighters = calloc(objects.object_count, sizeof(*fighters));
                     if (fighter_ai || tank_ai) tanks = calloc(objects.object_count, sizeof(*tanks));
@@ -2866,6 +2910,12 @@ run_loop:
                 shots.count = 0;
                 tv_effects_clear(effects);
                 tv_route_init(&route, &mission);
+                {
+                    const TvTunnelPortals *ed_tunnels = tv_editor_tunnels(editor);
+                    if (ed_tunnels && ed_tunnels->count > 0 && tunnel.portals.count > 0) {
+                        tunnel.portals.portals[0] = ed_tunnels->portals[0];
+                    }
+                }
                 front.screen = TV_FRONT_FLIGHT;
                 cinema.phase = TV_CINEMATIC_FLIGHT;
                 health = (TvPlayerHealth){.shields = 65535, .difficulty = profile.difficulty};
