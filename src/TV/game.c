@@ -1213,8 +1213,11 @@ load_level:
     if (!atlas) goto done;
     PROFILE_STEP("level: terrain atlas built");
     if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
-    if (editor_active && editor)
+    if (editor_active && editor) {
         tv_editor_bind_level(editor, terrain, atlas, gpu_scene, &objects, &mission, level_name, 1);
+        if (tv_editor_has_loaded_mod(editor))
+            tv_editor_bind_tunnels(editor, &tunnel.portals);
+    }
     models = tv_model_scene_create(path, renderer, terrain, &objects);
     if (!models) goto done;
     PROFILE_STEP("level: object models loaded");
@@ -2856,13 +2859,19 @@ run_loop:
             ed_act = tv_editor_step(editor, dt, ew, eh);
             if (ed_act == TV_EDITOR_EXIT) {
                 editor_active = 0;
+                editor_playtest = 0;
+                tv_pod_set_overlay(NULL);
                 tv_terrain_atlas_set_skip_pbr(0);
                 tv_model_scene_set_skip_pbr(0);
                 tv_model_scene_set_load_all(0);
                 SDL_StopTextInput(window);
+                SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_TEXT_INPUT);
+                SDL_FlushEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP);
                 tv_mods_scan(mods_dir, &mods);
                 front.screen = TV_FRONT_MAIN;
-                front.selection = 4;
+                front.selection = 0;
+                front.held_key = SDLK_UNKNOWN;
+                front.held_mouse = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) != 0;
                 continue;
             }
             if (ed_act == TV_EDITOR_PLAYTEST) {
@@ -2934,7 +2943,14 @@ run_loop:
                 continue;
             }
             if (ed_act == TV_EDITOR_SWITCH_THEME) {
+                tv_pod_set_overlay(NULL);
                 level_name = tv_editor_requested_theme_level(editor);
+                reload_level = 1;
+                goto release_level;
+            }
+            if (ed_act == TV_EDITOR_LOAD_MOD) {
+                tv_pod_set_overlay(tv_editor_requested_mod_path(editor));
+                level_name = tv_editor_requested_mod_level(editor);
                 reload_level = 1;
                 goto release_level;
             }

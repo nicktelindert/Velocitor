@@ -83,9 +83,18 @@ struct TvEditor {
     TvModList existing_mods;
     int append_existing;
     int selected_mod;
+    int load_selected_mod;
+    int load_selected_level;
+    int loading_custom;
+    int custom_mod_loaded;
+    int loaded_mod_index;
+    size_t loaded_slot;
+    char requested_mod_path[512];
+    char requested_mod_level[64];
 
     TvTunnelPortals tunnels;
     int placing_tunnel; /* 0 = off, 1 = place entrance, 2 = place exit */
+    int placing_dun;    /* 0 = off, 1 = click map to place DUN endpoint */
     double pending_tunnel_in[3];
 
     TvFlightCamera camera;
@@ -314,14 +323,42 @@ static void clear_mission_waypoints(TvMission *m)
     m->waypoint_count = 0;
 }
 
+static int is_dun_model(const char *model_name)
+{
+    return model_name && SDL_strcasecmp(model_name, "JUMP-PNT.BIN") == 0;
+}
+
 static int add_waypoint(TvMission *m, int type, double mx, double my, double mz,
                         const char *desc, int32_t target_obj_id)
 {
+    size_t insert_pos;
     if (!m) return 0;
+    if (type == 3) {
+        /* A DUN is always the unique mission endpoint at the end of the route. */
+        for (size_t i = 0; i < m->waypoint_count; ) {
+            if (m->waypoints[i].type == 3) {
+                free(m->waypoints[i].target_ids);
+                if (i + 1 < m->waypoint_count)
+                    memmove(&m->waypoints[i], &m->waypoints[i + 1],
+                            (m->waypoint_count - i - 1) * sizeof(m->waypoints[0]));
+                --m->waypoint_count;
+            } else {
+                ++i;
+            }
+        }
+    }
     TvWaypoint *grown = realloc(m->waypoints, (m->waypoint_count + 1) * sizeof(*grown));
     if (!grown) return 0;
     m->waypoints = grown;
-    TvWaypoint *w = &m->waypoints[m->waypoint_count++];
+    insert_pos = m->waypoint_count++;
+    if (type != 3) {
+        /* Keep any existing DUN (type 3) at the very end of the mission route. */
+        while (insert_pos > 0 && m->waypoints[insert_pos - 1].type == 3) {
+            m->waypoints[insert_pos] = m->waypoints[insert_pos - 1];
+            --insert_pos;
+        }
+    }
+    TvWaypoint *w = &m->waypoints[insert_pos];
     memset(w, 0, sizeof(*w));
     w->type = type;
     w->x = (int32_t)(mx * 1048576.0);
@@ -424,24 +461,78 @@ void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas
     ed->gpu_scene = gpu_scene;
     ed->objects = objects;
     ed->mission = mission;
+    if (ed->objects && ed->selected_def >= 0
+        && (size_t)ed->selected_def < ed->objects->definition_count
+        && is_dun_model(ed->objects->definitions[ed->selected_def].model)) {
+        for (size_t i = 0; i < ed->objects->definition_count; ++i) {
+            if (!is_dun_model(ed->objects->definitions[i].model)) {
+                ed->selected_def = (int)i;
+                break;
+            }
+        }
+    }
     if (level_name) SDL_strlcpy(ed->active_level, level_name, sizeof(ed->active_level));
-    if (reset_camera) {
-        clear_undo(ed);
-        push_undo(ed);
-        if (terrain) {
-            double gh = tv_terrain_height(terrain, 128.0, 128.0);
-            ed->camera.x = 128.0;
-            ed->camera.z = 128.0;
-            ed->camera.y = gh + 4.5;
-            if (gh < 5.5 && ed->camera.y > 8.5) ed->camera.y = 8.5;
+    if (ed->loading_custom) {
+        ed->loading_custom = 0;
+        ed->custom_mod_loaded = 1;
+        ed->initialized_flat = 1;
+        if (mission && mission->briefing) {
+            SDL_strlcpy(ed->briefing_text, mission->briefing, sizeof(ed->briefing_text));
+            size_t blen = strlen(ed->briefing_text);
+            while (blen > 0 && (ed->briefing_text[blen - 1] == '\n'
+                                || ed->briefing_text[blen - 1] == '\r'))
+                ed->briefing_text[--blen] = '\0';
+        }
+        ed->custom_tex_count = 0;
+        if (terrain && terrain->textures) {
+            for (size_t i = 0; i < terrain->texture_count && ed->custom_tex_count < MAX_CUSTOM_TEX; ++i) {
+                const char *tn = terrain->texture_names[i];
+                if (SDL_strncasecmp(tn, "CUST", 4) == 0
+                    || ((tn[0] == 'L' || tn[0] == 'l') && tn[1] >= '0' && tn[1] <= '9'
+                        && (strchr(tn, 'C') != NULL || strchr(tn, 'c') != NULL))) {
+                    CustomTexEntry *ce = &ed->custom_tex[ed->custom_tex_count++];
+                    SDL_strlcpy(ce->name, tn, sizeof(ce->name));
+                    SDL_strlcpy(ce->label, tn, sizeof(ce->label));
+                    memcpy(ce->pixels, terrain->textures + i * 4096, 4096);
+                }
+            }
+        }
+        if (reset_camera && terrain) {
+            clear_undo(ed);
+            push_undo(ed);
+            if (mission && mission->waypoint_count > 0 && mission->waypoints[0].type == 6) {
+                ed->camera.x = tv_world_to_map(mission->waypoints[0].x);
+                ed->camera.z = tv_world_to_map(mission->waypoints[0].z);
+                ed->camera.y = tv_terrain_height(terrain, ed->camera.x, ed->camera.z) + 4.5;
+            } else {
+                ed->camera.x = 128.0;
+                ed->camera.z = 128.0;
+                ed->camera.y = tv_terrain_height(terrain, 128.0, 128.0) + 4.5;
+            }
             ed->camera.pitch = -0.35;
             ed->camera.near_clip = 0.05;
         }
-        if (!ed->initialized_flat && terrain && atlas) {
-            ed->initialized_flat = 1;
-            reset_flat_terrain(ed);
+    } else {
+        if (reset_camera) {
+            ed->custom_mod_loaded = 0;
+            ed->loaded_slot = 0;
+            clear_undo(ed);
+            push_undo(ed);
             if (terrain) {
-                ed->camera.y = tv_terrain_height(terrain, 128.0, 128.0) + 4.5;
+                double gh = tv_terrain_height(terrain, 128.0, 128.0);
+                ed->camera.x = 128.0;
+                ed->camera.z = 128.0;
+                ed->camera.y = gh + 4.5;
+                if (gh < 5.5 && ed->camera.y > 8.5) ed->camera.y = 8.5;
+                ed->camera.pitch = -0.35;
+                ed->camera.near_clip = 0.05;
+            }
+            if (!ed->initialized_flat && terrain && atlas) {
+                ed->initialized_flat = 1;
+                reset_flat_terrain(ed);
+                if (terrain) {
+                    ed->camera.y = tv_terrain_height(terrain, 128.0, 128.0) + 4.5;
+                }
             }
         }
     }
@@ -582,7 +673,8 @@ static void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
 static void place_entity_at(TvEditor *ed, int tx, int tz)
 {
     if (!ed || !ed->objects || ed->selected_def < 0
-        || (size_t)ed->selected_def >= ed->objects->definition_count) return;
+        || (size_t)ed->selected_def >= ed->objects->definition_count
+        || is_dun_model(ed->objects->definitions[ed->selected_def].model)) return;
     TvObject *grown = realloc(ed->objects->objects,
                               (ed->objects->object_count + 1) * sizeof(*grown));
     if (!grown) return;
@@ -738,7 +830,13 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
                 ed->look_dragging = 1;
             }
         } else if (ev->button.button == SDL_BUTTON_LEFT && !ui_hovered) {
-            if (ed->placing_tunnel == 1 && ed->has_hit && ed->terrain) {
+            if (ed->placing_dun && ed->has_hit && ed->terrain && ed->mission) {
+                double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
+                double py = tv_terrain_height(ed->terrain, px, pz) + 2.0;
+                add_waypoint(ed->mission, 3, px, py, pz, "DUN", -1);
+                ed->placing_dun = 0;
+                set_status(ed, "DUN endpoint placed!");
+            } else if (ed->placing_tunnel == 1 && ed->has_hit && ed->terrain) {
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
                 ed->pending_tunnel_in[0] = px;
                 ed->pending_tunnel_in[1] = tv_terrain_height(ed->terrain, px, pz);
@@ -1294,15 +1392,16 @@ static int build_empty_tunnel_files(const TvEditor *ed, size_t slot, size_t idx,
 }
 
 static int write_episode_pod(const TvEditor *ed, const char *out_path,
-                             const TvModEpisode *append_mod)
+                             const TvModEpisode *append_mod, size_t overwrite_slot)
 {
     size_t slot = 1;
     const char *ep_title;
-    char lvl_buf[2048], tex_buf[8192];
+    char lvl_buf[2048], tex_buf[8192], brief_buf[768];
     char *vox_buf = NULL, *def_buf = NULL, *nav_buf = NULL, *tdf_buf = NULL;
-    unsigned char *base_lvl_raw = NULL, *base_def_raw = NULL;
+    unsigned char *base_lvl_raw = NULL, *base_def_raw = NULL, *base_brief_raw = NULL;
     size_t vox_pos = 0, vox_cap = 0, tex_pos = 0, def_total = 0, nav_pos = 0, nav_cap = 0, tdf_pos = 0, tdf_cap = 0;
-    char theme_lvl_res[48], theme_def_name[64] = "";
+    char theme_lvl_res[48], theme_def_name[64] = "", theme_brief_name[64] = "";
+    char brief_hdr1[64] = "globe.bin", brief_hdr2[64] = "mark32.raw";
     char brief_short[32], raw_short[32], clr_short[32], tex_short[32], tdf_short[32], def_short[32], nav_short[32], lvl_short[32];
     char res_brief[40], res_lvl[40], res_raw[40], res_clr[40], res_tex[40], res_tdf[40], res_nav[40], res_def[40];
     char custom_names[MAX_CUSTOM_TEX][33];
@@ -1314,7 +1413,7 @@ static int write_episode_pod(const TvEditor *ed, const char *out_path,
     if (!ed || !ed->terrain || !out_path || !out_path[0]) return 0;
 
     if (append_mod && append_mod->vox.entry_count > 0) {
-        slot = append_mod->vox.entry_count + 1;
+        slot = overwrite_slot > 0 ? overwrite_slot : (append_mod->vox.entry_count + 1);
         ep_title = append_mod->title[0] ? append_mod->title : append_mod->vox.title;
         have_orig = tv_pod_read_raw(append_mod->path, &orig_pod);
     } else {
@@ -1342,10 +1441,18 @@ static int write_episode_pod(const TvEditor *ed, const char *out_path,
     snprintf(theme_lvl_res, sizeof(theme_lvl_res), "LEVELS\\%s",
              ed->active_level[0] ? ed->active_level : "ARTIC.LVL");
     base_lvl_raw = read_raw_pod_resource(ed->pod_path, theme_lvl_res, NULL);
+    if (!base_lvl_raw && append_mod)
+        base_lvl_raw = read_raw_pod_resource(append_mod->path, theme_lvl_res, NULL);
+    if (!base_lvl_raw) {
+        snprintf(theme_lvl_res, sizeof(theme_lvl_res), "LEVELS\\%s",
+                 tv_editor_requested_theme_level(ed));
+        base_lvl_raw = read_raw_pod_resource(ed->pod_path, theme_lvl_res, NULL);
+    }
     if (base_lvl_raw) {
         char *lines[64];
         size_t nlines = split_text_lines((char *)base_lvl_raw, lines, 64);
         size_t lpos = 0;
+        if (nlines > 1) SDL_strlcpy(theme_brief_name, lines[1], sizeof(theme_brief_name));
         if (nlines > 12) SDL_strlcpy(theme_def_name, lines[12], sizeof(theme_def_name));
         for (size_t i = 0; i < nlines && lpos + 96 < sizeof(lvl_buf); ++i) {
             const char *val = lines[i];
@@ -1369,18 +1476,37 @@ static int write_episode_pod(const TvEditor *ed, const char *out_path,
                  def_short, nav_short);
     }
 
+    if (theme_brief_name[0]) {
+        char brief_res[80];
+        snprintf(brief_res, sizeof(brief_res), "DATA\\%s", theme_brief_name);
+        base_brief_raw = read_raw_pod_resource(ed->pod_path, brief_res, NULL);
+        if (!base_brief_raw && append_mod)
+            base_brief_raw = read_raw_pod_resource(append_mod->path, brief_res, NULL);
+        if (base_brief_raw) {
+            char *blines[8];
+            size_t nb = split_text_lines((char *)base_brief_raw, blines, 8);
+            if (nb >= 1 && blines[0][0]) SDL_strlcpy(brief_hdr1, blines[0], sizeof(brief_hdr1));
+            if (nb >= 2 && blines[1][0]) SDL_strlcpy(brief_hdr2, blines[1], sizeof(brief_hdr2));
+        }
+    }
+    snprintf(brief_buf, sizeof(brief_buf), "%s\r\n%s\r\n%s\r\n",
+             brief_hdr1, brief_hdr2,
+             ed->briefing_text[0] ? ed->briefing_text : "DESTROY ALL TARGETS.");
+
     size_t existing_vox_count = append_mod ? append_mod->vox.entry_count : 0;
-    vox_cap = 256 + (existing_vox_count + 1) * 96;
+    size_t total_vox = (append_mod && overwrite_slot > 0) ? existing_vox_count : (existing_vox_count + 1);
+    vox_cap = 256 + total_vox * 96;
     vox_buf = malloc(vox_cap);
     if (!vox_buf) goto cleanup;
     vox_pos += (size_t)snprintf(vox_buf + vox_pos, vox_cap - vox_pos, "%zu\r\n%s\r\n",
-                                existing_vox_count + 1, ep_title);
+                                total_vox, ep_title);
     for (size_t i = 0; i < existing_vox_count && vox_pos + 96 < vox_cap; ++i) {
         const TvVoxEntry *ve = &append_mod->vox.entries[i];
         vox_pos += (size_t)snprintf(vox_buf + vox_pos, vox_cap - vox_pos,
                                     "%u,%u,%s\r\n", ve->episode, ve->sector, ve->level_name);
     }
-    snprintf(vox_buf + vox_pos, vox_cap - vox_pos, "1,%zu,%s\r\n", slot, lvl_short);
+    if (!(append_mod && overwrite_slot > 0))
+        snprintf(vox_buf + vox_pos, vox_cap - vox_pos, "1,%zu,%s\r\n", slot, lvl_short);
 
     tex_pos += (size_t)snprintf(tex_buf + tex_pos, sizeof(tex_buf) - tex_pos,
                                 "%u\r\n", (unsigned)ed->terrain->texture_count);
@@ -1455,6 +1581,8 @@ static int write_episode_pod(const TvEditor *ed, const char *out_path,
         size_t def_size = 0;
         snprintf(def_res, sizeof(def_res), "DATA\\%s", theme_def_name);
         base_def_raw = read_raw_pod_resource(ed->pod_path, def_res, &def_size);
+        if (!base_def_raw && append_mod)
+            base_def_raw = read_raw_pod_resource(append_mod->path, def_res, &def_size);
         if (base_def_raw && def_size > 0) {
             size_t hdr_len = find_def_objects_offset((const char *)base_def_raw, def_size);
             size_t obj_cap = 64 + ed->objects->object_count * 96;
@@ -1514,8 +1642,8 @@ static int write_episode_pod(const TvEditor *ed, const char *out_path,
     files[file_count++].size = strlen(vox_buf);
 
     SDL_strlcpy(files[file_count].name, res_brief, sizeof(files[file_count].name));
-    files[file_count].data = (unsigned char *)ed->briefing_text;
-    files[file_count++].size = strlen(ed->briefing_text);
+    files[file_count].data = (unsigned char *)brief_buf;
+    files[file_count++].size = strlen(brief_buf);
 
     SDL_strlcpy(files[file_count].name, res_lvl, sizeof(files[file_count].name));
     files[file_count].data = (unsigned char *)lvl_buf;
@@ -1593,12 +1721,13 @@ cleanup:
     free(def_buf);
     free(base_def_raw);
     free(base_lvl_raw);
+    free(base_brief_raw);
     return ok;
 }
 
 int tv_editor_write_pod(const TvEditor *ed, const char *out_path)
 {
-    return write_episode_pod(ed, out_path, NULL);
+    return write_episode_pod(ed, out_path, NULL, 0);
 }
 
 static unsigned char quantize_rgb(const unsigned char palette[768],
@@ -1739,13 +1868,17 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
 
     if (nk_begin(ctx, "Level Editor", nk_rect(12, 12, 330, 580),
                  NK_WINDOW_BORDER | NK_WINDOW_MOVABLE | NK_WINDOW_SCALABLE | NK_WINDOW_TITLE)) {
-        nk_layout_row_dynamic(ctx, 26, 5);
+        nk_layout_row_dynamic(ctx, 24, 3);
         if (nk_button_label(ctx, "Terrain")) ed->mode = TV_EDITOR_MODE_TERRAIN;
         if (nk_button_label(ctx, "Texture")) ed->mode = TV_EDITOR_MODE_TEXTURE;
         if (nk_button_label(ctx, "Entity")) ed->mode = TV_EDITOR_MODE_ENTITIES;
         if (nk_button_label(ctx, "Targets")) ed->mode = TV_EDITOR_MODE_TARGETS;
         if (nk_button_label(ctx, "Episode")) {
             ed->mode = TV_EDITOR_MODE_EPISODE;
+            refresh_existing_mods(ed);
+        }
+        if (nk_button_label(ctx, "Load")) {
+            ed->mode = TV_EDITOR_MODE_LOAD;
             refresh_existing_mods(ed);
         }
 
@@ -1863,6 +1996,8 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 for (size_t i = 0; i < ed->objects->definition_count; ++i) {
                     char label[96];
                     const TvObjectDefinition *d = &ed->objects->definitions[i];
+                    if (is_dun_model(d->model))
+                        continue;
                     if (ed->entity_cat != ENT_CAT_ALL && classify_logic(d->logic) != ed->entity_cat)
                         continue;
                     int sel = (ed->selected_def == (int)i);
@@ -1891,22 +2026,31 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 add_waypoint(ed->mission, 2, px, tv_terrain_height(ed->terrain, px, pz), pz, "NAV", -1);
                 set_status(ed, "Added nav checkpoint");
             }
-            if (nk_button_label(ctx, "+ Exit")) {
-                double px = ed->has_hit ? ed->hit_tx + 0.5 : ed->camera.x;
-                double pz = ed->has_hit ? ed->hit_tz + 0.5 : ed->camera.z;
-                add_waypoint(ed->mission, 3, px, tv_terrain_height(ed->terrain, px, pz), pz, "EXIT", -1);
-                set_status(ed, "Added level exit");
+            if (nk_button_label(ctx, ed->placing_dun ? "Cancel DUN" : "Add DUN")) {
+                if (ed->placing_dun) {
+                    ed->placing_dun = 0;
+                    set_status(ed, "Cancelled DUN placement");
+                } else {
+                    ed->placing_tunnel = 0;
+                    ed->placing_dun = 1;
+                    set_status(ed, "Click map to place DUN endpoint");
+                }
             }
             if (nk_button_label(ctx, ed->placing_tunnel ? "Cancel" : "+ Tunnel")) {
                 if (ed->placing_tunnel) {
                     ed->placing_tunnel = 0;
                     set_status(ed, "Cancelled tunnel placement");
                 } else {
+                    ed->placing_dun = 0;
                     ed->placing_tunnel = 1;
                     set_status(ed, "Click map to place Tunnel Entrance");
                 }
             }
-            if (ed->placing_tunnel > 0) {
+            if (ed->placing_dun) {
+                nk_layout_row_dynamic(ctx, 20, 1);
+                nk_label_colored(ctx, "Click map to place DUN (endpoint)",
+                                 NK_TEXT_LEFT, nk_rgb(255, 160, 255));
+            } else if (ed->placing_tunnel > 0) {
                 nk_layout_row_dynamic(ctx, 20, 1);
                 nk_label_colored(ctx,
                                  ed->placing_tunnel == 1
@@ -1944,7 +2088,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                     const TvWaypoint *w = &ed->mission->waypoints[i];
                     const char *tag = w->type == 6 ? "START" : w->type == 0 ? "TARGET"
                         : w->type == 1 ? "TUN-IN" : w->type == 4 ? "TUN-OUT"
-                        : w->type == 2 ? "NAV" : w->type == 3 ? "EXIT"
+                        : w->type == 2 ? "NAV" : w->type == 3 ? "DUN"
                         : w->type == 5 ? "BOSS" : "WP";
                     char label[96];
                     if (w->type == 0 && w->target_count > 0)
@@ -1967,6 +2111,21 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                 if (nk_button_label(ctx, kThemes[i].label)) {
                     ed->theme_index = i;
                     ed->pending_action = TV_EDITOR_SWITCH_THEME;
+                }
+            }
+            if (ed->loaded_slot > 0 && ed->loaded_mod_index >= 0
+                && (size_t)ed->loaded_mod_index < ed->existing_mods.count) {
+                const TvModEpisode *loaded = &ed->existing_mods.items[ed->loaded_mod_index];
+                char save_lbl[96];
+                snprintf(save_lbl, sizeof(save_lbl), "Save Changes (LEVEL1-%zu)", ed->loaded_slot);
+                nk_layout_row_dynamic(ctx, 26, 1);
+                if (nk_button_label(ctx, save_lbl)) {
+                    if (write_episode_pod(ed, loaded->path, loaded, ed->loaded_slot)) {
+                        refresh_existing_mods(ed);
+                        set_status(ed, "Updated loaded level!");
+                    } else {
+                        set_status(ed, "Update failed!");
+                    }
                 }
             }
             nk_layout_row_dynamic(ctx, 24, 2);
@@ -2052,7 +2211,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                     nk_layout_row_dynamic(ctx, 28, 1);
                     snprintf(info, sizeof(info), "Save Level 1-%zu to Episode", next_slot);
                     if (nk_button_label(ctx, info)) {
-                        if (write_episode_pod(ed, sel->path, sel)) {
+                        if (write_episode_pod(ed, sel->path, sel, 0)) {
                             char msg[96];
                             snprintf(msg, sizeof(msg), "Added LEVEL1-%zu to episode!", next_slot);
                             refresh_existing_mods(ed);
@@ -2060,6 +2219,74 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
                         } else {
                             set_status(ed, "Failed to append level!");
                         }
+                    }
+                }
+            }
+        } else if (ed->mode == TV_EDITOR_MODE_LOAD) {
+            nk_layout_row_dynamic(ctx, 22, 2);
+            nk_label(ctx, "Custom Episodes (mods/):", NK_TEXT_LEFT);
+            if (nk_button_label(ctx, "Refresh")) refresh_existing_mods(ed);
+            if (ed->existing_mods.count == 0) {
+                nk_layout_row_dynamic(ctx, 22, 1);
+                nk_label(ctx, "No episodes found in mods/", NK_TEXT_LEFT);
+            } else {
+                if (ed->load_selected_mod >= (int)ed->existing_mods.count)
+                    ed->load_selected_mod = (int)ed->existing_mods.count - 1;
+                nk_layout_row_dynamic(ctx, 130, 1);
+                if (nk_group_begin(ctx, "LoadEpisodes", NK_WINDOW_BORDER)) {
+                    nk_layout_row_dynamic(ctx, 22, 1);
+                    for (size_t i = 0; i < ed->existing_mods.count; ++i) {
+                        const TvModEpisode *m = &ed->existing_mods.items[i];
+                        char label[160];
+                        snprintf(label, sizeof(label), "%s%s (%zu lvls)",
+                                 (int)i == ed->load_selected_mod ? "> " : "",
+                                 m->title[0] ? m->title : m->filename,
+                                 m->vox.entry_count);
+                        if (nk_button_label(ctx, label)) {
+                            ed->load_selected_mod = (int)i;
+                            ed->load_selected_level = 0;
+                        }
+                    }
+                    nk_group_end(ctx);
+                }
+                const TvModEpisode *sel = &ed->existing_mods.items[ed->load_selected_mod];
+                if (ed->load_selected_level >= (int)sel->vox.entry_count)
+                    ed->load_selected_level = sel->vox.entry_count > 0 ? (int)sel->vox.entry_count - 1 : 0;
+                nk_layout_row_dynamic(ctx, 20, 1);
+                nk_label(ctx, "Levels in Episode:", NK_TEXT_LEFT);
+                nk_layout_row_dynamic(ctx, 120, 1);
+                if (nk_group_begin(ctx, "LoadLevels", NK_WINDOW_BORDER)) {
+                    nk_layout_row_dynamic(ctx, 22, 1);
+                    for (size_t i = 0; i < sel->vox.entry_count; ++i) {
+                        const TvVoxEntry *ve = &sel->vox.entries[i];
+                        char label[128];
+                        snprintf(label, sizeof(label), "%s%u-%u: %s",
+                                 (int)i == ed->load_selected_level ? "> " : "",
+                                 ve->episode, ve->sector, ve->level_name);
+                        if (nk_button_label(ctx, label))
+                            ed->load_selected_level = (int)i;
+                    }
+                    nk_group_end(ctx);
+                }
+                if (sel->vox.entry_count > 0) {
+                    const TvVoxEntry *ve = &sel->vox.entries[ed->load_selected_level];
+                    nk_layout_row_dynamic(ctx, 28, 1);
+                    if (nk_button_label(ctx, "Load Selected Level")) {
+                        SDL_strlcpy(ed->requested_mod_path, sel->path, sizeof(ed->requested_mod_path));
+                        SDL_strlcpy(ed->requested_mod_level, ve->level_name, sizeof(ed->requested_mod_level));
+                        SDL_strlcpy(ed->episode_title,
+                                    sel->title[0] ? sel->title : sel->vox.title,
+                                    sizeof(ed->episode_title));
+                        SDL_strlcpy(ed->mod_filename, sel->filename, sizeof(ed->mod_filename));
+                        size_t flen = strlen(ed->mod_filename);
+                        if (flen > 4 && SDL_strcasecmp(ed->mod_filename + flen - 4, ".pod") == 0)
+                            ed->mod_filename[flen - 4] = '\0';
+                        ed->loaded_mod_index = ed->load_selected_mod;
+                        ed->selected_mod = ed->load_selected_mod;
+                        ed->loaded_slot = (size_t)ed->load_selected_level + 1;
+                        ed->loading_custom = 1;
+                        ed->pending_action = TV_EDITOR_LOAD_MOD;
+                        set_status(ed, "Loading custom level...");
                     }
                 }
             }
@@ -2080,7 +2307,12 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
 
         nk_layout_row_dynamic(ctx, 28, 2);
         if (nk_button_label(ctx, "Playtest")) ed->pending_action = TV_EDITOR_PLAYTEST;
-        if (nk_button_label(ctx, "Exit Editor")) ed->pending_action = TV_EDITOR_EXIT;
+        if (nk_button_label(ctx, "Exit Editor")) {
+            ed->placing_tunnel = 0;
+            ed->placing_dun = 0;
+            ed->loading_custom = 0;
+            ed->pending_action = TV_EDITOR_EXIT;
+        }
     }
     nk_end(ctx);
 
@@ -2102,4 +2334,30 @@ const char *tv_editor_requested_theme_level(const TvEditor *ed)
 const TvTunnelPortals *tv_editor_tunnels(const TvEditor *ed)
 {
     return ed ? &ed->tunnels : NULL;
+}
+
+const char *tv_editor_requested_mod_path(const TvEditor *ed)
+{
+    return ed ? ed->requested_mod_path : "";
+}
+
+const char *tv_editor_requested_mod_level(const TvEditor *ed)
+{
+    return ed ? ed->requested_mod_level : "LEVEL1-1.LVL";
+}
+
+int tv_editor_has_loaded_mod(const TvEditor *ed)
+{
+    return ed ? ed->custom_mod_loaded : 0;
+}
+
+void tv_editor_bind_tunnels(TvEditor *ed, const TvTunnelPortals *portals)
+{
+    if (!ed) return;
+    tv_tunnel_portals_free(&ed->tunnels);
+    if (!portals || portals->count == 0 || !portals->portals) return;
+    ed->tunnels.portals = calloc(portals->count, sizeof(*ed->tunnels.portals));
+    if (!ed->tunnels.portals) return;
+    memcpy(ed->tunnels.portals, portals->portals, portals->count * sizeof(*ed->tunnels.portals));
+    ed->tunnels.count = portals->count;
 }

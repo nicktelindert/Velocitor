@@ -16,7 +16,8 @@ typedef enum {
     TV_EDITOR_MODE_TEXTURE,
     TV_EDITOR_MODE_ENTITIES,
     TV_EDITOR_MODE_TARGETS,
-    TV_EDITOR_MODE_EPISODE
+    TV_EDITOR_MODE_EPISODE,
+    TV_EDITOR_MODE_LOAD
 } TvEditorMode;
 
 typedef enum {
@@ -31,7 +32,8 @@ typedef enum {
     TV_EDITOR_PLAYTEST,
     TV_EDITOR_EXIT,
     TV_EDITOR_SWITCH_THEME,
-    TV_EDITOR_REBUILD_ATLAS
+    TV_EDITOR_REBUILD_ATLAS,
+    TV_EDITOR_LOAD_MOD
 } TvEditorAction;
 
 TvEditor *tv_editor_create(SDL_Window *window, SDL_Renderer *renderer,
@@ -56,7 +58,11 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer);
 
 const TvFlightCamera *tv_editor_camera(const TvEditor *ed);
 const char *tv_editor_requested_theme_level(const TvEditor *ed);
+const char *tv_editor_requested_mod_path(const TvEditor *ed);
+const char *tv_editor_requested_mod_level(const TvEditor *ed);
 const TvTunnelPortals *tv_editor_tunnels(const TvEditor *ed);
+void tv_editor_bind_tunnels(TvEditor *ed, const TvTunnelPortals *portals);
+int tv_editor_has_loaded_mod(const TvEditor *ed);
 int tv_editor_build_empty_tunnel(const TvEditor *ed, size_t index, TvTunnel *out_tunnel);
 
 /* Writes a native Terminal Velocity .pod archive containing the current
