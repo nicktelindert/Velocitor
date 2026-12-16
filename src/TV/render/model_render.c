@@ -15,6 +15,18 @@ enum { WIDTH = 1024, HEIGHT = 768 };
 
 static char model_cache_level[64];
 static int model_cache_ai;
+static int model_skip_pbr;
+static int model_load_all;
+
+void tv_model_scene_set_skip_pbr(int skip)
+{
+    model_skip_pbr = skip ? 1 : 0;
+}
+
+void tv_model_scene_set_load_all(int enable)
+{
+    model_load_all = enable ? 1 : 0;
+}
 
 void tv_model_scene_set_cache_context(const char *level_name, int ai_textures)
 {
@@ -550,7 +562,7 @@ SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *reso
     }
     if (texture) {
         const char *pbr_env = getenv("TV_AI_PBR");
-        if (!(pbr_env && !strcmp(pbr_env, "0"))) {
+        if (!model_skip_pbr && !(pbr_env && !strcmp(pbr_env, "0"))) {
             SDL_GPUDevice *dev = NULL, *tmp_dev = NULL;
             SDL_GPUTexture *n_tex = load_or_gen_model_pbr(renderer, resource, ai_mode, cell, masked,
                                                           &albedo_surf, &albedo_bc7, TV_AI_PBR_NORMAL, &tmp_dev);
@@ -1096,7 +1108,7 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
     }
 
     const char *pbr_env = getenv("TV_AI_PBR");
-    if (!(pbr_env && !strcmp(pbr_env, "0"))) {
+    if (!model_skip_pbr && !(pbr_env && !strcmp(pbr_env, "0"))) {
         static const char *const kModelPbrStageNames[TV_AI_PBR_COUNT] = {
             "GENERATING MODEL NORMAL MAPS",
             "GENERATING MODEL ROUGHNESS MAPS",
@@ -1335,9 +1347,11 @@ TvModelScene *tv_model_scene_create(const char *path, SDL_Renderer *renderer,
         if (model_progress_fn)
             model_progress_fn("LOADING 3D MODELS", (int)(i + 1), (int)scene->model_count,
                               model_progress_userdata);
-        for (used = 0; used < objects->object_count; ++used)
-            if ((size_t)objects->objects[used].definition == i) break;
-        if (used == objects->object_count) continue;
+        if (!model_load_all) {
+            for (used = 0; used < objects->object_count; ++used)
+                if ((size_t)objects->objects[used].definition == i) break;
+            if (used == objects->object_count) continue;
+        }
         if (!tv_model_load(path, &pod, objects->definitions[i].model, model)) goto fail;
         scene->radii[i] = model_radius(model);
         model->object_logic = objects->definitions[i].logic;

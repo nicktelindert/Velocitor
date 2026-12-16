@@ -713,8 +713,8 @@ static int render_size(int width, int height, int vulkan, const char *output)
         key(&f, SDLK_SPACE);
     }
     f.screen = TV_FRONT_MAIN;
-    for (i = 0; i < 5; ++i) {
-        SDL_FRect b = tv_frontend_button(width, height, i, 5);
+    for (i = 0; i < 6; ++i) {
+        SDL_FRect b = tv_frontend_button(width, height, i, 6);
         SDL_Event e;
         SDL_zero(e);
         e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;

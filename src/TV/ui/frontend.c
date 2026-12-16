@@ -364,11 +364,15 @@ static int hidden_planet_unlocked(const TvFrontend *f)
 static int item_count(const TvFrontend *f)
 {
     switch (f->screen) {
-    case TV_FRONT_MAIN: return 5;
+    case TV_FRONT_MAIN: return 6;
     case TV_FRONT_PLAY: return (f->has_game ? 5 : 3) + (f->test_campaign != NULL);
     case TV_FRONT_SAVE: case TV_FRONT_LOAD: return TV_SAVE_SLOTS;
     case TV_FRONT_GAME_OVER: return 2;
-    case TV_FRONT_EPISODES: return hidden_planet_unlocked(f) ? 4 : 3;
+    case TV_FRONT_EPISODES: return (hidden_planet_unlocked(f) ? 4 : 3) + 1;
+    case TV_FRONT_CUSTOM_EPISODES:
+        return (f->mods && f->mods->count > 0)
+            ? (int)(f->mods->count < 60 ? f->mods->count : 60) + 1
+            : 2;
     case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
@@ -390,7 +394,7 @@ void tv_menu_line_geometry(int count, float *gap, float *scale)
 {
     const float line = FONT_HEIGHT + 2;
     *scale = 1;
-    *gap = 23;
+    *gap = count == 6 ? 20 : 23;
     if (count > 6) {
         *scale = 140.f / ((count - 1) * (line + 2) + line);
         *gap = (line + 2) * *scale;
@@ -406,8 +410,8 @@ static SDL_FRect original_button(int width, int height, int index, int count)
     float gap, text_scale, box_h, box_y, line_y;
     tv_menu_line_geometry(count, &gap, &text_scale);
     box_h = 28.0f + 4.0f + (count - 1) * gap + (FONT_HEIGHT + 2) * text_scale + 4.0f;
-    if (box_h > 182.0f) box_h = 182.0f;
-    box_y = (188.0f - box_h) * 0.5f;
+    if (box_h > 176.0f) box_h = 176.0f;
+    box_y = (178.0f - box_h) * 0.5f;
     if (box_y < 4.0f) box_y = 4.0f;
     line_y = box_y + 28.0f + 4.0f;
     return (SDL_FRect){20 * scale, (offset + line_y + index * gap) * scale,
@@ -458,11 +462,32 @@ static void change_level(TvFrontend *f, int direction)
 static TvFrontendAction choose(TvFrontend *f)
 {
     switch (f->screen) {
-    case TV_FRONT_EPISODES:
+    case TV_FRONT_EPISODES: {
+        int custom_idx = hidden_planet_unlocked(f) ? 4 : 3;
+        if (f->selection == custom_idx) {
+            screen(f, TV_FRONT_CUSTOM_EPISODES);
+            break;
+        }
+        f->draft.is_custom = 0;
         f->draft.episode = (size_t)f->selection;
         screen(f, TV_FRONT_DIFFICULTY);
         f->selection = 1;
         break;
+    }
+    case TV_FRONT_CUSTOM_EPISODES: {
+        int has_mods = f->mods && f->mods->count > 0;
+        int back_idx = has_mods ? (int)(f->mods->count < 60 ? f->mods->count : 60) : 1;
+        if (!has_mods || f->selection >= back_idx) {
+            screen(f, TV_FRONT_EPISODES);
+            f->selection = hidden_planet_unlocked(f) ? 4 : 3;
+            break;
+        }
+        f->draft.is_custom = 1;
+        f->draft.custom_mod_index = (size_t)f->selection;
+        screen(f, TV_FRONT_DIFFICULTY);
+        f->selection = 1;
+        break;
+    }
     case TV_FRONT_DIFFICULTY:
         f->draft.difficulty = difficulties[f->selection];
         screen(f, TV_FRONT_PILOT);
@@ -495,7 +520,11 @@ static TvFrontendAction choose(TvFrontend *f)
         break;
     case TV_FRONT_MAIN: {
         static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
-            TV_FRONT_HELP, TV_FRONT_SCORES, TV_FRONT_QUIT};
+            TV_FRONT_HELP, TV_FRONT_SCORES, TV_FRONT_FLIGHT, TV_FRONT_QUIT};
+        if (f->selection == 4) {
+            screen(f, TV_FRONT_FLIGHT);
+            return TV_FRONT_EDITOR;
+        }
         if (pages[f->selection] == TV_FRONT_HELP) {
             f->help_page = 0;
             screen(f, TV_FRONT_HELP);
@@ -652,8 +681,19 @@ static TvFrontendAction escape(TvFrontend *f)
 {
     switch (f->screen) {
     case TV_FRONT_EPISODES: screen(f, TV_FRONT_PLAY); break;
+    case TV_FRONT_CUSTOM_EPISODES:
+        screen(f, TV_FRONT_EPISODES);
+        f->selection = hidden_planet_unlocked(f) ? 4 : 3;
+        break;
     case TV_FRONT_DIFFICULTY:
-        screen(f, TV_FRONT_EPISODES); f->selection = (int)f->draft.episode; break;
+        if (f->draft.is_custom) {
+            screen(f, TV_FRONT_CUSTOM_EPISODES);
+            f->selection = (int)f->draft.custom_mod_index;
+        } else {
+            screen(f, TV_FRONT_EPISODES);
+            f->selection = (int)f->draft.episode;
+        }
+        break;
     case TV_FRONT_PILOT:
         screen(f, TV_FRONT_DIFFICULTY);
         for (int i = 0; i < 4; ++i) if (difficulties[i] == f->draft.difficulty) f->selection = i;

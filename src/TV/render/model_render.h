@@ -13,6 +13,8 @@ typedef struct TvModelScene TvModelScene;
 /* Sets the active level name and AI texture mode for BC7 + SPAN PBR caching
    of 3D model and tunnel textures loaded by subsequent calls. */
 void tv_model_scene_set_cache_context(const char *level_name, int ai_textures);
+void tv_model_scene_set_skip_pbr(int skip);
+void tv_model_scene_set_load_all(int enable);
 /* Builds a cached BC7 + SPAN PBR SDL_Texture (or NULL on non-BC7/software
    renderers) for a square 64x64 or 256x256 indexed resource. */
 SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *resource,

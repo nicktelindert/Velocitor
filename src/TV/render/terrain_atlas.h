@@ -38,6 +38,7 @@ int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *ren
                      TvTerrain *terrain, int ai_textures, SDL_Texture **sky);
 int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer,
                 TvTerrain *terrain, SDL_Texture **sky);
+void tv_terrain_atlas_set_skip_pbr(int skip);
 
 /* --- The AI batch strip layout (bug list) -------------------------------
    The AI texture mode upscales an atlas row's cells in batches: the

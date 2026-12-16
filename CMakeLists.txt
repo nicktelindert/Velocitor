@@ -122,7 +122,7 @@ target_link_libraries(tvdata PUBLIC PkgConfig::SDL3 ${TV_LIBM})
 add_library(engine_pickups src/engine/world/pickup.c)
 target_include_directories(engine_pickups PUBLIC ${ENGINE_INCLUDE_DIRS})
 target_link_libraries(engine_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
-add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
+add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/mods.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
     src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c src/TV/ui/controls.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
@@ -213,15 +213,17 @@ set(VELOCITOR_SOURCES
     src/TV/ui/credits.c
     src/TV/ui/hud.c
     src/TV/ui/notice.c
-    src/engine/video/movie.c)
+    src/engine/video/movie.c
+    src/editor/nk_sdl3.c
+    src/editor/editor.c)
 add_executable(velocitor ${VELOCITOR_SOURCES})
-target_include_directories(velocitor PRIVATE src/app)
+target_include_directories(velocitor PRIVATE src/app src/editor)
 target_link_libraries(velocitor PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
 target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gameplay/test_pilot_frontend.c src/TV/render/test_recording.c)
-target_include_directories(velocitor_check PRIVATE src/app)
+target_include_directories(velocitor_check PRIVATE src/app src/editor)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"

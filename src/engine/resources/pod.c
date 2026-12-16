@@ -9,13 +9,43 @@
 #define POD_HEADER_SIZE 84
 #define POD_RECORD_SIZE 40
 
+static char pod_overlay_path[512];
+
+static int ascii_strcasecmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return (int)ca - (int)cb;
+    }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+int tv_pod_set_overlay(const char *path)
+{
+    if (!path || !path[0]) {
+        pod_overlay_path[0] = '\0';
+        return 1;
+    }
+    if (strlen(path) >= sizeof(pod_overlay_path)) return 0;
+    snprintf(pod_overlay_path, sizeof(pod_overlay_path), "%s", path);
+    return 1;
+}
+
+const char *tv_pod_get_overlay(void)
+{
+    return pod_overlay_path[0] ? pod_overlay_path : NULL;
+}
+
 static uint32_t read_u32_le(const unsigned char *data)
 {
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8)
         | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
-int tv_pod_read(const char *path, TvPod *pod)
+int tv_pod_read_raw(const char *path, TvPod *pod)
 {
     unsigned char header[POD_HEADER_SIZE], record[POD_RECORD_SIZE];
     FILE *file;
@@ -63,12 +93,50 @@ fail:
     return 0;
 }
 
+int tv_pod_read(const char *path, TvPod *pod)
+{
+    TvPod overlay = {0};
+    size_t i;
+    if (!tv_pod_read_raw(path, pod)) return 0;
+    if (!pod_overlay_path[0] || strcmp(path, pod_overlay_path) == 0) return 1;
+    if (!tv_pod_read_raw(pod_overlay_path, &overlay)) return 1;
+    for (i = 0; i < overlay.entry_count; ++i) {
+        const TvPodEntry *src = &overlay.entries[i];
+        size_t j;
+        int replaced = 0;
+        for (j = 0; j < pod->entry_count; ++j) {
+            if (ascii_strcasecmp(pod->entries[j].name, src->name) == 0) {
+                pod->entries[j].size = src->size;
+                pod->entries[j].offset = src->offset;
+                pod->entries[j].source_index = 1;
+                replaced = 1;
+                break;
+            }
+        }
+        if (!replaced) {
+            TvPodEntry *grown = realloc(pod->entries,
+                                        (pod->entry_count + 1) * sizeof(*grown));
+            if (!grown) {
+                tv_pod_free(&overlay);
+                tv_pod_free(pod);
+                return 0;
+            }
+            pod->entries = grown;
+            pod->entries[pod->entry_count] = *src;
+            pod->entries[pod->entry_count].source_index = 1;
+            ++pod->entry_count;
+        }
+    }
+    tv_pod_free(&overlay);
+    return 1;
+}
+
 const TvPodEntry *tv_pod_find(const TvPod *pod, const char *name)
 {
     size_t i;
     if (pod == NULL || name == NULL) return NULL;
     for (i = 0; i < pod->entry_count; ++i) {
-        if (strcmp(pod->entries[i].name, name) == 0) return &pod->entries[i];
+        if (ascii_strcasecmp(pod->entries[i].name, name) == 0) return &pod->entries[i];
     }
     return NULL;
 }
@@ -76,14 +144,17 @@ const TvPodEntry *tv_pod_find(const TvPod *pod, const char *name)
 int tv_pod_read_entry(const char *path, const TvPodEntry *entry,
                       unsigned char *buffer, size_t buffer_size)
 {
+    const char *src_path = path;
     FILE *file;
     int ok;
     if (path == NULL || entry == NULL || buffer == NULL || buffer_size < entry->size)
         return 0;
+    if (entry->source_index == 1 && pod_overlay_path[0])
+        src_path = pod_overlay_path;
 #if LONG_MAX < UINT32_MAX
     if (entry->offset > LONG_MAX) return 0;
 #endif
-    file = tv_open_file(path, "rb");
+    file = tv_open_file(src_path, "rb");
     if (file == NULL) return 0;
     ok = fseek(file, (long)entry->offset, SEEK_SET) == 0
         && fread(buffer, 1, entry->size, file) == entry->size;

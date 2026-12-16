@@ -23,6 +23,12 @@ enum { TV_ATLAS_MAX_BUDGET = 8192 };
 static float terrain_atlas_cell = TV_TILE_SIZE;
 static TvTerrainProgressFn atlas_progress_fn;
 static void *atlas_progress_userdata;
+static int atlas_skip_pbr;
+
+void tv_terrain_atlas_set_skip_pbr(int skip)
+{
+    atlas_skip_pbr = skip ? 1 : 0;
+}
 
 void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata)
 {
@@ -878,7 +884,7 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
         /* Optional SPAN PBR 2D arrays (normal, roughness, height), cached per
            tile under `orig_` or `up_` prefixes. Missing models leave their
            array NULL so the shader falls back to neutral defaults. */
-        {
+        if (!atlas_skip_pbr) {
             SDL_Surface **decoded = (SDL_Surface **)calloc(terrain->texture_count, sizeof(*decoded));
             if (decoded) {
                 atlas->normal_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,

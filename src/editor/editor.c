@@ -1,0 +1,1164 @@
+#include "editor.h"
+#include "nk_sdl3.h"
+#include "tv_data.h"
+
+#include <math.h>
+#include <png.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { EDITOR_UNDO_MAX = 16, TV_TERRAIN_SIZE = 256, MAX_CUSTOM_TEX = 64 };
+
+extern int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain,
+                                 const TvTerrainAtlas *atlas);
+
+typedef struct {
+    unsigned char heights[TV_TERRAIN_SIZE * TV_TERRAIN_SIZE];
+    unsigned char tiles[TV_TERRAIN_SIZE * TV_TERRAIN_SIZE];
+} TerrainSnapshot;
+
+typedef struct {
+    char name[33];
+    char label[64];
+    unsigned char pixels[4096];
+} CustomTexEntry;
+
+typedef struct {
+    const char *label;
+    const char *base_level;
+} ThemePreset;
+
+static const ThemePreset kThemes[] = {
+    {"Arctic",   "ARTIC.LVL"},
+    {"Lava",     "LAVA.LVL"},
+    {"Desert",   "DESERT.LVL"},
+    {"Canyon",   "CANYON.LVL"},
+    {"Alien",    "ALIEN.LVL"},
+    {"Asteroid", "ASTROID.LVL"}
+};
+
+struct TvEditor {
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    TvNkSdl3 *nk;
+    char pod_path[512];
+    char mods_dir[512];
+    char active_level[64];
+
+    TvTerrain *terrain;
+    const TvTerrainAtlas *atlas;
+    TvGpuScene *gpu_scene;
+    TvObjects *objects;
+    TvMission *mission;
+
+    TvEditorMode mode;
+    TvSculptTool sculpt_tool;
+    int brush_radius;
+    int brush_strength;
+    int flatten_target;
+    int selected_texture;
+    int selected_def;
+    int selected_wp_type;
+    int theme_index;
+    int pending_theme_switch;
+
+    char episode_title[64];
+    char mod_filename[64];
+    char briefing_text[512];
+    char status_msg[128];
+    double status_timer;
+
+    TvFlightCamera camera;
+    int look_dragging;
+    int paint_dragging;
+    int paint_button;
+    int last_mouse_x, last_mouse_y;
+    int has_hit;
+    int hit_tx, hit_tz;
+
+    int move_fwd, move_back, move_left, move_right, move_up, move_down, move_fast;
+
+    TerrainSnapshot *undo_stack[EDITOR_UNDO_MAX];
+    int undo_count;
+    int undo_pos;
+    int stroke_dirty;
+
+    CustomTexEntry custom_tex[MAX_CUSTOM_TEX];
+    int custom_tex_count;
+    int initialized_flat;
+    double drag_timer;
+
+    TvEditorAction pending_action;
+};
+
+static void set_status(TvEditor *ed, const char *msg)
+{
+    SDL_strlcpy(ed->status_msg, msg, sizeof(ed->status_msg));
+    ed->status_timer = 4.0;
+}
+
+static void push_undo(TvEditor *ed)
+{
+    TerrainSnapshot *snap;
+    if (!ed || !ed->terrain) return;
+    while (ed->undo_count > ed->undo_pos) {
+        free(ed->undo_stack[--ed->undo_count]);
+        ed->undo_stack[ed->undo_count] = NULL;
+    }
+    if (ed->undo_count == EDITOR_UNDO_MAX) {
+        free(ed->undo_stack[0]);
+        memmove(&ed->undo_stack[0], &ed->undo_stack[1],
+                (EDITOR_UNDO_MAX - 1) * sizeof(ed->undo_stack[0]));
+        --ed->undo_count;
+        --ed->undo_pos;
+    }
+    snap = malloc(sizeof(*snap));
+    if (!snap) return;
+    memcpy(snap->heights, ed->terrain->heights, sizeof(snap->heights));
+    memcpy(snap->tiles, ed->terrain->tiles, sizeof(snap->tiles));
+    ed->undo_stack[ed->undo_count++] = snap;
+    ed->undo_pos = ed->undo_count;
+}
+
+static void sync_terrain_gpu(TvEditor *ed)
+{
+    if (!ed || !ed->terrain) return;
+    if (ed->terrain->smooth_enabled) {
+        free(ed->terrain->smooth_heights);
+        ed->terrain->smooth_heights = NULL;
+        tv_terrain_smooth(ed->terrain);
+    }
+    if (ed->gpu_scene && ed->atlas)
+        tv_upload_gpu_terrain(ed->gpu_scene, ed->terrain, ed->atlas);
+}
+
+static void apply_undo(TvEditor *ed)
+{
+    if (!ed || !ed->terrain || ed->undo_pos <= 1) return;
+    --ed->undo_pos;
+    const TerrainSnapshot *snap = ed->undo_stack[ed->undo_pos - 1];
+    memcpy(ed->terrain->heights, snap->heights, sizeof(snap->heights));
+    memcpy(ed->terrain->tiles, snap->tiles, sizeof(snap->tiles));
+    sync_terrain_gpu(ed);
+    set_status(ed, "Undo");
+}
+
+static void apply_redo(TvEditor *ed)
+{
+    if (!ed || !ed->terrain || ed->undo_pos >= ed->undo_count) return;
+    const TerrainSnapshot *snap = ed->undo_stack[ed->undo_pos++];
+    memcpy(ed->terrain->heights, snap->heights, sizeof(snap->heights));
+    memcpy(ed->terrain->tiles, snap->tiles, sizeof(snap->tiles));
+    sync_terrain_gpu(ed);
+    set_status(ed, "Redo");
+}
+
+static void clear_undo(TvEditor *ed)
+{
+    for (int i = 0; i < ed->undo_count; ++i) {
+        free(ed->undo_stack[i]);
+        ed->undo_stack[i] = NULL;
+    }
+    ed->undo_count = ed->undo_pos = 0;
+}
+
+TvEditor *tv_editor_create(SDL_Window *window, SDL_Renderer *renderer,
+                           const char *pod_path, const char *mods_dir)
+{
+    TvEditor *ed = calloc(1, sizeof(*ed));
+    if (!ed) return NULL;
+    ed->window = window;
+    ed->renderer = renderer;
+    ed->nk = tv_nk_sdl3_init(window, renderer);
+    if (!ed->nk) {
+        free(ed);
+        return NULL;
+    }
+    if (pod_path) SDL_strlcpy(ed->pod_path, pod_path, sizeof(ed->pod_path));
+    if (mods_dir) SDL_strlcpy(ed->mods_dir, mods_dir, sizeof(ed->mods_dir));
+    ed->brush_radius = 5;
+    ed->brush_strength = 8;
+    ed->flatten_target = 64;
+    SDL_strlcpy(ed->episode_title, "My Custom Episode", sizeof(ed->episode_title));
+    SDL_strlcpy(ed->mod_filename, "custom", sizeof(ed->mod_filename));
+    SDL_strlcpy(ed->briefing_text,
+                "DESTROY ALL TARGETS AND SECURE THE SECTOR.",
+                sizeof(ed->briefing_text));
+    ed->camera = (TvFlightCamera){.x = 128.0, .y = 18.0, .z = 128.0, .pitch = -0.45};
+    return ed;
+}
+
+void tv_editor_destroy(TvEditor *ed)
+{
+    if (!ed) return;
+    clear_undo(ed);
+    tv_nk_sdl3_shutdown(ed->nk);
+    free(ed);
+}
+
+static SDL_EnumerationResult SDLCALL load_custom_tex_cb(void *userdata, const char *dirname,
+                                                        const char *fname);
+
+static int load_textures_from_folder(TvEditor *ed, const char *folder, int replace_existing)
+{
+    size_t saved_count;
+    int saved_custom, added;
+    if (!ed || !ed->terrain || !folder || !folder[0]) return 0;
+    saved_count = ed->terrain->texture_count;
+    saved_custom = ed->custom_tex_count;
+    if (replace_existing) {
+        ed->terrain->texture_count = 0;
+        ed->custom_tex_count = 0;
+    }
+    added = 0;
+    {
+        int before = ed->custom_tex_count;
+        SDL_EnumerateDirectory(folder, load_custom_tex_cb, ed);
+        added = ed->custom_tex_count - before;
+    }
+    if (replace_existing && added == 0) {
+        ed->terrain->texture_count = saved_count;
+        ed->custom_tex_count = saved_custom;
+    }
+    return added;
+}
+
+static void reset_flat_terrain(TvEditor *ed)
+{
+    if (!ed || !ed->terrain) return;
+    memset(ed->terrain->heights, 64, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE);
+    memset(ed->terrain->tiles, 0, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE);
+    if (ed->objects) ed->objects->object_count = 0;
+    sync_terrain_gpu(ed);
+    clear_undo(ed);
+    push_undo(ed);
+    set_status(ed, "Flat terrain ready");
+}
+
+void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas *atlas,
+                          TvGpuScene *gpu_scene, TvObjects *objects, TvMission *mission,
+                          const char *level_name, int reset_camera)
+{
+    if (!ed) return;
+    ed->terrain = terrain;
+    ed->atlas = atlas;
+    ed->gpu_scene = gpu_scene;
+    ed->objects = objects;
+    ed->mission = mission;
+    if (level_name) SDL_strlcpy(ed->active_level, level_name, sizeof(ed->active_level));
+    if (reset_camera) {
+        clear_undo(ed);
+        push_undo(ed);
+        if (terrain) {
+            double gh = tv_terrain_height(terrain, 128.0, 128.0);
+            ed->camera.x = 128.0;
+            ed->camera.z = 128.0;
+            ed->camera.y = gh + 4.5;
+            if (gh < 5.5 && ed->camera.y > 8.5) ed->camera.y = 8.5;
+            ed->camera.pitch = -0.35;
+            ed->camera.near_clip = 0.05;
+        }
+        if (!ed->initialized_flat && terrain && atlas) {
+            ed->initialized_flat = 1;
+            reset_flat_terrain(ed);
+            if (terrain) {
+                ed->camera.y = tv_terrain_height(terrain, 128.0, 128.0) + 4.5;
+            }
+        }
+    }
+}
+
+void tv_editor_input_begin(TvEditor *ed)
+{
+    if (ed) tv_nk_sdl3_input_begin(ed->nk);
+}
+
+void tv_editor_input_end(TvEditor *ed)
+{
+    if (ed) tv_nk_sdl3_input_end(ed->nk);
+}
+
+static void mouse_to_drawable(const TvEditor *ed, int mx, int my,
+                              double *out_x, double *out_y)
+{
+    int ww = 0, wh = 0, rw = 0, rh = 0;
+    SDL_GetWindowSize(ed->window, &ww, &wh);
+    SDL_GetCurrentRenderOutputSize(ed->renderer, &rw, &rh);
+    if (ww > 0 && wh > 0 && rw > 0 && rh > 0) {
+        *out_x = (double)mx * ((double)rw / (double)ww);
+        *out_y = (double)my * ((double)rh / (double)wh);
+    } else {
+        *out_x = (double)mx;
+        *out_y = (double)my;
+    }
+}
+
+static int raycast_terrain(const TvEditor *ed, int mx, int my,
+                           int *out_tx, int *out_tz)
+{
+    TvFlightProjection view;
+    double sx, sy_px;
+    double right_d, up_d, forward_d;
+    double cy, sy, cp, sp;
+    double dx, dy, dz, len, prev_t;
+    if (!ed || !ed->terrain) return 0;
+    view = tv_flight_projection(&ed->camera);
+    if (view.width <= 0 || view.height <= 0 || view.focal <= 0) return 0;
+    mouse_to_drawable(ed, mx, my, &sx, &sy_px);
+
+    right_d = (sx - view.width * 0.5) / view.focal;
+    up_d = (view.height * 0.5 - sy_px) / view.focal;
+    forward_d = 1.0;
+
+    cy = cos(ed->camera.yaw); sy = sin(ed->camera.yaw);
+    cp = cos(ed->camera.pitch); sp = sin(ed->camera.pitch);
+    /* Inverse of flight.c camera basis:
+       forward_horiz = depth * cp - up * sp; dy = depth * sp + up * cp; */
+    {
+        double f_horiz = forward_d * cp - up_d * sp;
+        dy = forward_d * sp + up_d * cp;
+        dx = right_d * cy + f_horiz * sy;
+        dz = -right_d * sy + f_horiz * cy;
+    }
+    len = sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-6) return 0;
+    dx /= len; dy /= len; dz /= len;
+
+    prev_t = 0.0;
+    for (double t = 0.4; t <= 160.0; t += 0.4) {
+        double wx = ed->camera.x + dx * t;
+        double wy = ed->camera.y + dy * t;
+        double wz = ed->camera.z + dz * t;
+        double th = tv_terrain_height(ed->terrain, wx, wz);
+        if (wy <= th) {
+            double mid = 0.5 * (prev_t + t);
+            double hx = ed->camera.x + dx * mid;
+            double hz = ed->camera.z + dz * mid;
+            *out_tx = ((int)floor(hx)) & (TV_TERRAIN_SIZE - 1);
+            *out_tz = ((int)floor(hz)) & (TV_TERRAIN_SIZE - 1);
+            return 1;
+        }
+        prev_t = t;
+    }
+    return 0;
+}
+
+static void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
+{
+    if (!ed || !ed->terrain) return;
+    if (ed->mode == TV_EDITOR_MODE_TERRAIN) {
+        int r = ed->brush_radius;
+        int sum = 0, count = 0;
+        if (ed->sculpt_tool == TV_SCULPT_SMOOTH) {
+            for (int dz = -r; dz <= r; ++dz) {
+                for (int dx = -r; dx <= r; ++dx) {
+                    if (dx * dx + dz * dz > r * r) continue;
+                    int px = (tx + dx) & (TV_TERRAIN_SIZE - 1);
+                    int pz = (tz + dz) & (TV_TERRAIN_SIZE - 1);
+                    sum += ed->terrain->heights[pz * TV_TERRAIN_SIZE + px];
+                    ++count;
+                }
+            }
+        }
+        int avg = count > 0 ? sum / count : 0;
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dx = -r; dx <= r; ++dx) {
+                int d2 = dx * dx + dz * dz;
+                if (d2 > r * r) continue;
+                double falloff = 1.0 - sqrt((double)d2) / (double)(r + 1);
+                int px = (tx + dx) & (TV_TERRAIN_SIZE - 1);
+                int pz = (tz + dz) & (TV_TERRAIN_SIZE - 1);
+                unsigned char *h = &ed->terrain->heights[pz * TV_TERRAIN_SIZE + px];
+                int val = *h;
+                int delta = (int)llround((double)ed->brush_strength * falloff);
+                if (delta < 1) delta = 1;
+                if (ed->sculpt_tool == TV_SCULPT_RAISE) val += delta;
+                else if (ed->sculpt_tool == TV_SCULPT_LOWER) val -= delta;
+                else if (ed->sculpt_tool == TV_SCULPT_SMOOTH) val += (int)((avg - val) * 0.35 * falloff);
+                else if (ed->sculpt_tool == TV_SCULPT_FLATTEN) val = ed->flatten_target;
+                if (val < 0) val = 0;
+                if (val > 255) val = 255;
+                *h = (unsigned char)val;
+            }
+        }
+        ed->stroke_dirty = 1;
+        sync_terrain_gpu(ed);
+    } else if (ed->mode == TV_EDITOR_MODE_TEXTURE) {
+        int r = ed->brush_radius / 2;
+        unsigned char tile_idx = right_click ? 0 : (unsigned char)ed->selected_texture;
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx * dx + dz * dz > r * r + 1) continue;
+                int px = (tx + dx) & (TV_TERRAIN_SIZE - 1);
+                int pz = (tz + dz) & (TV_TERRAIN_SIZE - 1);
+                ed->terrain->tiles[pz * TV_TERRAIN_SIZE + px] = tile_idx;
+            }
+        }
+        ed->stroke_dirty = 1;
+        sync_terrain_gpu(ed);
+    }
+}
+
+static void place_entity_at(TvEditor *ed, int tx, int tz)
+{
+    if (!ed || !ed->objects || ed->selected_def < 0
+        || (size_t)ed->selected_def >= ed->objects->definition_count) return;
+    TvObject *grown = realloc(ed->objects->objects,
+                              (ed->objects->object_count + 1) * sizeof(*grown));
+    if (!grown) return;
+    ed->objects->objects = grown;
+    TvObject *obj = &ed->objects->objects[ed->objects->object_count++];
+    memset(obj, 0, sizeof(*obj));
+    obj->definition = (uint32_t)ed->selected_def;
+    obj->x = (int32_t)((tx + 0.5) * 1048576.0);
+    obj->z = (int32_t)((tz + 0.5) * 1048576.0);
+    obj->y = (int32_t)(tv_terrain_height(ed->terrain, tx + 0.5, tz + 0.5) * 32.0);
+    obj->strength = obj->initial_strength = 40;
+    {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Placed %s (%zu total)",
+                 ed->objects->definitions[obj->definition].model, ed->objects->object_count);
+        set_status(ed, msg);
+    }
+}
+
+int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
+{
+    struct nk_context *ctx;
+    int ui_hovered;
+    if (!ed || !ev) return 0;
+    ctx = tv_nk_sdl3_context(ed->nk);
+    ui_hovered = nk_window_is_any_hovered(ctx);
+
+    tv_nk_sdl3_handle_event(ed->nk, ev);
+
+    if (ev->type == SDL_EVENT_KEY_DOWN || ev->type == SDL_EVENT_KEY_UP) {
+        int down = (ev->type == SDL_EVENT_KEY_DOWN);
+        SDL_Keycode key = ev->key.key;
+        int ctrl = (ev->key.mod & SDL_KMOD_CTRL) != 0;
+        if (down && ctrl && key == SDLK_Z) { apply_undo(ed); return 1; }
+        if (down && ctrl && key == SDLK_Y) { apply_redo(ed); return 1; }
+        if (down && key == SDLK_ESCAPE) { ed->pending_action = TV_EDITOR_EXIT; return 1; }
+        if (!nk_item_is_any_active(ctx)) {
+            if (key == SDLK_W || key == SDLK_UP) ed->move_fwd = down;
+            else if (key == SDLK_S || key == SDLK_DOWN) ed->move_back = down;
+            else if (key == SDLK_A || key == SDLK_LEFT) ed->move_left = down;
+            else if (key == SDLK_D || key == SDLK_RIGHT) ed->move_right = down;
+            else if (key == SDLK_E || key == SDLK_SPACE) ed->move_up = down;
+            else if (key == SDLK_Q || key == SDLK_C) ed->move_down = down;
+            else if (key == SDLK_LSHIFT || key == SDLK_RSHIFT) ed->move_fast = down;
+        }
+        return 1;
+    }
+    if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        ed->last_mouse_x = (int)ev->button.x;
+        ed->last_mouse_y = (int)ev->button.y;
+        ed->has_hit = raycast_terrain(ed, ed->last_mouse_x, ed->last_mouse_y,
+                                      &ed->hit_tx, &ed->hit_tz);
+        if (ev->button.button == SDL_BUTTON_RIGHT && !ui_hovered) {
+            if (ed->mode == TV_EDITOR_MODE_TEXTURE && ed->has_hit) {
+                ed->paint_dragging = 1;
+                ed->paint_button = SDL_BUTTON_RIGHT;
+                ed->stroke_dirty = 0;
+                ed->drag_timer = 0.0;
+                apply_brush(ed, ed->hit_tx, ed->hit_tz, 1);
+            } else {
+                ed->look_dragging = 1;
+            }
+        } else if (ev->button.button == SDL_BUTTON_LEFT && !ui_hovered) {
+            if (ed->mode == TV_EDITOR_MODE_ENTITIES && ed->has_hit) {
+                place_entity_at(ed, ed->hit_tx, ed->hit_tz);
+            } else if (ed->has_hit) {
+                ed->paint_dragging = 1;
+                ed->paint_button = SDL_BUTTON_LEFT;
+                ed->stroke_dirty = 0;
+                ed->drag_timer = 0.0;
+                apply_brush(ed, ed->hit_tx, ed->hit_tz, 0);
+            }
+        }
+        return 1;
+    }
+    if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (ev->button.button == SDL_BUTTON_RIGHT) ed->look_dragging = 0;
+        if (ev->button.button == ed->paint_button) {
+            ed->paint_dragging = 0;
+            if (ed->stroke_dirty) {
+                push_undo(ed);
+                ed->stroke_dirty = 0;
+            }
+        }
+        return 1;
+    }
+    if (ev->type == SDL_EVENT_MOUSE_MOTION) {
+        int mx = (int)ev->motion.x, my = (int)ev->motion.y;
+        if (ed->look_dragging) {
+            ed->camera.yaw += (mx - ed->last_mouse_x) * 0.005;
+            ed->camera.pitch -= (my - ed->last_mouse_y) * 0.005;
+            if (ed->camera.pitch > 1.3) ed->camera.pitch = 1.3;
+            if (ed->camera.pitch < -1.3) ed->camera.pitch = -1.3;
+        }
+        ed->last_mouse_x = mx;
+        ed->last_mouse_y = my;
+        return 1;
+    }
+    if (ev->type == SDL_EVENT_MOUSE_WHEEL && !ui_hovered) {
+        double cy = cos(ed->camera.yaw), sy = sin(ed->camera.yaw);
+        double cp = cos(ed->camera.pitch), sp = sin(ed->camera.pitch);
+        double step = ev->wheel.y * 2.5;
+        ed->camera.x += sy * cp * step;
+        ed->camera.y += sp * step;
+        ed->camera.z += cy * cp * step;
+        if (ed->terrain) {
+            double min_y = tv_terrain_height(ed->terrain, ed->camera.x, ed->camera.z) + 0.4;
+            if (ed->camera.y < min_y) ed->camera.y = min_y;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+TvEditorAction tv_editor_step(TvEditor *ed, double dt, int width, int height)
+{
+    TvEditorAction action;
+    double speed;
+    double cy, sy, cp, sp;
+    if (!ed) return TV_EDITOR_NONE;
+    ed->camera.width = width;
+    ed->camera.height = height;
+    if (ed->camera.near_clip <= 0.0) ed->camera.near_clip = 0.05;
+    if (ed->status_timer > 0.0) {
+        ed->status_timer -= dt;
+        if (ed->status_timer < 0.0) ed->status_timer = 0.0;
+    }
+    speed = (ed->move_fast ? 54.0 : 20.0) * dt;
+    cy = cos(ed->camera.yaw);
+    sy = sin(ed->camera.yaw);
+    cp = cos(ed->camera.pitch);
+    sp = sin(ed->camera.pitch);
+    if (ed->move_fwd) {
+        ed->camera.x += sy * cp * speed;
+        ed->camera.y += sp * speed;
+        ed->camera.z += cy * cp * speed;
+    }
+    if (ed->move_back) {
+        ed->camera.x -= sy * cp * speed;
+        ed->camera.y -= sp * speed;
+        ed->camera.z -= cy * cp * speed;
+    }
+    if (ed->move_right) { ed->camera.x += cy * speed; ed->camera.z -= sy * speed; }
+    if (ed->move_left) { ed->camera.x -= cy * speed; ed->camera.z += sy * speed; }
+    if (ed->move_up) ed->camera.y += speed;
+    if (ed->move_down) ed->camera.y -= speed;
+    if (ed->terrain) {
+        double min_y = tv_terrain_height(ed->terrain, ed->camera.x, ed->camera.z) + 0.4;
+        if (ed->camera.y < min_y) ed->camera.y = min_y;
+    }
+
+    ed->has_hit = raycast_terrain(ed, ed->last_mouse_x, ed->last_mouse_y,
+                                  &ed->hit_tx, &ed->hit_tz);
+    if (ed->paint_dragging && ed->has_hit) {
+        ed->drag_timer += dt;
+        if (ed->drag_timer >= 0.04) {
+            ed->drag_timer = 0.0;
+            apply_brush(ed, ed->hit_tx, ed->hit_tz, ed->paint_button == SDL_BUTTON_RIGHT);
+        }
+    }
+
+    action = ed->pending_action;
+    ed->pending_action = TV_EDITOR_NONE;
+    return action;
+}
+
+static int project_world_point(const TvFlightCamera *cam, const TvFlightProjection *view,
+                               double wx, double wy, double wz, float *sx, float *sy)
+{
+    double dx = wx - cam->x;
+    double dz = wz - cam->z;
+    double dy = wy - cam->y;
+    double cy = cos(cam->yaw), s_y = sin(cam->yaw);
+    double cp = cos(cam->pitch), sp = sin(cam->pitch);
+    double right, forward, up, depth;
+    dx -= floor((dx + 128.0) / 256.0) * 256.0;
+    dz -= floor((dz + 128.0) / 256.0) * 256.0;
+    right = dx * cy - dz * s_y;
+    forward = dx * s_y + dz * cy;
+    up = dy * cp - forward * sp;
+    depth = dy * sp + forward * cp;
+    if (depth <= 0.05) return 0;
+    *sx = (float)(view->width * 0.5 + right * view->focal / depth);
+    *sy = (float)(view->height * 0.5 - up * view->focal / depth);
+    return 1;
+}
+
+void tv_editor_draw_overlay(const TvEditor *ed, SDL_Renderer *renderer,
+                            const TvFlightCamera *camera)
+{
+    TvFlightProjection view;
+    double cx, cz, radius;
+    enum { SEGMENTS = 32 };
+    float pts_x[SEGMENTS + 1], pts_y[SEGMENTS + 1];
+    int pts_ok[SEGMENTS + 1];
+    if (!ed || !ed->terrain || !ed->has_hit || !renderer || !camera) return;
+    view = tv_flight_projection(camera);
+    cx = ed->hit_tx + 0.5;
+    cz = ed->hit_tz + 0.5;
+    radius = ed->mode == TV_EDITOR_MODE_TERRAIN ? (double)ed->brush_radius
+           : ed->mode == TV_EDITOR_MODE_TEXTURE ? (double)(ed->brush_radius / 2) + 0.5
+           : 0.7;
+
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 255, 215, 64, 235);
+    for (int i = 0; i <= SEGMENTS; ++i) {
+        double a = (double)i * (6.283185307179586 / SEGMENTS);
+        double wx = cx + cos(a) * radius;
+        double wz = cz + sin(a) * radius;
+        double wy = tv_terrain_height(ed->terrain, wx, wz) + 0.04;
+        pts_ok[i] = project_world_point(camera, &view, wx, wy, wz, &pts_x[i], &pts_y[i]);
+    }
+    for (int i = 0; i < SEGMENTS; ++i) {
+        if (pts_ok[i] && pts_ok[i + 1])
+            SDL_RenderLine(renderer, pts_x[i], pts_y[i], pts_x[i + 1], pts_y[i + 1]);
+    }
+    /* Center crosshair on the targeted tile. */
+    {
+        double cy_h = tv_terrain_height(ed->terrain, cx, cz) + 0.05;
+        float x0, y0, x1, y1;
+        SDL_SetRenderDrawColor(renderer, 80, 240, 255, 240);
+        if (project_world_point(camera, &view, cx - 0.35, cy_h, cz, &x0, &y0)
+            && project_world_point(camera, &view, cx + 0.35, cy_h, cz, &x1, &y1))
+            SDL_RenderLine(renderer, x0, y0, x1, y1);
+        if (project_world_point(camera, &view, cx, cy_h, cz - 0.35, &x0, &y0)
+            && project_world_point(camera, &view, cx, cy_h, cz + 0.35, &x1, &y1))
+            SDL_RenderLine(renderer, x0, y0, x1, y1);
+    }
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+}
+
+static void write_u32_le(unsigned char *dst, uint32_t v)
+{
+    dst[0] = (unsigned char)(v & 0xffu);
+    dst[1] = (unsigned char)((v >> 8) & 0xffu);
+    dst[2] = (unsigned char)((v >> 16) & 0xffu);
+    dst[3] = (unsigned char)((v >> 24) & 0xffu);
+}
+
+typedef struct {
+    char name[33];
+    unsigned char *data;
+    size_t size;
+} PodWriteEntry;
+
+static int write_pod_archive(const char *out_path, const char *title,
+                             const PodWriteEntry *entries, size_t count)
+{
+    FILE *fp = fopen(out_path, "wb");
+    unsigned char header[84];
+    uint32_t offset = (uint32_t)(84 + count * 40);
+    if (!fp) return 0;
+    memset(header, 0, sizeof(header));
+    write_u32_le(header, (uint32_t)count);
+    SDL_strlcpy((char *)(header + 4), title ? title : "Custom Episode", 64);
+    if (fwrite(header, 1, sizeof(header), fp) != sizeof(header)) { fclose(fp); return 0; }
+    for (size_t i = 0; i < count; ++i) {
+        unsigned char rec[40];
+        memset(rec, 0, sizeof(rec));
+        SDL_strlcpy((char *)rec, entries[i].name, 32);
+        write_u32_le(rec + 32, (uint32_t)entries[i].size);
+        write_u32_le(rec + 36, offset);
+        if (fwrite(rec, 1, sizeof(rec), fp) != sizeof(rec)) { fclose(fp); return 0; }
+        offset += (uint32_t)entries[i].size;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (entries[i].size && fwrite(entries[i].data, 1, entries[i].size, fp) != entries[i].size) {
+            fclose(fp);
+            return 0;
+        }
+    }
+    return fclose(fp) == 0;
+}
+
+static unsigned char *read_raw_pod_resource(const char *pod_path, const char *res_name,
+                                             size_t *out_size)
+{
+    TvPod pod = {0};
+    const TvPodEntry *entry;
+    unsigned char *buf = NULL;
+    if (!pod_path || !pod_path[0] || !res_name) return NULL;
+    if (!tv_pod_read_raw(pod_path, &pod)) return NULL;
+    entry = tv_pod_find(&pod, res_name);
+    if (entry && entry->size > 0) {
+        buf = malloc(entry->size + 1);
+        if (buf && tv_pod_read_entry(pod_path, entry, buf, entry->size)) {
+            buf[entry->size] = '\0';
+            if (out_size) *out_size = entry->size;
+        } else {
+            free(buf);
+            buf = NULL;
+        }
+    }
+    tv_pod_free(&pod);
+    return buf;
+}
+
+static size_t split_text_lines(char *buf, char *lines[], size_t max_lines)
+{
+    size_t count = 0;
+    char *p = buf;
+    while (p && *p && count < max_lines) {
+        lines[count++] = p;
+        char *nl = strchr(p, '\n');
+        if (!nl) break;
+        *nl = '\0';
+        size_t len = strlen(p);
+        if (len > 0 && p[len - 1] == '\r') p[len - 1] = '\0';
+        p = nl + 1;
+    }
+    return count;
+}
+
+/* Finds the byte offset of the `object_count` line in a .DEF file (so we can
+   preserve all original definition blocks verbatim and replace only placements). */
+static size_t find_def_objects_offset(const char *def_text, size_t size)
+{
+    /* Walk lines skipping comments/blank lines using the exact structure of objects.c:
+       count, then `count` definitions, then `object_count`.
+       Simpler & exact: find the last block of N `8-int` placement lines at the end! */
+    const char *p = def_text;
+    const char *end = def_text + size;
+    const char *last_non_placement_end = def_text;
+    /* Scan backwards from end across lines that contain 7 commas (8 ints),
+       then one preceding integer count line. */
+    const char *line_end = end;
+    while (line_end > def_text) {
+        const char *ls = line_end;
+        while (ls > def_text && ls[-1] != '\n') --ls;
+        size_t llen = (size_t)(line_end - ls);
+        while (llen > 0 && (ls[llen - 1] == '\r' || ls[llen - 1] == '\n'
+                            || ls[llen - 1] == ' ' || ls[llen - 1] == '\t'))
+            --llen;
+        if (llen == 0) {
+            line_end = ls;
+            continue;
+        }
+        int commas = 0;
+        for (size_t i = 0; i < llen; ++i)
+            if (ls[i] == ',') ++commas;
+        if (commas == 7) {
+            line_end = ls;
+            continue;
+        }
+        /* This line should be the integer `object_count`. */
+        int all_digits = 1;
+        for (size_t i = 0; i < llen; ++i)
+            if (ls[i] < '0' || ls[i] > '9') { all_digits = 0; break; }
+        if (all_digits) {
+            last_non_placement_end = ls;
+        }
+        break;
+    }
+    return (size_t)(last_non_placement_end - p);
+}
+
+int tv_editor_write_pod(const TvEditor *ed, const char *out_path)
+{
+    PodWriteEntry files[10 + MAX_CUSTOM_TEX];
+    char custom_names[MAX_CUSTOM_TEX][33];
+    char vox_buf[256], lvl_buf[2048], tex_buf[8192], nav_buf[512];
+    char *def_buf = NULL;
+    unsigned char *base_lvl_raw = NULL, *base_def_raw = NULL;
+    size_t tex_pos = 0, file_count = 0, def_total = 0;
+    char theme_lvl_res[48], theme_def_name[64] = "";
+    int ok = 0;
+    if (!ed || !ed->terrain || !out_path || !out_path[0]) return 0;
+
+    snprintf(theme_lvl_res, sizeof(theme_lvl_res), "LEVELS\\%s",
+             ed->active_level[0] ? ed->active_level : "ARTIC.LVL");
+    base_lvl_raw = read_raw_pod_resource(ed->pod_path, theme_lvl_res, NULL);
+    if (base_lvl_raw) {
+        char *lines[64];
+        size_t nlines = split_text_lines((char *)base_lvl_raw, lines, 64);
+        size_t lpos = 0;
+        if (nlines > 12) SDL_strlcpy(theme_def_name, lines[12], sizeof(theme_def_name));
+        for (size_t i = 0; i < nlines && lpos + 96 < sizeof(lvl_buf); ++i) {
+            const char *val = lines[i];
+            if (i == 1) val = "BRIEF1-1.TXT";
+            else if (i == 2) val = "LEVEL1-1.RAW";
+            else if (i == 3) val = "LEVEL1-1.CLR";
+            else if (i == 5) val = "LEVEL1-1.TEX";
+            else if (i == 12) val = "LEVEL1-1.DEF";
+            else if (i == 13) val = "LEVEL1-1.NAV";
+            lpos += (size_t)snprintf(lvl_buf + lpos, sizeof(lvl_buf) - lpos, "%s\r\n", val);
+        }
+    } else {
+        snprintf(lvl_buf, sizeof(lvl_buf),
+                 "1\r\nBRIEF1-1.TXT\r\nLEVEL1-1.RAW\r\nLEVEL1-1.CLR\r\nARTIC.ACT\r\n"
+                 "LEVEL1-1.TEX\r\nARTIC.QKE\r\nARTIC.PUP\r\nARTIC.ANI\r\nARTIC.TDF\r\n"
+                 "NEWSKY.RAW\r\nSUNSET.ACT\r\nLEVEL1-1.DEF\r\nLEVEL1-1.NAV\r\nTAME.MOD\r\n"
+                 "ARTIC.FOG\r\nARTIC.LTE\r\n0,0,0\r\n32768\r\n0,0,0\r\n32768\r\n255\r\n");
+    }
+
+    snprintf(vox_buf, sizeof(vox_buf), "1\r\n%s\r\n1,1,LEVEL1-1.LVL\r\n", ed->episode_title);
+
+    tex_pos += (size_t)snprintf(tex_buf + tex_pos, sizeof(tex_buf) - tex_pos,
+                                "%u\r\n", (unsigned)ed->terrain->texture_count);
+    for (size_t i = 0; i < ed->terrain->texture_count && tex_pos + 64 < sizeof(tex_buf); ++i) {
+        const char *tname = ed->terrain->texture_names[i];
+        if (SDL_strncasecmp(tname, "ART\\", 4) == 0) tname += 4;
+        tex_pos += (size_t)snprintf(tex_buf + tex_pos, sizeof(tex_buf) - tex_pos,
+                                    "%s\r\n", tname);
+    }
+
+    snprintf(nav_buf, sizeof(nav_buf), "1\r\n6\r\n%d,%d,%d\r\nSTART\r\n0,0,0\r\n",
+             (int)(ed->camera.x * 1048576.0),
+             (int)(ed->camera.y * 32.0),
+             (int)(ed->camera.z * 1048576.0));
+
+    if (theme_def_name[0] && ed->objects) {
+        char def_res[80];
+        size_t def_size = 0;
+        snprintf(def_res, sizeof(def_res), "DATA\\%s", theme_def_name);
+        base_def_raw = read_raw_pod_resource(ed->pod_path, def_res, &def_size);
+        if (base_def_raw && def_size > 0) {
+            size_t hdr_len = find_def_objects_offset((const char *)base_def_raw, def_size);
+            size_t obj_cap = 64 + ed->objects->object_count * 96;
+            def_buf = malloc(hdr_len + obj_cap);
+            if (def_buf) {
+                memcpy(def_buf, base_def_raw, hdr_len);
+                def_total = hdr_len;
+                def_total += (size_t)snprintf(def_buf + def_total, obj_cap, "%zu\r\n",
+                                              ed->objects->object_count);
+                for (size_t i = 0; i < ed->objects->object_count; ++i) {
+                    const TvObject *o = &ed->objects->objects[i];
+                    def_total += (size_t)snprintf(def_buf + def_total,
+                                                  hdr_len + obj_cap - def_total,
+                                                  "%u,%d,%d,%d,%d,%d,%d,%d\r\n",
+                                                  o->definition, o->strength,
+                                                  o->x, o->y, o->z,
+                                                  o->pitch, o->roll, o->yaw);
+                }
+            }
+        }
+    }
+
+    files[file_count++] = (PodWriteEntry){"DATA\\CUSTOM.VOX", (unsigned char *)vox_buf, strlen(vox_buf)};
+    files[file_count++] = (PodWriteEntry){"DATA\\BRIEF1-1.TXT", (unsigned char *)ed->briefing_text, strlen(ed->briefing_text)};
+    files[file_count++] = (PodWriteEntry){"LEVELS\\LEVEL1-1.LVL", (unsigned char *)lvl_buf, strlen(lvl_buf)};
+    files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.RAW", ed->terrain->heights, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE};
+    files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.CLR", ed->terrain->tiles, TV_TERRAIN_SIZE * TV_TERRAIN_SIZE};
+    files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.TEX", (unsigned char *)tex_buf, tex_pos};
+    files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.NAV", (unsigned char *)nav_buf, strlen(nav_buf)};
+    if (def_buf && def_total > 0)
+        files[file_count++] = (PodWriteEntry){"DATA\\LEVEL1-1.DEF", (unsigned char *)def_buf, def_total};
+
+    /* Pack only user-supplied custom 64x64 textures (never original game assets). */
+    for (int i = 0; i < ed->custom_tex_count && i < MAX_CUSTOM_TEX; ++i) {
+        snprintf(custom_names[i], sizeof(custom_names[i]), "ART\\%s", ed->custom_tex[i].name);
+        SDL_strlcpy(files[file_count].name, custom_names[i], sizeof(files[file_count].name));
+        files[file_count].data = (unsigned char *)ed->custom_tex[i].pixels;
+        files[file_count].size = 4096;
+        ++file_count;
+    }
+
+    ok = write_pod_archive(out_path, ed->episode_title, files, file_count);
+    free(def_buf);
+    free(base_def_raw);
+    free(base_lvl_raw);
+    return ok;
+}
+
+static unsigned char quantize_rgb(const unsigned char palette[768],
+                                  unsigned char r, unsigned char g, unsigned char b)
+{
+    int best = 0;
+    int best_dist = 0x7fffffff;
+    for (int i = 0; i < 256; ++i) {
+        int dr = (int)r - (int)palette[i * 3 + 0];
+        int dg = (int)g - (int)palette[i * 3 + 1];
+        int db = (int)b - (int)palette[i * 3 + 2];
+        int dist = dr * dr + dg * dg + db * db;
+        if (dist < best_dist) {
+            best_dist = dist;
+            best = i;
+        }
+    }
+    return (unsigned char)best;
+}
+
+static SDL_Surface *load_png_file(const char *path)
+{
+    png_image img;
+    memset(&img, 0, sizeof(img));
+    img.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_file(&img, path)) return NULL;
+    img.format = PNG_FORMAT_RGBA;
+    SDL_Surface *surf = SDL_CreateSurface((int)img.width, (int)img.height, SDL_PIXELFORMAT_RGBA32);
+    if (!surf) {
+        png_image_free(&img);
+        return NULL;
+    }
+    if (!png_image_finish_read(&img, NULL, surf->pixels, surf->pitch, NULL)) {
+        SDL_DestroySurface(surf);
+        return NULL;
+    }
+    return surf;
+}
+
+static int ends_with_ci_ed(const char *s, const char *suf)
+{
+    size_t sl = strlen(s), sufl = strlen(suf);
+    return sl >= sufl && SDL_strcasecmp(s + sl - sufl, suf) == 0;
+}
+
+static SDL_EnumerationResult SDLCALL load_custom_tex_cb(void *userdata, const char *dirname,
+                                                        const char *fname)
+{
+    TvEditor *ed = (TvEditor *)userdata;
+    char full[640];
+    SDL_Surface *surf = NULL;
+    if (!ed || !ed->terrain || !fname || ed->custom_tex_count >= MAX_CUSTOM_TEX)
+        return SDL_ENUM_CONTINUE;
+    if (ed->terrain->texture_count >= TV_MAX_TEXTURES) return SDL_ENUM_SUCCESS;
+    snprintf(full, sizeof(full), "%s/%s", dirname, fname);
+    if (ends_with_ci_ed(fname, ".png"))
+        surf = load_png_file(full);
+    else if (ends_with_ci_ed(fname, ".bmp"))
+        surf = SDL_LoadBMP(full);
+    else
+        return SDL_ENUM_CONTINUE;
+    if (!surf) return SDL_ENUM_CONTINUE;
+
+    SDL_Surface *scaled = (surf->w == 64 && surf->h == 64 && surf->format == SDL_PIXELFORMAT_RGBA32)
+        ? surf : SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+    if (scaled != surf) {
+        SDL_Surface *rgba = SDL_ConvertSurface(surf, SDL_PIXELFORMAT_RGBA32);
+        SDL_DestroySurface(surf);
+        if (!rgba || !SDL_BlitSurfaceScaled(rgba, NULL, scaled, NULL, SDL_SCALEMODE_LINEAR)) {
+            SDL_DestroySurface(rgba);
+            SDL_DestroySurface(scaled);
+            return SDL_ENUM_CONTINUE;
+        }
+        SDL_DestroySurface(rgba);
+    }
+
+    size_t slot = ed->terrain->texture_count;
+    unsigned char *grown = realloc(ed->terrain->textures, (slot + 1) * 4096);
+    if (!grown) {
+        SDL_DestroySurface(scaled);
+        return SDL_ENUM_FAILURE;
+    }
+    ed->terrain->textures = grown;
+    CustomTexEntry *ce = &ed->custom_tex[ed->custom_tex_count];
+    snprintf(ce->name, sizeof(ce->name), "CUST%02d.RAW", ed->custom_tex_count);
+    SDL_strlcpy(ce->label, fname, sizeof(ce->label));
+    for (int y = 0; y < 64; ++y) {
+        const unsigned char *row = (const unsigned char *)scaled->pixels + (size_t)y * scaled->pitch;
+        for (int x = 0; x < 64; ++x) {
+            unsigned char idx = quantize_rgb(ed->terrain->palette,
+                                             row[x * 4 + 0], row[x * 4 + 1], row[x * 4 + 2]);
+            ce->pixels[y * 64 + x] = idx;
+            ed->terrain->textures[slot * 4096 + y * 64 + x] = idx;
+        }
+    }
+    SDL_DestroySurface(scaled);
+    SDL_strlcpy(ed->terrain->texture_names[slot], ce->name,
+                sizeof(ed->terrain->texture_names[slot]));
+    ed->terrain->texture_count = slot + 1;
+    ed->selected_texture = (int)slot;
+    ++ed->custom_tex_count;
+    return SDL_ENUM_CONTINUE;
+}
+
+static void SDLCALL custom_tex_folder_cb(void *userdata, const char *const *filelist, int filter)
+{
+    TvEditor *ed = (TvEditor *)userdata;
+    int added;
+    (void)filter;
+    if (!ed || !filelist || !filelist[0]) return;
+    added = load_textures_from_folder(ed, filelist[0], 0);
+    if (added > 0) {
+        ed->pending_action = TV_EDITOR_REBUILD_ATLAS;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Loaded %d custom 64x64 textures!", added);
+        set_status(ed, msg);
+    } else {
+        set_status(ed, "No .png/.bmp files found in folder");
+    }
+}
+
+static void SDLCALL export_dialog_cb(void *userdata, const char *const *filelist, int filter)
+{
+    TvEditor *ed = (TvEditor *)userdata;
+    (void)filter;
+    if (!ed || !filelist || !filelist[0]) return;
+    if (tv_editor_write_pod(ed, filelist[0]))
+        set_status(ed, "Exported .pod archive!");
+    else
+        set_status(ed, "Export failed!");
+}
+
+void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
+{
+    struct nk_context *ctx;
+    if (!ed || !renderer) return;
+    ctx = tv_nk_sdl3_context(ed->nk);
+
+    if (nk_begin(ctx, "Level Editor", nk_rect(12, 12, 310, 560),
+                 NK_WINDOW_BORDER | NK_WINDOW_MOVABLE | NK_WINDOW_SCALABLE | NK_WINDOW_TITLE)) {
+        nk_layout_row_dynamic(ctx, 26, 4);
+        if (nk_button_label(ctx, "Terrain")) ed->mode = TV_EDITOR_MODE_TERRAIN;
+        if (nk_button_label(ctx, "Texture")) ed->mode = TV_EDITOR_MODE_TEXTURE;
+        if (nk_button_label(ctx, "Entity")) ed->mode = TV_EDITOR_MODE_ENTITIES;
+        if (nk_button_label(ctx, "Episode")) ed->mode = TV_EDITOR_MODE_EPISODE;
+
+        nk_layout_row_dynamic(ctx, 22, 2);
+        if (nk_button_label(ctx, "Undo (Ctrl+Z)")) apply_undo(ed);
+        if (nk_button_label(ctx, "Redo (Ctrl+Y)")) apply_redo(ed);
+
+        if (ed->mode == TV_EDITOR_MODE_TERRAIN) {
+            nk_layout_row_dynamic(ctx, 24, 2);
+            if (nk_option_label(ctx, "Raise", ed->sculpt_tool == TV_SCULPT_RAISE))
+                ed->sculpt_tool = TV_SCULPT_RAISE;
+            if (nk_option_label(ctx, "Lower", ed->sculpt_tool == TV_SCULPT_LOWER))
+                ed->sculpt_tool = TV_SCULPT_LOWER;
+            if (nk_option_label(ctx, "Smooth", ed->sculpt_tool == TV_SCULPT_SMOOTH))
+                ed->sculpt_tool = TV_SCULPT_SMOOTH;
+            if (nk_option_label(ctx, "Flatten", ed->sculpt_tool == TV_SCULPT_FLATTEN))
+                ed->sculpt_tool = TV_SCULPT_FLATTEN;
+
+            if (nk_button_label(ctx, "New Flat Terrain"))
+                reset_flat_terrain(ed);
+            nk_layout_row_dynamic(ctx, 25, 1);
+            nk_property_int(ctx, "Brush Radius:", 1, &ed->brush_radius, 16, 1, 0.2f);
+            nk_property_int(ctx, "Brush Strength:", 1, &ed->brush_strength, 32, 1, 0.2f);
+            if (ed->sculpt_tool == TV_SCULPT_FLATTEN)
+                nk_property_int(ctx, "Target Height:", 0, &ed->flatten_target, 255, 1, 1.0f);
+        } else if (ed->mode == TV_EDITOR_MODE_TEXTURE && ed->terrain) {
+            nk_layout_row_dynamic(ctx, 25, 1);
+            nk_property_int(ctx, "Brush Radius:", 1, &ed->brush_radius, 16, 1, 0.2f);
+            nk_layout_row_dynamic(ctx, 24, 2);
+            if (nk_button_label(ctx, "+ assets/textures")) {
+                int added = load_textures_from_folder(ed, "assets/textures", 0);
+                if (added == 0) added = load_textures_from_folder(ed, "../assets/textures", 0);
+                if (added > 0) {
+                    ed->pending_action = TV_EDITOR_REBUILD_ATLAS;
+                    set_status(ed, "Added assets/textures!");
+                }
+            }
+            if (nk_button_label(ctx, "Load Folder..."))
+                SDL_ShowOpenFolderDialog(custom_tex_folder_cb, ed, ed->window, NULL, false);
+            nk_layout_row_dynamic(ctx, 20, 1);
+            nk_label(ctx, "LMB: Paint | RMB: Reset tile 0", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, 210, 1);
+            if (nk_group_begin(ctx, "Textures", NK_WINDOW_BORDER)) {
+                nk_layout_row_dynamic(ctx, 22, 1);
+                for (size_t i = 0; i < ed->terrain->texture_count; ++i) {
+                    char label[96];
+                    const char *display = ed->terrain->texture_names[i];
+                    for (int c = 0; c < ed->custom_tex_count; ++c) {
+                        if (strcmp(ed->custom_tex[c].name, display) == 0 && ed->custom_tex[c].label[0]) {
+                            display = ed->custom_tex[c].label;
+                            break;
+                        }
+                    }
+                    int sel = (ed->selected_texture == (int)i);
+                    snprintf(label, sizeof(label), "%zu: %s", i, display);
+                    if (nk_selectable_label(ctx, label, NK_TEXT_LEFT, &sel))
+                        ed->selected_texture = (int)i;
+                }
+                nk_group_end(ctx);
+            }
+        } else if (ed->mode == TV_EDITOR_MODE_ENTITIES && ed->objects) {
+            nk_layout_row_dynamic(ctx, 22, 2);
+            if (nk_button_label(ctx, "Undo Entity") && ed->objects->object_count > 0) {
+                --ed->objects->object_count;
+                set_status(ed, "Removed last entity");
+            }
+            if (nk_button_label(ctx, "Clear Entities")) {
+                ed->objects->object_count = 0;
+                set_status(ed, "Cleared all entities");
+            }
+            nk_layout_row_dynamic(ctx, 20, 1);
+            nk_label(ctx, "LMB on terrain places model:", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, 220, 1);
+            if (nk_group_begin(ctx, "Definitions", NK_WINDOW_BORDER)) {
+                nk_layout_row_dynamic(ctx, 22, 1);
+                for (size_t i = 0; i < ed->objects->definition_count; ++i) {
+                    char label[96];
+                    const TvObjectDefinition *d = &ed->objects->definitions[i];
+                    int sel = (ed->selected_def == (int)i);
+                    snprintf(label, sizeof(label), "%zu: %s (%s)", i, d->model,
+                             d->description[0] ? d->description : "obj");
+                    if (nk_selectable_label(ctx, label, NK_TEXT_LEFT, &sel))
+                        ed->selected_def = (int)i;
+                }
+                nk_group_end(ctx);
+            }
+        } else if (ed->mode == TV_EDITOR_MODE_EPISODE) {
+            nk_layout_row_dynamic(ctx, 22, 1);
+            nk_label(ctx, "Planet Theme Preset:", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, 24, 2);
+            for (int i = 0; i < (int)SDL_arraysize(kThemes); ++i) {
+                if (nk_button_label(ctx, kThemes[i].label)) {
+                    ed->theme_index = i;
+                    ed->pending_action = TV_EDITOR_SWITCH_THEME;
+                }
+            }
+            nk_layout_row_dynamic(ctx, 22, 1);
+            nk_label(ctx, "Episode Title:", NK_TEXT_LEFT);
+            nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, ed->episode_title,
+                                           sizeof(ed->episode_title), nk_filter_default);
+            nk_label(ctx, "Mod Filename (.pod):", NK_TEXT_LEFT);
+            nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, ed->mod_filename,
+                                           sizeof(ed->mod_filename), nk_filter_ascii);
+            nk_layout_row_dynamic(ctx, 28, 2);
+            if (nk_button_label(ctx, "Save to mods/")) {
+                char out_path[640];
+                snprintf(out_path, sizeof(out_path), "%s/%s.pod",
+                         ed->mods_dir, ed->mod_filename[0] ? ed->mod_filename : "custom");
+                if (tv_editor_write_pod(ed, out_path))
+                    set_status(ed, "Saved to mods/!");
+                else
+                    set_status(ed, "Save failed!");
+            }
+            if (nk_button_label(ctx, "Export...")) {
+                static const SDL_DialogFileFilter filters[] = {
+                    {"POD / ZIP Archive", "pod;zip"}
+                };
+                SDL_ShowSaveFileDialog(export_dialog_cb, ed, ed->window, filters, 1, NULL);
+            }
+        }
+
+        nk_layout_row_dynamic(ctx, 22, 1);
+        if (ed->has_hit) {
+            char pos[64];
+            snprintf(pos, sizeof(pos), "Tile: (%d, %d)  H: %u",
+                     ed->hit_tx, ed->hit_tz,
+                     ed->terrain ? ed->terrain->heights[ed->hit_tz * TV_TERRAIN_SIZE + ed->hit_tx] : 0u);
+            nk_label(ctx, pos, NK_TEXT_LEFT);
+        } else {
+            nk_label(ctx, "RMB drag: Look | WASD/QE/Wheel: Fly", NK_TEXT_LEFT);
+        }
+        if (ed->status_timer > 0.0)
+            nk_label_colored(ctx, ed->status_msg, NK_TEXT_LEFT, nk_rgb(240, 200, 80));
+
+        nk_layout_row_dynamic(ctx, 28, 2);
+        if (nk_button_label(ctx, "Playtest")) ed->pending_action = TV_EDITOR_PLAYTEST;
+        if (nk_button_label(ctx, "Exit Editor")) ed->pending_action = TV_EDITOR_EXIT;
+    }
+    nk_end(ctx);
+
+    tv_nk_sdl3_render(ed->nk, renderer);
+}
+
+const TvFlightCamera *tv_editor_camera(const TvEditor *ed)
+{
+    return ed ? &ed->camera : NULL;
+}
+
+const char *tv_editor_requested_theme_level(const TvEditor *ed)
+{
+    if (!ed || ed->theme_index < 0 || ed->theme_index >= (int)SDL_arraysize(kThemes))
+        return "ARTIC.LVL";
+    return kThemes[ed->theme_index].base_level;
+}

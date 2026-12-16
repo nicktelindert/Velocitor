@@ -1,4 +1,6 @@
 #include "game.h"
+#include "mods.h"
+#include "editor.h"
 #include "app.h"
 #include "render_readback.h"
 #include "flight.h"
@@ -572,6 +574,11 @@ int tv_game_run(int argc, char **argv)
     int pod_argument = 0;
     const char *level_name = "ARTIC.LVL";
     TvCampaign campaign = {0};
+    TvModList mods = {0};
+    char mods_dir[512] = "";
+    TvEditor *editor = NULL;
+    int editor_active = 0;
+    int editor_playtest = 0;
     TvPilotProfile profile = {0};
     int reload_level = 0, load_reason = 0, check_level = 0, loading_level = 0;
     int menu_started = 0, menu_start = 0;
@@ -949,6 +956,9 @@ load_level:
     front.desktop_width = desktop_width;
     front.desktop_height = desktop_height;
     front.has_next = tv_campaign_has_next(&campaign);
+    if (tv_mods_dir_path(save_dir, mods_dir, sizeof(mods_dir)))
+        tv_mods_scan(mods_dir, &mods);
+    front.mods = &mods;
     tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
     front.last_save_slot = last_save_slot;
     if (!tv_route_init(&route, &mission)) goto done;
@@ -995,7 +1005,10 @@ load_level:
         front.desktop_width = desktop_width;
         front.desktop_height = desktop_height;
         front.has_next = tv_campaign_has_next(&campaign);
-        tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
+        if (tv_mods_dir_path(save_dir, mods_dir, sizeof(mods_dir)))
+        tv_mods_scan(mods_dir, &mods);
+    front.mods = &mods;
+    tv_frontend_set_save_dirs(&front, save_dir, save_fallback_dir);
         front.last_save_slot = last_save_slot;
         tv_terrain_atlas_set_progress(NULL, NULL);
     tv_model_scene_set_progress(NULL, NULL);
@@ -1129,7 +1142,8 @@ load_level:
         if (!models) goto done;
     }
     if (!menu_start) {
-    if (!tv_sky_load_mode(path, level_name, renderer, terrain, front.texture_mode, &sky)) goto done;
+    if (!tv_sky_load_mode(path, level_name, renderer, terrain,
+                          editor_active ? 0 : front.texture_mode, &sky)) goto done;
     PROFILE_STEP("level: sky loaded");
     terrain->light.enabled = skylight_enabled;
     if (!sunlight_enabled) terrain->light.sunlight = 0;
@@ -1143,7 +1157,7 @@ load_level:
         pickup_objects[i].definition = i;
         pickup_objects[i].strength = 1;
     }
-    tv_model_scene_set_cache_context(level_name, front.texture_mode);
+    tv_model_scene_set_cache_context(level_name, editor_active ? 0 : front.texture_mode);
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;
     PROFILE_STEP("level: pickup models loaded");
@@ -1194,10 +1208,13 @@ load_level:
     effects = tv_effects_load(startup_path, path, renderer, terrain);
     if (!effects) goto done;
     PROFILE_STEP("level: effects loaded");
-    atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name, front.texture_mode);
+    atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name,
+                             editor_active ? 0 : front.texture_mode);
     if (!atlas) goto done;
     PROFILE_STEP("level: terrain atlas built");
     if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
+    if (editor_active && editor)
+        tv_editor_bind_level(editor, terrain, atlas, gpu_scene, &objects, &mission, level_name, 1);
     models = tv_model_scene_create(path, renderer, terrain, &objects);
     if (!models) goto done;
     PROFILE_STEP("level: object models loaded");
@@ -2240,7 +2257,13 @@ run_loop:
                 last = SDL_GetPerformanceCounter();
             }
         }
+        if (editor_active && editor) tv_editor_input_begin(editor);
         while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT) { running = 0; break; }
+            if (editor_active && editor) {
+                tv_editor_handle_event(editor, &event);
+                continue;
+            }
             if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
                 if (!gamepad) gamepad = SDL_OpenGamepad(event.gdevice.which);
                 continue;
@@ -2347,6 +2370,21 @@ run_loop:
                     game_over_partial = (TvDebrief){0};
                 }
                 if (action == TV_FRONT_EXIT) running = 0;
+                if (action == TV_FRONT_EDITOR) {
+                    if (!editor) editor = tv_editor_create(window, renderer, path, mods_dir);
+                    if (editor) {
+                        editor_active = 1;
+                        editor_playtest = 0;
+                        tv_terrain_atlas_set_skip_pbr(1);
+                        tv_model_scene_set_skip_pbr(1);
+                        tv_model_scene_set_load_all(1);
+                        SDL_ShowCursor();
+                        SDL_StartTextInput(window);
+                        level_name = tv_editor_requested_theme_level(editor);
+                        reload_level = 1;
+                        goto release_level;
+                    }
+                }
                 if (action == TV_FRONT_NEW_GAME) frontend_new_game = 1;
                 if (action == TV_FRONT_NEXT_LEVEL) frontend_new_game = 2;
                 if (action == TV_FRONT_SELECT_LEVEL && test_mode) frontend_new_game = 3;
@@ -2473,7 +2511,7 @@ run_loop:
                                 "Could not switch the level textures. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
-                        tv_model_scene_set_cache_context(level_name, front.texture_mode);
+                        tv_model_scene_set_cache_context(level_name, editor_active ? 0 : front.texture_mode);
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if ((front.resolution_width != was_res_w || front.resolution_height != was_res_h)
@@ -2599,6 +2637,14 @@ run_loop:
             }
             if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key == SDLK_ESCAPE) {
+                if (editor_playtest && editor) {
+                    editor_playtest = 0;
+                    editor_active = 1;
+                    SDL_ShowCursor();
+                    SDL_StartTextInput(window);
+                    last = SDL_GetPerformanceCounter();
+                    continue;
+                }
                 front.save_in_tunnel = tunnel.active || world_space == TV_SPACE_CAVE;
                 tv_frontend_return(&front);
                 front.held_key = SDLK_ESCAPE;
@@ -2701,8 +2747,30 @@ run_loop:
                 if (!pilot_enabled || !pilot_level)
 #endif
                 {
-                    campaign.episode = profile.episode;
-                    campaign.level = 0;
+                    if (profile.is_custom && profile.custom_mod_index < mods.count) {
+                        const TvModEpisode *mod = &mods.items[profile.custom_mod_index];
+                        tv_pod_set_overlay(mod->path);
+                        tv_campaign_free(&campaign);
+                        campaign.episodes[0].entries = calloc(mod->vox.entry_count,
+                                                              sizeof(*campaign.episodes[0].entries));
+                        if (!campaign.episodes[0].entries) goto done;
+                        memcpy(campaign.episodes[0].entries, mod->vox.entries,
+                               mod->vox.entry_count * sizeof(*campaign.episodes[0].entries));
+                        campaign.episodes[0].entry_count = mod->vox.entry_count;
+                        SDL_strlcpy(campaign.episodes[0].title, mod->vox.title,
+                                    sizeof(campaign.episodes[0].title));
+                        campaign.custom_standalone = 1;
+                        campaign.episode = 0;
+                        campaign.level = 0;
+                    } else {
+                        tv_pod_set_overlay(NULL);
+                        if (campaign.custom_standalone) {
+                            tv_campaign_free(&campaign);
+                            if (!tv_campaign_load(save_fallback_dir, &campaign)) goto done;
+                        }
+                        campaign.episode = profile.episode;
+                        campaign.level = 0;
+                    }
                 }
             }
             else if (load_reason == 2 && !tv_campaign_next(&campaign)) {
@@ -2745,6 +2813,95 @@ run_loop:
             if (audio) tv_audio_stop_effects(audio);
             reload_level = 1;
             goto release_level;
+        }
+        if (editor_active && editor) {
+            int ew = 0, eh = 0;
+            TvEditorAction ed_act;
+            tv_editor_input_end(editor);
+            SDL_GetCurrentRenderOutputSize(renderer, &ew, &eh);
+            ed_act = tv_editor_step(editor, dt, ew, eh);
+            if (ed_act == TV_EDITOR_EXIT) {
+                editor_active = 0;
+                tv_terrain_atlas_set_skip_pbr(0);
+                tv_model_scene_set_skip_pbr(0);
+                tv_model_scene_set_load_all(0);
+                SDL_StopTextInput(window);
+                tv_mods_scan(mods_dir, &mods);
+                front.screen = TV_FRONT_MAIN;
+                front.selection = 4;
+                continue;
+            }
+            if (ed_act == TV_EDITOR_PLAYTEST) {
+                editor_active = 0;
+                editor_playtest = 1;
+                SDL_StopTextInput(window);
+                SDL_HideCursor();
+                free(fighters); fighters = NULL;
+                free(tanks); tanks = NULL;
+                free(weapon_targets); weapon_targets = NULL;
+                if (objects.object_count) {
+                    if (fighter_ai) fighters = calloc(objects.object_count, sizeof(*fighters));
+                    if (fighter_ai || tank_ai) tanks = calloc(objects.object_count, sizeof(*tanks));
+                    weapon_targets = calloc(objects.object_count, sizeof(*weapon_targets));
+                    for (size_t n = 0; n < objects.object_count; ++n) {
+                        const TvObject *obj = &objects.objects[n];
+                        const TvObjectDefinition *def = &objects.definitions[obj->definition];
+                        const TvModel *model = tv_model_scene_model(models, obj->definition);
+                        if (fighters) {
+                            tv_fighter_init(&fighters[n], obj, def, terrain);
+                            if (fighters[n].enabled)
+                                tv_fighter_set_radius(&fighters[n], terrain,
+                                                      tv_model_scene_object_radius(models, obj));
+                        }
+                        if (tanks && obj->strength > 0 && model)
+                            tv_tank_init(&tanks[n], obj, def, terrain, model);
+                        if (weapon_targets && model && model->scale > 0)
+                            tv_weapon_target_bounds(&weapon_targets[n], model, def->logic);
+                    }
+                }
+                camera = *tv_editor_camera(editor);
+                speed = actual_speed = TV_FLIGHT_START_SPEED;
+                flight_controls = (TvFlightControls){0};
+                tv_weapon_clear_projectiles(&weapon);
+                shots.count = 0;
+                tv_effects_clear(effects);
+                tv_route_init(&route, &mission);
+                front.screen = TV_FRONT_FLIGHT;
+                cinema.phase = TV_CINEMATIC_FLIGHT;
+                health = (TvPlayerHealth){.shields = 65535, .difficulty = profile.difficulty};
+                accumulator = 0;
+                last = SDL_GetPerformanceCounter();
+                continue;
+            }
+            if (ed_act == TV_EDITOR_SWITCH_THEME) {
+                level_name = tv_editor_requested_theme_level(editor);
+                reload_level = 1;
+                goto release_level;
+            }
+            if (ed_act == TV_EDITOR_REBUILD_ATLAS) {
+                tv_terrain_atlas_free(atlas);
+                atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name, 0);
+                if (atlas && gpu_scene && gpu_terrain_enabled)
+                    tv_upload_gpu_terrain(gpu_scene, terrain, atlas);
+                tv_editor_bind_level(editor, terrain, atlas, gpu_scene, &objects, &mission, level_name, 0);
+            }
+            if (ew > 0 && eh > 0 && SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
+                && SDL_RenderClear(renderer)) {
+                TvFlightCamera ecam = *tv_editor_camera(editor);
+                ecam.width = ew;
+                ecam.height = eh;
+                if (atlas) {
+                    tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,
+                                        pickup_models, &pickup_object_list, &surface_pickups,
+                                        &ecam, NULL, NULL, &shots, 0, &ecam, NULL, 0,
+                                        TV_SPACE_SURFACE, -1, NULL, NULL, NULL,
+                                        effects, gpu_terrain_enabled);
+                    tv_editor_draw_overlay(editor, renderer, &ecam);
+                }
+                tv_editor_draw_ui(editor, renderer);
+                SDL_RenderPresent(renderer);
+            }
+            continue;
         }
         if (frontend_enabled) {
             int menu_music = front.screen <= TV_FRONT_RESTART || front.screen == TV_FRONT_LEVEL_ERROR
@@ -3004,8 +3161,10 @@ run_loop:
                 tv_flight_controlled_advance_world(&camera, &flight_controls, dt, turn, pitch, actual_speed);
                 if (world_space != TV_SPACE_CAVE && camera.y > TV_FLIGHT_MAX_ALTITUDE)
                     camera.y = TV_FLIGHT_MAX_ALTITUDE;
-                int portal_blocked = !check_tunnel && tv_route_tunnel_blocked(&route, &mission, &objects,
-                    tunnel.portals.portals[current_tunnel].level);
+                int portal_blocked = (!check_tunnel && tunnel_count > 0)
+                    ? tv_route_tunnel_blocked(&route, &mission, &objects,
+                                              tunnel.portals.portals[current_tunnel].level)
+                    : 0;
                 if (!portal_blocked && tv_transition_enter(&tunnel, terrain, &previous, &camera)) {
                     if (!found_tunnels[current_tunnel]) {
                         found_tunnels[current_tunnel] = 1;
@@ -3628,6 +3787,7 @@ release_level:
             tv_frontend_init(&front, &objects);
             front.profile = profile;
             front.test_campaign = test_mode ? &campaign : NULL;
+            front.mods = &mods;
     front.has_hidden_episode = campaign.has_hidden;
             front.sound_volume = saved_sound;
             front.music_volume = saved_music;
@@ -3645,7 +3805,10 @@ release_level:
         SDL_CloseGamepad(gamepad);
         gamepad = NULL;
     }
+    tv_editor_destroy(editor);
     tv_updater_shutdown();
+    tv_pod_set_overlay(NULL);
+    tv_mods_free(&mods);
     tv_campaign_free(&campaign);
     tv_audio_free(audio);
     free(startup_path);
