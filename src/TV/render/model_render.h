@@ -46,6 +46,7 @@ int tv_model_scene_draw_departure(TvModelScene *scene, SDL_Renderer *renderer,
                                   const TvFlightCamera *camera);
 int tv_model_scene_load_projectiles(TvModelScene *scene, const char *path, SDL_Renderer *renderer,
                                     const TvTerrain *terrain, const char *const *names, size_t count);
+size_t tv_model_scene_projectile_count(const TvModelScene *scene);
 int tv_model_scene_draw_projectile(TvModelScene *scene, SDL_Renderer *renderer,
                                    const TvTerrain *terrain, const TvFlightCamera *camera,
                                    size_t index, double x, double y, double z,

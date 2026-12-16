@@ -1911,6 +1911,11 @@ done:
     return ok;
 }
 
+size_t tv_model_scene_projectile_count(const TvModelScene *scene)
+{
+    return scene ? scene->projectile_count : 0;
+}
+
 int tv_model_scene_draw_projectile(TvModelScene *scene, SDL_Renderer *renderer,
                                    const TvTerrain *terrain, const TvFlightCamera *camera,
                                    size_t index, double x, double y, double z,
