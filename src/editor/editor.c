@@ -1111,6 +1111,62 @@ static int entry_name_matches(const char *name, const PodWriteEntry *entries, si
     return 0;
 }
 
+int tv_editor_build_empty_tunnel(const TvEditor *ed, size_t index, TvTunnel *out_tunnel)
+{
+    const TvTunnelPortal *p;
+    TvTunnel base_tun = {0};
+    TvTunnelSegment seg;
+    double dx, dz;
+    int seg_count;
+    if (!ed || !out_tunnel || index >= ed->tunnels.count) return 0;
+    memset(out_tunnel, 0, sizeof(*out_tunnel));
+    p = &ed->tunnels.portals[index];
+
+    dx = tv_world_to_map(p->exit[0]) - tv_world_to_map(p->entrance[0]);
+    dz = tv_world_to_map(p->exit[2]) - tv_world_to_map(p->entrance[2]);
+    dx -= floor((dx + 128.0) / 256.0) * 256.0;
+    dz -= floor((dz + 128.0) / 256.0) * 256.0;
+    seg_count = (int)llround(hypot(dx, dz));
+    if (seg_count < 4) seg_count = 4;
+    if (seg_count > 90) seg_count = 90;
+
+    if (tv_tunnel_load(ed->pod_path, p->level[0] ? p->level : "ARTIC-T1.LVL", &base_tun)
+        && base_tun.count > 0) {
+        seg = base_tun.segments[0];
+    } else {
+        memset(&seg, 0, sizeof(seg));
+        seg.x0 = seg.y0 = 4096;
+        seg.face_count = 6;
+        seg.end_angle = seg.exit_end_angle = 65536;
+        seg.start_rx = seg.start_ry = 2048;
+        seg.health = 65535;
+        seg.light_face = 0;
+        seg.light_intensity = 40959;
+        seg.ambient = 40960;
+        for (int f = 0; f < 6; ++f) seg.faces[f] = 1;
+    }
+    tv_tunnel_free(&base_tun);
+
+    seg.x1 = seg.x0;
+    seg.y1 = seg.y0;
+    seg.rotation = 0;
+    seg.end_rx = seg.start_rx;
+    seg.end_ry = seg.start_ry;
+    seg.exit_start_angle = seg.start_angle;
+    seg.exit_end_angle = seg.end_angle;
+    seg.obstacle = 0;
+    seg.obstacle_texture = 0;
+
+    out_tunnel->segments = calloc((size_t)seg_count, sizeof(*out_tunnel->segments));
+    if (!out_tunnel->segments) return 0;
+    out_tunnel->count = (size_t)seg_count;
+    for (int s = 0; s < seg_count; ++s) {
+        out_tunnel->segments[s] = seg;
+        out_tunnel->segments[s].light_face = (s % 2 == 0) ? seg.light_face : -1;
+    }
+    return 1;
+}
+
 static int build_empty_tunnel_files(const TvEditor *ed, size_t slot, size_t idx,
                                     const TvTunnelPortal *p,
                                     PodWriteEntry *files, size_t *file_count,
@@ -1121,10 +1177,7 @@ static int build_empty_tunnel_files(const TvEditor *ed, size_t slot, size_t idx,
     char base_lvl_res[64], base_def_name[64] = "";
     unsigned char *base_lvl_raw = NULL, *base_def_raw = NULL;
     char *lvl_buf = NULL, *tnl_buf = NULL, *pup_buf = NULL, *def_buf = NULL;
-    TvTunnel base_tun = {0};
-    TvTunnelSegment seg;
-    double dx, dz;
-    int seg_count;
+    TvTunnel gen_tun = {0};
     size_t tnl_cap, tnl_pos = 0;
 
     snprintf(out_lvl_short, 32, "L%zuT%zu.LVL", slot, idx + 1);
@@ -1160,66 +1213,40 @@ static int build_empty_tunnel_files(const TvEditor *ed, size_t slot, size_t idx,
     }
     free(base_lvl_raw);
 
-    dx = tv_world_to_map(p->exit[0]) - tv_world_to_map(p->entrance[0]);
-    dz = tv_world_to_map(p->exit[2]) - tv_world_to_map(p->entrance[2]);
-    dx -= floor((dx + 128.0) / 256.0) * 256.0;
-    dz -= floor((dz + 128.0) / 256.0) * 256.0;
-    seg_count = (int)llround(hypot(dx, dz));
-    if (seg_count < 4) seg_count = 4;
-    if (seg_count > 90) seg_count = 90;
-
-    if (tv_tunnel_load(ed->pod_path, p->level[0] ? p->level : "ARTIC-T1.LVL", &base_tun)
-        && base_tun.count > 0) {
-        seg = base_tun.segments[0];
-    } else {
-        memset(&seg, 0, sizeof(seg));
-        seg.x0 = seg.y0 = 4096;
-        seg.face_count = 6;
-        seg.end_angle = seg.exit_end_angle = 65536;
-        seg.start_rx = seg.start_ry = 2048;
-        seg.health = 65535;
-        seg.light_face = 0;
-        seg.light_intensity = 40959;
-        seg.ambient = 40960;
-        for (int f = 0; f < 6; ++f) seg.faces[f] = 1;
+    if (!tv_editor_build_empty_tunnel(ed, idx, &gen_tun)) {
+        free(lvl_buf);
+        return 0;
     }
-    tv_tunnel_free(&base_tun);
-    seg.x1 = seg.x0;
-    seg.y1 = seg.y0;
-    seg.end_rx = seg.start_rx;
-    seg.end_ry = seg.start_ry;
-    seg.exit_start_angle = seg.start_angle;
-    seg.exit_end_angle = seg.end_angle;
-    seg.obstacle = 0;
-    seg.obstacle_texture = 0;
 
-    tnl_cap = 64 + (size_t)seg_count * 280;
+    tnl_cap = 64 + gen_tun.count * 280;
     tnl_buf = malloc(tnl_cap);
     pup_buf = malloc(16);
     if (!tnl_buf || !pup_buf) {
+        tv_tunnel_free(&gen_tun);
         free(lvl_buf); free(tnl_buf); free(pup_buf);
         return 0;
     }
-    tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, "%d\r\n", seg_count);
-    for (int s = 0; s < seg_count && tnl_pos + 240 < tnl_cap; ++s) {
-        int lface = (s % 2 == 0) ? seg.light_face : -1;
+    tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, "%zu\r\n", gen_tun.count);
+    for (size_t s = 0; s < gen_tun.count && tnl_pos + 240 < tnl_cap; ++s) {
+        const TvTunnelSegment *seg = &gen_tun.segments[s];
         tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos,
                                     "%d,%d,%d,%d,%d\r\n%d,%d,%d\r\n%d,%d\r\n%d,%d\r\n%d,%d\r\n"
                                     "%d\r\n%d\r\n%d\r\n0\r\n0\r\n",
-                                    seg.x0, seg.y0, seg.x1, seg.y1, seg.face_count,
-                                    seg.start_angle, seg.end_angle, seg.rotation,
-                                    seg.start_rx, seg.start_ry,
-                                    seg.exit_start_angle, seg.exit_end_angle,
-                                    seg.end_rx, seg.end_ry,
-                                    seg.health, lface, seg.missing);
-        for (int f = 0; f < seg.face_count; ++f) {
+                                    seg->x0, seg->y0, seg->x1, seg->y1, seg->face_count,
+                                    seg->start_angle, seg->end_angle, seg->rotation,
+                                    seg->start_rx, seg->start_ry,
+                                    seg->exit_start_angle, seg->exit_end_angle,
+                                    seg->end_rx, seg->end_ry,
+                                    seg->health, seg->light_face, seg->missing);
+        for (int f = 0; f < seg->face_count; ++f) {
             tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos,
-                                        "%d\r\n", seg.faces[f]);
+                                        "%d\r\n", seg->faces[f]);
         }
         tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos,
                                     "%d\r\n%d\r\n%d\r\n",
-                                    seg.light_mode, seg.light_intensity, seg.ambient);
+                                    seg->light_mode, seg->light_intensity, seg->ambient);
     }
+    tv_tunnel_free(&gen_tun);
     snprintf(pup_buf, 16, "0\r\n");
 
     if (base_def_name[0]) {

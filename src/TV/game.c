@@ -2914,6 +2914,16 @@ run_loop:
                     const TvTunnelPortals *ed_tunnels = tv_editor_tunnels(editor);
                     if (ed_tunnels && ed_tunnels->count > 0 && tunnel.portals.count > 0) {
                         tunnel.portals.portals[0] = ed_tunnels->portals[0];
+                        TvTunnel empty_tun = {0};
+                        if (tv_editor_build_empty_tunnel(editor, 0, &empty_tun)) {
+                            tv_tunnel_free(&tunnel.tunnel);
+                            tunnel.tunnel = empty_tun;
+                        }
+                        tunnel_pickups.count = 0;
+                        tunnel_objects.object_count = 0;
+                        free(tunnel_fighters); tunnel_fighters = NULL;
+                        free(tunnel_tanks); tunnel_tanks = NULL;
+                        free(tunnel_targets); tunnel_targets = NULL;
                     }
                 }
                 front.screen = TV_FRONT_FLIGHT;

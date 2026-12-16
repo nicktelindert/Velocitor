@@ -57,6 +57,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer);
 const TvFlightCamera *tv_editor_camera(const TvEditor *ed);
 const char *tv_editor_requested_theme_level(const TvEditor *ed);
 const TvTunnelPortals *tv_editor_tunnels(const TvEditor *ed);
+int tv_editor_build_empty_tunnel(const TvEditor *ed, size_t index, TvTunnel *out_tunnel);
 
 /* Writes a native Terminal Velocity .pod archive containing the current
    custom episode and level data. */
