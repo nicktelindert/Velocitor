@@ -160,11 +160,9 @@ static void push_undo(TvEditor *ed)
 static void sync_terrain_gpu(TvEditor *ed)
 {
     if (!ed || !ed->terrain) return;
-    if (ed->terrain->smooth_enabled) {
-        free(ed->terrain->smooth_heights);
-        ed->terrain->smooth_heights = NULL;
-        tv_terrain_smooth(ed->terrain);
-    }
+    free(ed->terrain->smooth_heights);
+    ed->terrain->smooth_heights = NULL;
+    tv_terrain_smooth(ed->terrain);
     if (ed->gpu_scene && ed->atlas)
         tv_upload_gpu_terrain(ed->gpu_scene, ed->terrain, ed->atlas);
 }
@@ -516,51 +514,107 @@ static int is_structure_texture(const char *name)
         || str_contains_ci(name, "LIT")
         || str_contains_ci(name, "SNOR")
         || str_contains_ci(name, "PAD")
-        || str_contains_ci(name, "WALL");
+        || str_contains_ci(name, "WALL")
+        || str_contains_ci(name, "FORT")
+        || str_contains_ci(name, "FLOOR")
+        || str_contains_ci(name, "ASTRAN")
+        || str_contains_ci(name, "ABSMET");
 }
 
-static double tex_edge_diff(const TvTerrain *t, size_t idx_a, size_t idx_b, int edge)
+static void smooth_level_grid(unsigned char *lvl, int passes)
 {
-    const unsigned char *pa = t->textures + idx_a * 4096;
-    const unsigned char *pb = t->textures + idx_b * 4096;
-    double d = 0.0;
-    for (int k = 0; k < 64; ++k) {
-        int off = edge == 0 ? k * 64 + 0      /* u = 0 (-z) */
-                : edge == 1 ? k * 64 + 63     /* u = 63 (+z) */
-                : edge == 2 ? 0 * 64 + k      /* v = 0 (-x) */
-                            : 63 * 64 + k;    /* v = 63 (+x) */
-        unsigned ca = pa[off], cb = pb[off];
-        d += fabs((double)t->palette[ca * 3 + 0] - t->palette[cb * 3 + 0])
-           + fabs((double)t->palette[ca * 3 + 1] - t->palette[cb * 3 + 1])
-           + fabs((double)t->palette[ca * 3 + 2] - t->palette[cb * 3 + 2]);
-    }
-    return d / (64.0 * 3.0);
-}
-
-static void assign_theme_textures(TvTerrain *t)
-{
-    size_t count;
-    if (!t || !t->textures || t->texture_count == 0) return;
-    count = t->texture_count > TV_MAX_TEXTURES ? TV_MAX_TEXTURES : t->texture_count;
-
-    /* 1. Auto-tiling transition sets (Arctic MARK0..32, Lava LAVA0..32). */
-    if (count >= 33
-        && (SDL_strncasecmp(t->texture_names[0], "MARK", 4) == 0
-            || SDL_strncasecmp(t->texture_names[0], "LAVA", 4) == 0)) {
-        unsigned char lvl[TV_TERRAIN_SIZE * TV_TERRAIN_SIZE];
-        int edge_bit[4] = {2, 1, 8, 4}; /* (-z, +z, -x, +x) fallback */
-        const size_t bits[4] = {1, 2, 4, 8};
-        for (int e = 0; e < 4; ++e) {
-            double best = -1.0;
-            for (int b = 0; b < 4; ++b) {
-                double diff = tex_edge_diff(t, 0, bits[b], e);
-                if (diff > best) { best = diff; edge_bit[e] = (int)bits[b]; }
+    unsigned char tmp[TV_TERRAIN_SIZE * TV_TERRAIN_SIZE];
+    for (int pass = 0; pass < passes; ++pass) {
+        memcpy(tmp, lvl, sizeof(tmp));
+        for (int z = 0; z < TV_TERRAIN_SIZE; ++z) {
+            for (int x = 0; x < TV_TERRAIN_SIZE; ++x) {
+                int idx = z * TV_TERRAIN_SIZE + x;
+                int cnt[3] = {0, 0, 0};
+                unsigned char n0 = tmp[((z - 1) & (TV_TERRAIN_SIZE - 1)) * TV_TERRAIN_SIZE + x];
+                unsigned char n1 = tmp[((z + 1) & (TV_TERRAIN_SIZE - 1)) * TV_TERRAIN_SIZE + x];
+                unsigned char n2 = tmp[z * TV_TERRAIN_SIZE + ((x - 1) & (TV_TERRAIN_SIZE - 1))];
+                unsigned char n3 = tmp[z * TV_TERRAIN_SIZE + ((x + 1) & (TV_TERRAIN_SIZE - 1))];
+                if (n0 < 3) ++cnt[n0];
+                if (n1 < 3) ++cnt[n1];
+                if (n2 < 3) ++cnt[n2];
+                if (n3 < 3) ++cnt[n3];
+                for (int c = 0; c < 3; ++c) {
+                    if (cnt[c] >= 3) {
+                        lvl[idx] = (unsigned char)c;
+                        break;
+                    }
+                }
             }
         }
+    }
+}
+
+static const char *tex_base_name(const char *name)
+{
+    if (!name) return "";
+    if (SDL_strncasecmp(name, "ART\\", 4) == 0 || SDL_strncasecmp(name, "ART/", 4) == 0)
+        return name + 4;
+    return name;
+}
+
+static int find_texture_index(const TvTerrain *t, const char *name)
+{
+    const char *target = tex_base_name(name);
+    if (!t || !target[0]) return -1;
+    for (size_t i = 0; i < t->texture_count; ++i) {
+        if (SDL_strcasecmp(tex_base_name(t->texture_names[i]), target) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+typedef struct {
+    const char *flat_tex;
+    const char *mid_tex;
+    const char *slope_tex;
+    int use_marching_32;
+    int use_mosaic_3x3;
+} ThemeTexGuardrail;
+
+static const ThemeTexGuardrail kThemeGuardrails[] = {
+    /* Arctic   */ {"MARK0.RAW",    "MARK16.RAW",   "MARK32.RAW",  1, 0},
+    /* Lava     */ {"LAVA0.RAW",    "LAVA16.RAW",   "LAVA32.RAW",  1, 0},
+    /* Desert   */ {"DESERT5.RAW",  "GOODSAND.RAW", "DESERT9.RAW", 0, 0},
+    /* Canyon   */ {"CANYON16.RAW", "CANYON0.RAW",  "CANYON6.RAW", 0, 0},
+    /* Alien    */ {"APANEL1.RAW",  "APANEL5.RAW",  "APANEL9.RAW", 0, 1},
+    /* Asteroid */ {"ASTRO4.RAW",   "ASTRO4.RAW",   "ASTRO4.RAW",  0, 0}
+};
+
+static void assign_theme_textures(TvTerrain *t, int theme, uint32_t seed)
+{
+    size_t count;
+    const ThemeTexGuardrail *gr;
+    if (!t || !t->textures || t->texture_count == 0) return;
+    count = t->texture_count > TV_MAX_TEXTURES ? TV_MAX_TEXTURES : t->texture_count;
+    gr = (theme >= 0 && theme < (int)SDL_arraysize(kThemeGuardrails))
+        ? &kThemeGuardrails[theme] : &kThemeGuardrails[0];
+
+    /* 1. Auto-tiling transition sets (Arctic MARK0..32, Lava LAVA0..32). */
+    const char *nm0 = tex_base_name(t->texture_names[0]);
+    if (gr->use_marching_32 && count >= 33
+        && (SDL_strncasecmp(nm0, "MARK", 4) == 0
+            || SDL_strncasecmp(nm0, "LAVA", 4) == 0)) {
+        unsigned char lvl[TV_TERRAIN_SIZE * TV_TERRAIN_SIZE];
+        static const int edge_bit[4] = {8, 4, 2, 1}; /* (-z, +z, -x, +x) from ARTIC/LAVA.CLR */
+        int hist[256] = {0}, sum = 0, t1 = 80, t2 = 155;
+        for (int i = 0; i < TV_TERRAIN_SIZE * TV_TERRAIN_SIZE; ++i)
+            ++hist[t->heights[i]];
+        for (int b = 0; b < 256; ++b) {
+            sum += hist[b];
+            if (sum <= (TV_TERRAIN_SIZE * TV_TERRAIN_SIZE * 28) / 100) t1 = b + 1;
+            if (sum <= (TV_TERRAIN_SIZE * TV_TERRAIN_SIZE * 66) / 100) t2 = b + 1;
+        }
+        if (t2 <= t1 + 10) t2 = t1 + 10;
         for (int i = 0; i < TV_TERRAIN_SIZE * TV_TERRAIN_SIZE; ++i) {
             int h = t->heights[i];
-            lvl[i] = (unsigned char)(h < 70 ? 0 : h <= 152 ? 1 : 2);
+            lvl[i] = (unsigned char)(h < t1 ? 0 : h <= t2 ? 1 : 2);
         }
+        smooth_level_grid(lvl, 2);
         for (int z = 0; z < TV_TERRAIN_SIZE; ++z) {
             for (int x = 0; x < TV_TERRAIN_SIZE; ++x) {
                 int idx = z * TV_TERRAIN_SIZE + x;
@@ -590,15 +644,97 @@ static void assign_theme_textures(TvTerrain *t)
         return;
     }
 
-    /* 2. Seamless 3x3 mosaic (Alien APANEL1..9). */
-    if (count >= 9 && SDL_strncasecmp(t->texture_names[0], "APANEL", 6) == 0) {
+    /* 2. Exact 3x3 mosaic pattern from ALIEN.CLR: col = x%3 * 3 + (z+2)%3. */
+    if (gr->use_mosaic_3x3 && count >= 9
+        && SDL_strncasecmp(nm0, "APANEL", 6) == 0) {
         for (int z = 0; z < TV_TERRAIN_SIZE; ++z)
             for (int x = 0; x < TV_TERRAIN_SIZE; ++x)
-                t->tiles[z * TV_TERRAIN_SIZE + x] = (unsigned char)(((z % 3) * 3) + (x % 3));
+                t->tiles[z * TV_TERRAIN_SIZE + x] = (unsigned char)((x % 3) * 3 + ((z + 2) % 3));
         return;
     }
 
-    /* 3. Color-coherent selection for Desert / Canyon / Asteroid / custom sets. */
+    /* 3. Canyon auto-tiling group (CANYON0..16 from CANYON.CLR). */
+    if (theme == 3 && find_texture_index(t, "CANYON16.RAW") >= 0) {
+        int map17[17];
+        unsigned char lvl[TV_TERRAIN_SIZE * TV_TERRAIN_SIZE];
+        static const int edge_bit[4] = {8, 4, 2, 1};
+        int hist[256] = {0}, sum = 0, t_mid = 110;
+        for (int m = 0; m <= 16; ++m) {
+            char nm[32];
+            snprintf(nm, sizeof(nm), "CANYON%d.RAW", m);
+            map17[m] = find_texture_index(t, nm);
+        }
+        if (map17[12] < 0) map17[12] = map17[4] >= 0 ? map17[4] : 0;
+        for (int m = 0; m <= 16; ++m)
+            if (map17[m] < 0) map17[m] = 0;
+
+        for (int i = 0; i < TV_TERRAIN_SIZE * TV_TERRAIN_SIZE; ++i) ++hist[t->heights[i]];
+        for (int b = 0; b < 256; ++b) {
+            sum += hist[b];
+            if (sum <= (TV_TERRAIN_SIZE * TV_TERRAIN_SIZE) / 3) t_mid = b + 1;
+        }
+        for (int i = 0; i < TV_TERRAIN_SIZE * TV_TERRAIN_SIZE; ++i)
+            lvl[i] = (unsigned char)(t->heights[i] < t_mid ? 0 : 1);
+        smooth_level_grid(lvl, 2);
+        for (int z = 0; z < TV_TERRAIN_SIZE; ++z) {
+            for (int x = 0; x < TV_TERRAIN_SIZE; ++x) {
+                int idx = z * TV_TERRAIN_SIZE + x;
+                if (lvl[idx] == 1) {
+                    t->tiles[idx] = (unsigned char)map17[16];
+                } else {
+                    int mask = 0;
+                    if (lvl[((z - 1) & (TV_TERRAIN_SIZE - 1)) * TV_TERRAIN_SIZE + x] == 1) mask |= edge_bit[0];
+                    if (lvl[((z + 1) & (TV_TERRAIN_SIZE - 1)) * TV_TERRAIN_SIZE + x] == 1) mask |= edge_bit[1];
+                    if (lvl[z * TV_TERRAIN_SIZE + ((x - 1) & (TV_TERRAIN_SIZE - 1))] == 1) mask |= edge_bit[2];
+                    if (lvl[z * TV_TERRAIN_SIZE + ((x + 1) & (TV_TERRAIN_SIZE - 1))] == 1) mask |= edge_bit[3];
+                    t->tiles[idx] = (unsigned char)map17[mask];
+                }
+            }
+        }
+        return;
+    }
+
+    /* 4. Desert & Asteroid grouped natural zones with flat-ground guardrails. */
+    {
+        unsigned char flat_pool[8], patch_pool[16];
+        size_t n_flat = 0, n_patch = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const char *nm = tex_base_name(t->texture_names[i]);
+            if (is_structure_texture(nm)) continue;
+            if (theme == 2) { /* Desert: GOODSAND main dunes, DESERT4/5 flat cores, DESERT1..9 patches */
+                if (SDL_strcasecmp(nm, "GOODSAND.RAW") == 0) {
+                    if (n_flat < 8) flat_pool[n_flat++] = (unsigned char)i;
+                } else if (SDL_strncasecmp(nm, "DESERT", 6) == 0 && n_patch < 16) {
+                    patch_pool[n_patch++] = (unsigned char)i;
+                }
+            } else if (theme == 5) { /* Asteroid: ASTRO4 base, ASTROD/ASTRO5 rocky zones */
+                if (SDL_strcasecmp(nm, "ASTRO4.RAW") == 0) {
+                    if (n_flat < 8) flat_pool[n_flat++] = (unsigned char)i;
+                } else if (SDL_strncasecmp(nm, "ASTRO", 5) == 0 && n_patch < 16) {
+                    patch_pool[n_patch++] = (unsigned char)i;
+                }
+            }
+        }
+        if (n_flat > 0) {
+            for (int z = 0; z < TV_TERRAIN_SIZE; ++z) {
+                for (int x = 0; x < TV_TERRAIN_SIZE; ++x) {
+                    int idx = z * TV_TERRAIN_SIZE + x;
+                    double zone = periodic_fbm((double)x, (double)z, 8, 2, seed + 313u);
+                    if (n_patch > 0 && zone < 0.34) {
+                        double sub = periodic_fbm((double)x, (double)z, 16, 2, seed + 777u);
+                        size_t pi = (size_t)(sub * (double)n_patch);
+                        if (pi >= n_patch) pi = n_patch - 1;
+                        t->tiles[idx] = patch_pool[pi];
+                    } else {
+                        t->tiles[idx] = flat_pool[0];
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    /* 4. Fallback: color-coherent selection for custom texture sets. */
     double mr[TV_MAX_TEXTURES] = {0}, mg[TV_MAX_TEXTURES] = {0}, mb[TV_MAX_TEXTURES] = {0};
     double luma[TV_MAX_TEXTURES] = {0}, rough[TV_MAX_TEXTURES] = {0}, seam[TV_MAX_TEXTURES] = {0};
     int valid[TV_MAX_TEXTURES] = {0};
@@ -680,8 +816,8 @@ static void generate_theme_terrain(TvEditor *ed)
 
     for (int z = 0; z < TV_TERRAIN_SIZE; ++z) {
         for (int x = 0; x < TV_TERRAIN_SIZE; ++x) {
-            double f = periodic_fbm((double)x, (double)z, 8, 4, seed);
-            double detail = periodic_fbm((double)x, (double)z, 16, 3, seed + 555u);
+            double f = periodic_fbm((double)x, (double)z, 20, 4, seed);
+            double detail = periodic_fbm((double)x, (double)z, 32, 3, seed + 555u);
             double h_norm = 0.3;
 
             if (theme == 0) { /* Arctic: smooth plains + sharp icy ridges */
@@ -691,7 +827,7 @@ static void generate_theme_terrain(TvEditor *ed)
                 double ridge = 1.0 - fabs(2.0 * f - 1.0);
                 h_norm = 0.12 + 0.55 * pow(ridge, 1.8) + 0.25 * detail;
             } else if (theme == 2) { /* Desert: wind-swept dunes */
-                double phase = 6.283185307179586 * ((double)x * 4.0 + (double)z * 2.0) / 256.0
+                double phase = 6.283185307179586 * ((double)x * 8.0 + (double)z * 4.0) / 256.0
                              + f * 3.2;
                 double dune = 0.5 + 0.5 * sin(phase);
                 h_norm = 0.20 + 0.42 * dune + 0.20 * detail;
@@ -721,8 +857,22 @@ static void generate_theme_terrain(TvEditor *ed)
             ed->terrain->heights[z * TV_TERRAIN_SIZE + x] = (unsigned char)llround(h_norm * 240.0);
         }
     }
+    {
+        int h_min = 255, h_max = 0;
+        for (int i = 0; i < TV_TERRAIN_SIZE * TV_TERRAIN_SIZE; ++i) {
+            int v = ed->terrain->heights[i];
+            if (v < h_min) h_min = v;
+            if (v > h_max) h_max = v;
+        }
+        if (h_max > h_min) {
+            for (int i = 0; i < TV_TERRAIN_SIZE * TV_TERRAIN_SIZE; ++i) {
+                int v = ed->terrain->heights[i];
+                ed->terrain->heights[i] = (unsigned char)(18 + (v - h_min) * (224 - 18) / (h_max - h_min));
+            }
+        }
+    }
 
-    assign_theme_textures(ed->terrain);
+    assign_theme_textures(ed->terrain, theme, seed);
     sync_terrain_gpu(ed);
     {
         double min_y = tv_terrain_height(ed->terrain, ed->camera.x, ed->camera.z) + 3.0;
@@ -783,7 +933,7 @@ void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas
         ed->custom_tex_count = 0;
         if (terrain && terrain->textures) {
             for (size_t i = 0; i < terrain->texture_count && ed->custom_tex_count < MAX_CUSTOM_TEX; ++i) {
-                const char *tn = terrain->texture_names[i];
+                const char *tn = tex_base_name(terrain->texture_names[i]);
                 if (SDL_strncasecmp(tn, "CUST", 4) == 0
                     || ((tn[0] == 'L' || tn[0] == 'l') && tn[1] >= '0' && tn[1] <= '9'
                         && (strchr(tn, 'C') != NULL || strchr(tn, 'c') != NULL))) {
@@ -1146,16 +1296,15 @@ static void remove_entity_near(TvEditor *ed, double wx, double wz)
 
 static void paint_tunnel_tile(TvEditor *ed, int tx, int tz, const char *mouth_name)
 {
-    int tex_idx = -1;
+    int tex_idx = find_texture_index(ed ? ed->terrain : NULL, mouth_name);
     if (!ed || !ed->terrain) return;
-    for (size_t i = 0; i < ed->terrain->texture_count; ++i) {
-        if (mouth_name && mouth_name[0]
-            && SDL_strcasecmp(ed->terrain->texture_names[i], mouth_name) == 0) {
-            tex_idx = (int)i;
-            break;
+    if (tex_idx < 0) {
+        for (size_t i = 0; i < ed->terrain->texture_count; ++i) {
+            if (is_tunnel_mouth_texture(ed->terrain->texture_names[i])) {
+                tex_idx = (int)i;
+                break;
+            }
         }
-        if (tex_idx < 0 && is_tunnel_mouth_texture(ed->terrain->texture_names[i]))
-            tex_idx = (int)i;
     }
     if (tex_idx >= 0) {
         int px = tx & (TV_TERRAIN_SIZE - 1);
