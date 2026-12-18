@@ -1853,7 +1853,7 @@ run_loop:
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT
             && cinema.phase == TV_CINEMATIC_FLIGHT && health.shields <= 0) {
             if (editor_playtest && editor) {
-                tv_editor_playing(editor, 0);
+                tv_editor_end_playtest(editor);
                 health.invulnerable = test_mode;
                 editor_playtest = 0;
                 editor_active = 1;
@@ -1884,7 +1884,7 @@ run_loop:
         }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT && cinema.phase == TV_CINEMATIC_COMPLETE) {
             if (editor_playtest && editor) {
-                tv_editor_playing(editor, 0);
+                tv_editor_end_playtest(editor);
                 health.invulnerable = test_mode;
                 editor_playtest = 0;
                 editor_active = 1;
@@ -2714,7 +2714,7 @@ run_loop:
             if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key == SDLK_ESCAPE) {
                 if (editor_playtest && editor) {
-                    tv_editor_playing(editor, 0);
+                    tv_editor_end_playtest(editor);
                     health.invulnerable = test_mode;
                     editor_playtest = 0;
                     editor_active = 1;
@@ -2955,7 +2955,7 @@ run_loop:
                 current_tunnel=0;
                 if (count) tv_tunnel_scene_swap(next,&tunnel,&tunnel_pickups,&tunnel_objects,
                                                 &tunnel_models,&tunnel_fighters,&tunnel_tanks,&tunnel_targets);
-                tv_editor_playing(editor, 1);
+                tv_editor_begin_playtest(editor, &tunnel.portals);
                 tv_pickups_free(&surface_pickups);
                 if (tv_editor_has_loaded_mod(editor)) {
                     if (!tv_pickups_load(path, level_name, &surface_pickups)) goto done;

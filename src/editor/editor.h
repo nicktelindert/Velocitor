@@ -65,7 +65,8 @@ const TvTunnelPortals *tv_editor_tunnels(const TvEditor *ed);
 void tv_editor_bind_tunnels(TvEditor *ed, const TvTunnelPortals *portals);
 int tv_editor_has_loaded_mod(const TvEditor *ed);
 int tv_editor_draw_tunnel(TvEditor *ed);
-void tv_editor_playing(TvEditor *ed, int playing);
+void tv_editor_begin_playtest(TvEditor *ed, const TvTunnelPortals *portals);
+void tv_editor_end_playtest(TvEditor *ed);
 int tv_editor_build_tunnel(const TvEditor *ed, size_t index, TvTunnel *out_tunnel);
 
 /* Writes a native Terminal Velocity .pod archive containing the current

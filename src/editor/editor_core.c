@@ -330,13 +330,24 @@ const char *tv_editor_requested_mod_level(const TvEditor *ed)
 
 int tv_editor_has_loaded_mod(const TvEditor *ed) { return ed ? ed->custom_mod_loaded : 0; }
 
-void tv_editor_playing(TvEditor *ed, int playing)
+void tv_editor_begin_playtest(TvEditor *ed, const TvTunnelPortals *portals)
 {
-    ed->terrain->bounded = !playing;
-    if (playing)
-        sync_terrain_gpu(ed);
-    else
-        editor_restore_snapshot(ed);
+    /* The preview POD assigns a unique level name to each tunnel. Match
+       entrances in the same order as the NAV writer, even for a loaded slot. */
+    size_t index = 0;
+    for (size_t i = 0; i < ed->mission->waypoint_count && index < portals->count; ++i) {
+        TvWaypoint *w = &ed->mission->waypoints[i];
+        if (w->type != 1) continue;
+        SDL_strlcpy(w->destination, portals->portals[index++].level, sizeof(w->destination));
+    }
+    ed->terrain->bounded = 0;
+    sync_terrain_gpu(ed);
+}
+
+void tv_editor_end_playtest(TvEditor *ed)
+{
+    ed->terrain->bounded = 1;
+    editor_restore_snapshot(ed);
 }
 
 int editor_change_mode(TvEditor *ed, TvEditorMode mode)

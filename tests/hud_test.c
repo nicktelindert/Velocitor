@@ -33,6 +33,18 @@ int main(int argc, char **argv)
     size_t i, radar_changes = 0, throttle_changes = 0, distance_changes = 0, boss_changes = 0;
     (void)argc;
     player.y = 1;
+    {
+        double bearing, distance;
+        TvHudState tunnel = state;
+        tunnel.tunnel_active = 1;
+        tunnel.tunnel_exit_y = 4;
+        tunnel.tunnel_exit_z = 4;
+        CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "EXIT"));
+        CHECK(bearing == 0 && distance == 80);
+        tunnel.waypoint = mission.waypoint_count;
+        CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "EXIT"));
+        CHECK(!strcmp(navigation_target(&state, &bearing, &distance), "TGT"));
+    }
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL init failed: %s\n", SDL_GetError());
         return 1;

@@ -1,5 +1,6 @@
 #include "editor_internal.h"
 #include "tunnel_flight.h"
+#include "route.h"
 
 #define CHECK(expr)                                                                                          \
     do {                                                                                                     \
@@ -197,6 +198,27 @@ static int round_trip(TvEditor *ed, const char *path)
     CHECK(tv_tunnel_flight_load_level(&flight, ed->pod_path, "LEVEL1-1.LVL", 1, ed->renderer, terrain));
     tv_tunnel_flight_free(&flight);
     CHECK(tv_tunnel_portals_load(ed->pod_path, "LEVEL1-1.LVL", &portals) && portals.count == 2);
+    /* Two entrances share the same theme but have distinct preview destinations. */
+    size_t entry = m->waypoint_count - 5;
+    char original[64];
+    SDL_strlcpy(original, m->waypoints[entry].destination, sizeof original);
+    CHECK(add_waypoint(m, 0, 50, 0, 50, "NEXT TARGET", 0));
+    tv_editor_begin_playtest(ed, &portals);
+    TvRoute route = {0};
+    CHECK(tv_route_init(&route, m));
+    route.waypoint = entry;
+    for (size_t i = 0; i < portals.count; ++i) {
+        const char *level = portals.portals[i].level;
+        CHECK(!strcmp(m->waypoints[route.waypoint].destination, level));
+        tv_route_enter_tunnel(&route, m, o, level);
+        CHECK(route.waypoint == entry + 2*i + 1 && m->waypoints[route.waypoint].type == 4);
+        tv_route_exit_tunnel(&route, m);
+        CHECK(route.waypoint == entry + 2*i + 2);
+    }
+    CHECK(tv_route_target_object(&m->waypoints[route.waypoint], o) == 0);
+    tv_route_free(&route);
+    tv_editor_end_playtest(ed);
+    CHECK(!strcmp(m->waypoints[entry].destination, original));
     CHECK(tv_tunnel_load(ed->pod_path, portals.portals[0].level, &tunnel));
     CHECK(tunnel.count == 10 && tunnel.segments[4].end_rx > tunnel.segments[0].start_rx);
     CHECK(tv_objects_load(ed->pod_path, portals.portals[0].level, &objects) && objects.object_count == 1);
@@ -287,9 +309,9 @@ int main(void)
     reset_flat_terrain(ed);
     apply_brush(ed, 0, 0, 0);
     CHECK(t->heights[0] > 64 && t->heights[255] == 64 && t->heights[255 * 256] == 64);
-    tv_editor_playing(ed, 1);
+    tv_editor_begin_playtest(ed, &ed->tunnels);
     CHECK(!t->bounded);
-    tv_editor_playing(ed, 0);
+    tv_editor_end_playtest(ed);
     CHECK(t->bounded && t->heights[0] == 64);
     for (int i = 0; i < 4; ++i) editor_turn(ed, 1);
     CHECK(!ed->turns && !ed->camera.yaw);

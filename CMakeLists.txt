@@ -321,7 +321,7 @@ foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
 endforeach()
 
 add_executable(editor_test tests/editor_test.c src/editor/nk_sdl3.c ${TV_EDITOR_SOURCES}
-    src/TV/gameplay/transition.c src/TV/gameplay/fighter.c
+    src/TV/gameplay/route.c src/TV/gameplay/transition.c src/TV/gameplay/fighter.c
     src/TV/gameplay/tunnel_flight.c src/TV/render/model_render.c)
 target_include_directories(editor_test PRIVATE src/editor)
 target_link_libraries(editor_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
