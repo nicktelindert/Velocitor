@@ -37,7 +37,7 @@ static void open_controls_editor(TvFrontend *f)
     f->controls_parent = f->screen;
     f->controls_selection = f->selection;
     f->controls_editable = 1;
-    f->controls_tab = 0;
+    f->controls_tab = f->gamepad_active;
     screen(f, TV_FRONT_CONTROLS);
 }
 
@@ -364,11 +364,15 @@ static int hidden_planet_unlocked(const TvFrontend *f)
 static int item_count(const TvFrontend *f)
 {
     switch (f->screen) {
-    case TV_FRONT_MAIN: return 5;
+    case TV_FRONT_MAIN: return 6;
     case TV_FRONT_PLAY: return (f->has_game ? 5 : 3) + (f->test_campaign != NULL);
     case TV_FRONT_SAVE: case TV_FRONT_LOAD: return TV_SAVE_SLOTS;
     case TV_FRONT_GAME_OVER: return 2;
-    case TV_FRONT_EPISODES: return hidden_planet_unlocked(f) ? 4 : 3;
+    case TV_FRONT_EPISODES: return (hidden_planet_unlocked(f) ? 4 : 3) + 1;
+    case TV_FRONT_CUSTOM_EPISODES:
+        return (f->mods && f->mods->count > 0)
+            ? (int)(f->mods->count < 60 ? f->mods->count : 60) + 1
+            : 2;
     case TV_FRONT_PILOT: return 2;
     case TV_FRONT_DIFFICULTY: return 4;
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
@@ -390,7 +394,7 @@ void tv_menu_line_geometry(int count, float *gap, float *scale)
 {
     const float line = FONT_HEIGHT + 2;
     *scale = 1;
-    *gap = 23;
+    *gap = count == 6 ? 20 : 23;
     if (count > 6) {
         *scale = 140.f / ((count - 1) * (line + 2) + line);
         *gap = (line + 2) * *scale;
@@ -406,8 +410,8 @@ static SDL_FRect original_button(int width, int height, int index, int count)
     float gap, text_scale, box_h, box_y, line_y;
     tv_menu_line_geometry(count, &gap, &text_scale);
     box_h = 28.0f + 4.0f + (count - 1) * gap + (FONT_HEIGHT + 2) * text_scale + 4.0f;
-    if (box_h > 182.0f) box_h = 182.0f;
-    box_y = (188.0f - box_h) * 0.5f;
+    if (box_h > 176.0f) box_h = 176.0f;
+    box_y = (178.0f - box_h) * 0.5f;
     if (box_y < 4.0f) box_y = 4.0f;
     line_y = box_y + 28.0f + 4.0f;
     return (SDL_FRect){20 * scale, (offset + line_y + index * gap) * scale,
@@ -458,11 +462,32 @@ static void change_level(TvFrontend *f, int direction)
 static TvFrontendAction choose(TvFrontend *f)
 {
     switch (f->screen) {
-    case TV_FRONT_EPISODES:
-        f->draft.episode = (size_t)f->selection;
+    case TV_FRONT_EPISODES: {
+        int custom_idx = 3;
+        if (f->selection == custom_idx) {
+            screen(f, TV_FRONT_CUSTOM_EPISODES);
+            break;
+        }
+        f->draft.is_custom = 0;
+        f->draft.episode = f->selection == 4 ? 3 : (size_t)f->selection;
         screen(f, TV_FRONT_DIFFICULTY);
         f->selection = 1;
         break;
+    }
+    case TV_FRONT_CUSTOM_EPISODES: {
+        int has_mods = f->mods && f->mods->count > 0;
+        int back_idx = has_mods ? (int)(f->mods->count < 60 ? f->mods->count : 60) : 1;
+        if (!has_mods || f->selection >= back_idx) {
+            screen(f, TV_FRONT_EPISODES);
+            f->selection = 3;
+            break;
+        }
+        f->draft.is_custom = 1;
+        f->draft.custom_mod_index = (size_t)f->selection;
+        screen(f, TV_FRONT_DIFFICULTY);
+        f->selection = 1;
+        break;
+    }
     case TV_FRONT_DIFFICULTY:
         f->draft.difficulty = difficulties[f->selection];
         screen(f, TV_FRONT_PILOT);
@@ -476,7 +501,7 @@ static TvFrontendAction choose(TvFrontend *f)
             SDL_strlcpy(f->draft.callsign, "Ice Man", sizeof(f->draft.callsign));
         /* Secret Hidden Planet episode (GEIGER.VOX): unlocked by registering as
            Terminal / Velocity (or DOS GAME.EXE's Terminal / Reality). */
-        if (f->has_hidden_episode
+        if (!f->draft.is_custom && f->has_hidden_episode
             && SDL_strcasecmp(f->draft.name, "Terminal") == 0
             && (SDL_strcasecmp(f->draft.callsign, "Velocity") == 0
                 || SDL_strcasecmp(f->draft.callsign, "Reality") == 0)) {
@@ -495,7 +520,11 @@ static TvFrontendAction choose(TvFrontend *f)
         break;
     case TV_FRONT_MAIN: {
         static const TvFrontendScreen pages[] = {TV_FRONT_PLAY, TV_FRONT_OPTIONS,
-            TV_FRONT_HELP, TV_FRONT_SCORES, TV_FRONT_QUIT};
+            TV_FRONT_HELP, TV_FRONT_SCORES, TV_FRONT_FLIGHT, TV_FRONT_QUIT};
+        if (f->selection == 4) {
+            screen(f, TV_FRONT_FLIGHT);
+            return TV_FRONT_EDITOR;
+        }
         if (pages[f->selection] == TV_FRONT_HELP) {
             f->help_page = 0;
             screen(f, TV_FRONT_HELP);
@@ -652,8 +681,19 @@ static TvFrontendAction escape(TvFrontend *f)
 {
     switch (f->screen) {
     case TV_FRONT_EPISODES: screen(f, TV_FRONT_PLAY); break;
+    case TV_FRONT_CUSTOM_EPISODES:
+        screen(f, TV_FRONT_EPISODES);
+        f->selection = 3;
+        break;
     case TV_FRONT_DIFFICULTY:
-        screen(f, TV_FRONT_EPISODES); f->selection = (int)f->draft.episode; break;
+        if (f->draft.is_custom) {
+            screen(f, TV_FRONT_CUSTOM_EPISODES);
+            f->selection = (int)f->draft.custom_mod_index;
+        } else {
+            screen(f, TV_FRONT_EPISODES);
+            f->selection = f->draft.episode == TV_CAMPAIGN_HIDDEN_EPISODE ? 4 : (int)f->draft.episode;
+        }
+        break;
     case TV_FRONT_PILOT:
         screen(f, TV_FRONT_DIFFICULTY);
         for (int i = 0; i < 4; ++i) if (difficulties[i] == f->draft.difficulty) f->selection = i;
@@ -693,6 +733,34 @@ static TvFrontendAction escape(TvFrontend *f)
     default: screen(f, TV_FRONT_MAIN); break;
     }
     return TV_FRONT_NONE;
+}
+
+/* Observe physical events before menu navigation translates buttons into keys. */
+void tv_frontend_track_input(TvFrontend *f, const SDL_Event *event)
+{
+    switch (event->type) {
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (SDL_abs((int)event->gaxis.value) < 10000) return;
+        f->gamepad_active = 1;
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        f->gamepad_active = 1;
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (!event->motion.xrel && !event->motion.yrel) return;
+        f->gamepad_active = 0;
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        f->gamepad_active = 0;
+        break;
+    default:
+        return;
+    }
+    if (!f->gamepad_active) f->osk_open = 0;
 }
 
 TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int h)
@@ -888,23 +956,6 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
 
 /* --- Controller On-Screen Keyboard (OSK) for Pilot / Save / Wisdom --- */
 
-enum { OSK_ROWS = 4, OSK_COLS = 10 };
-
-/* Special key codes in row 3 columns 7..9: ' ' = space, '\b' = backspace, '\n' = OK. */
-static const char osk_grid_upper[OSK_ROWS][OSK_COLS] = {
-    {'A','B','C','D','E','F','G','H','I','J'},
-    {'K','L','M','N','O','P','Q','R','S','T'},
-    {'U','V','W','X','Y','Z','0','1','2','3'},
-    {'4','5','6','7','8','9','-',' ','\b','\n'}
-};
-
-static const char osk_grid_lower[OSK_ROWS][OSK_COLS] = {
-    {'a','b','c','d','e','f','g','h','i','j'},
-    {'k','l','m','n','o','p','q','r','s','t'},
-    {'u','v','w','x','y','z','0','1','2','3'},
-    {'4','5','6','7','8','9','-',' ','\b','\n'}
-};
-
 int tv_frontend_text_active(const TvFrontend *f)
 {
     if (!f) return 0;
@@ -931,34 +982,10 @@ static char *active_text_field(TvFrontend *f, size_t *limit_out)
     return NULL;
 }
 
-static void osk_append_char(TvFrontend *f, char ch)
-{
-    size_t limit = 0;
-    char *field = active_text_field(f, &limit);
-    if (!field || limit < 2) return;
-    size_t len = strlen(field);
-    if (len + 1 < limit) {
-        field[len] = ch;
-        field[len + 1] = '\0';
-        f->input_error = 0;
-    }
-}
-
-static void osk_backspace(TvFrontend *f)
-{
-    size_t limit = 0;
-    char *field = active_text_field(f, &limit);
-    if (!field) return;
-    size_t len = strlen(field);
-    if (len > 0) field[len - 1] = '\0';
-    f->input_error = 0;
-}
-
 int tv_frontend_osk_move(TvFrontend *f, int dx, int dy)
 {
     if (!f || !f->osk_open || !tv_frontend_text_active(f)) return 0;
-    if (dx) f->osk_col = (f->osk_col + (dx < 0 ? OSK_COLS - 1 : 1)) % OSK_COLS;
-    if (dy) f->osk_row = (f->osk_row + (dy < 0 ? OSK_ROWS - 1 : 1)) % OSK_ROWS;
+    tv_osk_move(&f->osk, dx, dy);
     return 1;
 }
 
@@ -966,58 +993,23 @@ int tv_frontend_osk_button(TvFrontend *f, SDL_GamepadButton button, TvFrontendAc
 {
     if (action_out) *action_out = TV_FRONT_NONE;
     if (!f || !tv_frontend_text_active(f)) return 0;
+    size_t capacity;
+    char *text = active_text_field(f, &capacity);
     if (!f->osk_open) {
-        if (button == SDL_GAMEPAD_BUTTON_WEST) {
-            f->osk_open = 1;
-            f->osk_row = 0;
-            f->osk_col = 0;
-            f->osk_lower = 0;
-            return 1;
-        }
-        return 0;
+        if (!text || button != SDL_GAMEPAD_BUTTON_WEST) return 0;
+        f->osk_open = 1;
+        f->osk = (TvOsk){0};
+        return 1;
     }
-    switch (button) {
-    case SDL_GAMEPAD_BUTTON_DPAD_UP:    tv_frontend_osk_move(f, 0, -1); return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  tv_frontend_osk_move(f, 0, 1);  return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  tv_frontend_osk_move(f, -1, 0); return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: tv_frontend_osk_move(f, 1, 0);  return 1;
-    case SDL_GAMEPAD_BUTTON_WEST:
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-        osk_backspace(f);
-        return 1;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-        osk_append_char(f, ' ');
-        return 1;
-    case SDL_GAMEPAD_BUTTON_NORTH:
-        f->osk_lower = !f->osk_lower;
-        return 1;
-    case SDL_GAMEPAD_BUTTON_EAST:
-        f->osk_open = 0;
-        return 1;
-    case SDL_GAMEPAD_BUTTON_START: {
+    TvOskAction result = tv_osk_button(&f->osk, button, text, capacity);
+    if (result == TV_OSK_EDIT) f->input_error = 0;
+    if (result == TV_OSK_CLOSE) f->osk_open = 0;
+    if (result == TV_OSK_ACCEPT) {
         TvFrontendAction act = choose(f);
         if (action_out) *action_out = act;
         if (!tv_frontend_text_active(f)) f->osk_open = 0;
-        return 1;
     }
-    case SDL_GAMEPAD_BUTTON_SOUTH: {
-        char ch = f->osk_lower
-            ? osk_grid_lower[f->osk_row][f->osk_col]
-            : osk_grid_upper[f->osk_row][f->osk_col];
-        if (ch == '\b') {
-            osk_backspace(f);
-        } else if (ch == '\n') {
-            TvFrontendAction act = choose(f);
-            if (action_out) *action_out = act;
-            if (!tv_frontend_text_active(f)) f->osk_open = 0;
-        } else {
-            osk_append_char(f, ch);
-        }
-        return 1;
-    }
-    default:
-        return 1;
-    }
+    return 1;
 }
 
 /* --- Interactive Controls Binding Screen (Gamepad helpers) --- */

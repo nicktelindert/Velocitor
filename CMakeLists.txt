@@ -99,7 +99,7 @@ target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
 # The AI 2x upscaler is the only scaling path; the xBRZ per-texture
 # enhancement and the FSR1 frame upscale both retired. (ncnn + the
 # Real-ESRGAN animevideov3 x2 model) runs once at load time.
-add_library(tvtexture src/engine/render/texture.c src/engine/render/ai_scale.cpp src/engine/render/bc7_cache.cpp)
+add_library(tvtexture src/engine/render/texture_pool.cpp src/engine/render/texture.c src/engine/render/ai_scale.cpp src/engine/render/bc7_cache.cpp)
 target_include_directories(tvtexture PUBLIC ${ENGINE_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn bc7enc Threads::Threads)
 add_library(engine_particles src/engine/particle/particle.c)
@@ -122,9 +122,9 @@ target_link_libraries(tvdata PUBLIC PkgConfig::SDL3 ${TV_LIBM})
 add_library(engine_pickups src/engine/world/pickup.c)
 target_include_directories(engine_pickups PUBLIC ${ENGINE_INCLUDE_DIRS})
 target_link_libraries(engine_pickups PUBLIC tvdata PkgConfig::SDL3 ${TV_LIBM})
-add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
+add_library(tvgame src/TV/campaign/campaign.c src/TV/campaign/mods.c src/TV/campaign/scores.c src/TV/gameplay/game_pickup.c src/TV/gameplay/game_combat.c
     src/TV/gameplay/weapon.c src/TV/gameplay/player_collision.c
-    src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c src/TV/ui/controls.c)
+    src/TV/gameplay/flight.c src/TV/gameplay/savegame.c src/TV/render/terrain_atlas.c src/TV/ui/controls.c src/TV/ui/osk.c)
 target_include_directories(tvgame PUBLIC ${TV_INCLUDE_DIRS})
 target_link_libraries(tvgame PUBLIC engine_pickups)
 target_link_libraries(tvtexture PUBLIC tvdata)
@@ -184,10 +184,21 @@ set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_
 add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 target_include_directories(terrain_viewer PRIVATE ${TV_INCLUDE_DIRS})
+set(TV_EDITOR_SOURCES
+    src/editor/editor_core.c
+    src/editor/editor_terrain.c
+    src/editor/editor_entities.c
+    src/editor/editor_input.c
+    src/editor/editor_tunnels.c
+    src/editor/editor_ui.c
+    src/editor/editor_tex_flow.c
+    src/editor/editor_pod_io.c
+)
 set(VELOCITOR_SOURCES
     src/main.c
     src/app/app.c
     src/TV/game.c
+    src/TV/render/texture_warmup.c
     src/TV/install.c
     src/TV/updater.c
     src/engine/resources/iso9660.c
@@ -213,15 +224,17 @@ set(VELOCITOR_SOURCES
     src/TV/ui/credits.c
     src/TV/ui/hud.c
     src/TV/ui/notice.c
-    src/engine/video/movie.c)
+    src/engine/video/movie.c
+    src/editor/nk_sdl3.c
+    ${TV_EDITOR_SOURCES})
 add_executable(velocitor ${VELOCITOR_SOURCES})
-target_include_directories(velocitor PRIVATE src/app)
+target_include_directories(velocitor PRIVATE src/app src/editor)
 target_link_libraries(velocitor PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME velocitor_release_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_cli.cmake")
 add_executable(velocitor_check ${VELOCITOR_SOURCES})
 target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gameplay/test_pilot_frontend.c src/TV/render/test_recording.c)
-target_include_directories(velocitor_check PRIVATE src/app)
+target_include_directories(velocitor_check PRIVATE src/app src/editor)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
 add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
@@ -306,3 +319,12 @@ foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
                effects_test route_test notice_test audio_test)
     target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
 endforeach()
+
+add_executable(editor_test tests/editor_test.c src/editor/nk_sdl3.c ${TV_EDITOR_SOURCES}
+    src/TV/gameplay/route.c src/TV/gameplay/transition.c src/TV/gameplay/fighter.c
+    src/TV/gameplay/tunnel_flight.c src/TV/render/model_render.c)
+target_include_directories(editor_test PRIVATE src/editor)
+target_link_libraries(editor_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
+add_test(NAME editor_test COMMAND editor_test)
+set_tests_properties(editor_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")

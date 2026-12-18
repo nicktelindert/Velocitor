@@ -61,7 +61,8 @@ int tv_campaign_has_next(const TvCampaign *campaign)
 {
     if (!tv_campaign_current(campaign)) return 0;
     if (campaign->level + 1 < campaign->episodes[campaign->episode].entry_count) return 1;
-    /* Main episodes chain 0 -> 1 -> 2; the hidden episode is standalone. */
+    /* Main episodes chain 0 -> 1 -> 2; hidden and custom episodes are standalone. */
+    if (campaign->custom_standalone) return 0;
     return campaign->episode + 1 < TV_CAMPAIGN_MAIN_EPISODES;
 }
 

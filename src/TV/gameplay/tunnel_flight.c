@@ -121,8 +121,20 @@ int tv_tunnel_flight_load(TvTunnelFlight *flight, const char *path, SDL_Renderer
     return tv_tunnel_flight_load_level(flight, path, "ARTIC.LVL", 0, renderer, terrain);
 }
 
-int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const char *level,
-                                size_t portal, SDL_Renderer *renderer, const TvTerrain *terrain)
+static int resolve_tunnel_texture(const char *path, const TvPod *pod, SDL_Renderer *renderer,
+                                  const char *name, const unsigned char *palette, int masked,
+                                  TvWarmup *job, SDL_Texture **out)
+{
+    if (!job) {
+        *out = load_texture(path, pod, renderer, name, palette, masked);
+        return *out != NULL;
+    }
+    if (!tv_warm_next(job)) return 0;
+    return tv_warm_model_resource(job, pod, name, palette, masked);
+}
+
+static int resolve_tunnel_materials(TvTunnelFlight *flight, const char *path, const TvTunnelPortal *portal,
+                                     SDL_Renderer *renderer, const TvTerrain *terrain, TvWarmup *job)
 {
     TvPod pod = {0};
     TextFile descriptor = {0}, list = {0};
@@ -132,21 +144,8 @@ int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const 
     int32_t count;
     size_t i;
     int ok = 0;
-    memset(flight, 0, sizeof(*flight));
-    if (!tv_tunnel_portals_load(path, level, &flight->portals)) goto done;
-    if (!flight->portals.count && !portal) { ok = 1; goto done; }
-    if (portal >= flight->portals.count) {
-        fprintf(stderr, "Invalid tunnel index %zu for %s\n", portal, level);
-        goto done;
-    }
-    flight->portal_index = portal;
-    if (!tv_tunnel_load(path, flight->portals.portals[portal].level, &flight->tunnel)
-        || !flight->tunnel.count) {
-        fprintf(stderr, "Cannot load tunnel geometry for %s\n", level);
-        goto done;
-    }
     if (!tv_pod_read(path, &pod)
-        || !tv_resource_name(name, "LEVELS\\", flight->portals.portals[portal].level)
+        || !tv_resource_name(name, "LEVELS\\", portal->level)
         || !tv_read_text(path, &pod, name, &descriptor)) goto done;
     for (i = 0; i <= 5; ++i) {
         if (!tv_next_line(&descriptor, line, sizeof(line))) {
@@ -170,8 +169,56 @@ int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const 
     for (i = 0; i < flight->texture_count; ++i) {
         if (!tv_next_line(&list, line, sizeof(line))
             || !tv_resource_name(name, "ART\\", line)
-            || !(flight->textures[i] = load_texture(path, &pod, renderer, name, palette, 0))) goto done;
+            || !resolve_tunnel_texture(path, &pod, renderer, name, palette, 0, job,
+                                       &flight->textures[i])) goto done;
     }
+    if (!tv_resource_name(name, "ART\\", portal->entrance_mouth)
+        || !resolve_tunnel_texture(path, &pod, renderer, name, terrain->palette, 1, job, &flight->mouth)) goto done;
+    if (!tv_resource_name(name, "ART\\", portal->exit_mouth)
+        || !resolve_tunnel_texture(path, &pod, renderer, name, terrain->palette, 0, job, &flight->exit_mouth)) goto done;
+    ok = 1;
+done:
+    free(descriptor.data);
+    free(list.data);
+    tv_pod_free(&pod);
+    return ok;
+}
+
+void tv_warm_tunnels(const TvTerrain *terrain, const char *level, TvWarmup *job)
+{
+    TvTunnelPortals portals = {0};
+    if (!tv_tunnel_portals_load(job->path, level, &portals)) return;
+    for (size_t i = 0; i < portals.count && tv_warm_next(job); ++i) {
+        TvTunnelFlight materials = {0};
+        TvObjects objects = {0};
+        resolve_tunnel_materials(&materials, job->path, &portals.portals[i], NULL, terrain, job);
+        if (tv_warm_next(job) && tv_objects_load(job->path, portals.portals[i].level, &objects))
+            tv_warm_models(terrain, &objects, job);
+        tv_objects_free(&objects);
+    }
+    tv_tunnel_portals_free(&portals);
+}
+
+int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const char *level,
+                                size_t portal, SDL_Renderer *renderer, const TvTerrain *terrain)
+{
+    size_t i;
+    int ok = 0;
+    memset(flight, 0, sizeof(*flight));
+    if (!tv_tunnel_portals_load(path, level, &flight->portals)) goto done;
+    if (!flight->portals.count && !portal) { ok = 1; goto done; }
+    if (portal >= flight->portals.count) {
+        fprintf(stderr, "Invalid tunnel index %zu for %s\n", portal, level);
+        goto done;
+    }
+    flight->portal_index = portal;
+    if (!tv_tunnel_load(path, flight->portals.portals[portal].level, &flight->tunnel)
+        || !flight->tunnel.count) {
+        fprintf(stderr, "Cannot load tunnel geometry for %s\n", level);
+        goto done;
+    }
+    if (!resolve_tunnel_materials(flight, path, &flight->portals.portals[portal],
+                                  renderer, terrain, NULL)) goto done;
     for (i = 0; i < flight->tunnel.count; ++i) {
         const TvTunnelSegment *s = &flight->tunnel.segments[i];
         int j;
@@ -191,16 +238,9 @@ int tv_tunnel_flight_load_level(TvTunnelFlight *flight, const char *path, const 
             goto done;
         }
     }
-    if (!tv_resource_name(name, "ART\\", flight->portals.portals[portal].entrance_mouth)
-        || !(flight->mouth = load_texture(path, &pod, renderer, name, terrain->palette, 1))) goto done;
-    if (!tv_resource_name(name, "ART\\", flight->portals.portals[portal].exit_mouth)
-        || !(flight->exit_mouth = load_texture(path, &pod, renderer, name, terrain->palette, 0))) goto done;
     if (!load_obstacle_models(flight, path, renderer)) goto done;
     ok = 1;
 done:
-    free(descriptor.data);
-    free(list.data);
-    tv_pod_free(&pod);
     if (!ok) tv_tunnel_flight_free(flight);
     return ok;
 }

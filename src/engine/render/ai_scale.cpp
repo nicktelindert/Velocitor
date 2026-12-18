@@ -17,6 +17,8 @@
 
 #include <math.h>
 #include <new>
+#include <mutex>
+static std::mutex model_init;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +102,7 @@ static void configure_net_device(ncnn::Net *model)
 
 static int ai_init(void)
 {
+    std::lock_guard<std::mutex> lock(model_init);
     if (ui_ready) return 1;
     if (ui_failed) return 0;
     if (!ai_gpu_init()) { ui_failed = 1; return 0; }
@@ -120,6 +123,7 @@ static int ai_init(void)
 /* Loads the genuine level 4x model (one pass, the output kept at 4x). */
 static int level_4x_init(void)
 {
+    std::lock_guard<std::mutex> lock(model_init);
     if (level_net_4x) return 1;
     if (level_net_4x_failed) return 0;
     if (!ai_gpu_init()) return 0;
@@ -141,6 +145,7 @@ static int level_4x_init(void)
 
 static int pbr_init(TvAiPbrMap map)
 {
+    std::lock_guard<std::mutex> lock(model_init);
     if (map < 0 || map >= TV_AI_PBR_COUNT) return 0;
     if (pbr_nets[map]) return 1;
     if (pbr_failed[map]) return 0;

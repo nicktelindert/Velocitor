@@ -2,30 +2,28 @@
 #define TV_TERRAIN_ATLAS_H
 
 #include <SDL3/SDL.h>
+#include "texture_warmup.h"
 #include "../gameplay/flight.h"
 #include "terrain.h"
 
-/* The terrain atlas and sky loader: the level textures assembled into the
-   split GPU atlas from single cached BC7 (.dds) tiles (`orig_` 64x64 or
-   `up_` 256x256 via the 4x AI upscaler), plus the sky archive parser.
+/* The terrain atlas and sky loader share content-keyed BC7 images.
 
    The atlas is a virtual grid of TV_ATLAS_COLUMNS tile-texture columns
    (1 row per texture row on the GPU path, or TV_FOG_LEVELS fog rows on the
    legacy software path), chopped into split GPU textures capped at 8192x8192
    and the renderer's texture limit. */
 
-/* Builds the level terrain atlas. `ai_textures` selects Original 64x64 tiles
-   (0, `orig_*.dds`), High 256x256 1-pass 4x AI tiles (1, `up_*.dds`), or Ultra
-   512x512 2-pass 4x AI tiles downsampled from 1024x1024 (2, `ultra_*.dds`),
-   converting and caching missing tiles on first level load. */
 typedef void (*TvTerrainProgressFn)(const char *stage, int current, int total, void *userdata);
 /* Optional progress callback invoked while upscaling/encoding terrain tiles
    and PBR maps; pass NULL to disable. */
 void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata);
 
+/* Presets 0, 1 and 2 select 64, 256 and 512 texel cells. */
 TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
-                                  int fog_enabled, const char *level_name, int ai_textures);
-/* Releases the atlas and every split texture. NULL is allowed. */
+                                  int fog_enabled, int ai_textures);
+/* Caller owns the decoded preview, or NULL if this layer is uncached. */
+SDL_Surface *tv_terrain_preview(const TvTerrain *terrain, const TvTerrainAtlas *atlas, size_t index);
+/* Releases one atlas reference. NULL is allowed. */
 void tv_terrain_atlas_free(TvTerrainAtlas *atlas);
 /* The atlas cell size in texels of the last build: the flight batch and the
    GPU terrain upload share it. */
@@ -33,11 +31,12 @@ float tv_terrain_atlas_cell(void);
 /* Loads the sky bitmap and palette from the level archive into `*sky` and
    applies the sky palette to the terrain. `ai_textures` selects Original
    64x64 (0), High 256x256 (1), or Ultra 512x512 (2) with seamless periodic
-   wrap padding and per-level cache. */
+   wrap padding. A NULL renderer only prepares the shared cache. */
 int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *renderer,
                      TvTerrain *terrain, int ai_textures, SDL_Texture **sky);
 int tv_sky_load(const char *path, const char *level_name, SDL_Renderer *renderer,
                 TvTerrain *terrain, SDL_Texture **sky);
+void tv_warm_terrain(TvTerrain *terrain, TvWarmup *job);
 
 /* --- The AI batch strip layout (bug list) -------------------------------
    The AI texture mode upscales an atlas row's cells in batches: the

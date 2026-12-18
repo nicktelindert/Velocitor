@@ -127,7 +127,7 @@ jobs:
             -d packaging/velocitor.desktop \
             -i packaging/velocitor.png \
             --output appimage
-          APPIMAGE_NAME="velocitor-${VERSION//./}.appimage"
+          APPIMAGE_NAME="velocitor-x86_64.appimage"
           mv ./*.AppImage "${APPIMAGE_NAME}"
           echo "APPIMAGE_NAME=${APPIMAGE_NAME}" >> "$GITHUB_ENV"
 
@@ -229,13 +229,13 @@ jobs:
       - name: Create the zip
         run: |
           cd package
-          zip -r "../velocitor-${{ needs.version.outputs.version }}-windows-x64.zip" .
+          zip -r "../velocitor-windows-x64.zip" .
 
       - name: Upload the zip as a build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: velocitor-${{ needs.version.outputs.version }}-windows-x64-zip
-          path: velocitor-*-windows-x64.zip
+          name: velocitor-windows-x64-zip
+          path: velocitor-windows-x64.zip
 
       - name: Attach the zip to the release
         # Git Bash keeps the Windows PATH: the msys2 login shell drops it,
@@ -244,10 +244,10 @@ jobs:
         shell: bash
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            "velocitor-${{ needs.version.outputs.version }}-windows-x64.zip" \
+            "velocitor-windows-x64.zip" \
             --title "${GITHUB_REF_NAME}" --generate-notes \
             || gh release upload "${GITHUB_REF_NAME}" \
-            "velocitor-${{ needs.version.outputs.version }}-windows-x64.zip" --clobber
+            "velocitor-windows-x64.zip" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

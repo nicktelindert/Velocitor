@@ -12,6 +12,7 @@ enum {
 typedef struct {
     TvVox episodes[TV_CAMPAIGN_MAX_EPISODES];
     int has_hidden;
+    int custom_standalone;
     size_t episode, level;
 } TvCampaign;
 
