@@ -98,6 +98,10 @@ The renderer is Vulkan (SPIR-V) only.
 ## Feature complete
 The game is now feature complete since 0.5.1 but you might encounter some bugs. If you do let me no.
 
+## Documentation & Project Scope
+
+- **Technical documentation:** See [`docs/pod-format.md`](docs/pod-format.md) for the `.POD` archive layout, asset structure, and custom episode format.
+- **Contributions:** This is a solo hobby project maintained under GPLv3. Please read [`CONTRIBUTORs.md`](contributors.md) before opening issues or pull requests.
 
 ## License
 
