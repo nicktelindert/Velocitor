@@ -97,10 +97,29 @@ The renderer is Vulkan (SPIR-V) only.
 
 ## Feature complete
 The game is now feature complete since 0.5.1 but you might encounter some bugs. If you do let me no.
+# Velocitor Architecture Documentation
 
-## Documentation & Project Scope
+This directory holds the core technical specifications for **Velocitor**, an open-source (GPLv3) modern reimplementation of the 1995 DOS CD-ROM version of *Terminal Velocity*. These documents serve as the source of truth for design, refactoring, and sprint planning.
 
-- **Technical documentation:** See [`docs/pod-format.md`](docs/pod-format.md) for the `.POD` archive layout, asset structure, and custom episode format.
+## Specification Index
+
+| Document | Scope |
+| :--- | :--- |
+| [`pod-format.md`](docs/pod-format.md) | `.POD` archive structure, directory layout, and native resource formats. |
+| [`texture-caching.md`](docs/texture-caching.md) | Shared BC7/DDS texture-cache pool (`schema_v<N>/<preset>/<asset_key>_<source_hash>`), lookup/generation flow, atomic writes, and episode-select warm-up. |
+| [`level-editor.md`](docs/level-editor.md) | Integrated Terrain & Episode Builder (`custom.pod`), refactored module layout, theme-aware terrain guardrails, Tunnel & Cave Editor Mode, custom texture flow, and UX rules. |
+
+---
+
+## Core Architectural Principles
+
+- **Native Format Compatibility:** Custom episodes and mods use original *Terminal Velocity* file formats (`.POD`, `.VOX`, `.LVL`, `.RAW`, `.ACT`, `.CLR`, `.TEX`, `.DEF`, `.NAV`, `.TDF`, `.TNL`, `.PUP`, `.TXT`) so archives stay compact and do not redistribute unmodified base assets.
+- **VFS / POD Overlay:** All loaders resolve assets through a unified stack (`active_mod.pod` → `CDROM.POD` → `STARTUP.POD`), keeping mod overrides transparent to individual systems.
+- **Shared, Content-Addressed Texture Cache:** Textures are cached once in a cross-platform pool resolved via SDL3 (`SDL_GetPrefPath`). Keys incorporate a 64-bit content hash over `RAW + ACT` bytes plus quality preset and schema version, preventing collisions with custom `.POD` overrides and avoiding per-level duplication.
+- **Safe Concurrency & Persistence:** Cache entries are written to temporary files and atomically renamed into place, paired with lightweight DDS validation and single-flight locking to support scoped background warm-up on episode selection.
+- **Modular Editor Design:** The in-engine editor separates core state, input, terrain generation, entities, tunnels/caves, `.POD` I/O, texture flow, and Nuklear UI—keeping terrain wrapping disabled in Editor Mode while preserving authentic wrapping during gameplay and Playtest.
+
+## Contributions
 - **Contributions:** This is a solo hobby project maintained under GPLv3. Please read [`CONTRIBUTORs.md`](contributors.md) before opening issues or pull requests.
 
 ## License
