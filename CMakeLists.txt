@@ -184,6 +184,16 @@ set_tests_properties(tvformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_
 add_executable(terrain_viewer src/app/terrain_viewer.c src/TV/render/model_render.c)
 target_link_libraries(terrain_viewer PRIVATE tvdata tvgame tvtexture PkgConfig::SDL3 ${TV_LIBM})
 target_include_directories(terrain_viewer PRIVATE ${TV_INCLUDE_DIRS})
+set(TV_EDITOR_SOURCES
+    src/editor/editor_core.c
+    src/editor/editor_terrain.c
+    src/editor/editor_entities.c
+    src/editor/editor_input.c
+    src/editor/editor_tunnels.c
+    src/editor/editor_ui.c
+    src/editor/editor_tex_flow.c
+    src/editor/editor_pod_io.c
+)
 set(VELOCITOR_SOURCES
     src/main.c
     src/app/app.c
@@ -216,7 +226,7 @@ set(VELOCITOR_SOURCES
     src/TV/ui/notice.c
     src/engine/video/movie.c
     src/editor/nk_sdl3.c
-    src/editor/editor.c)
+    ${TV_EDITOR_SOURCES})
 add_executable(velocitor ${VELOCITOR_SOURCES})
 target_include_directories(velocitor PRIVATE src/app src/editor)
 target_link_libraries(velocitor PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
@@ -309,3 +319,12 @@ foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
                effects_test route_test notice_test audio_test)
     target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
 endforeach()
+
+add_executable(editor_test tests/editor_test.c src/editor/nk_sdl3.c ${TV_EDITOR_SOURCES}
+    src/TV/gameplay/transition.c src/TV/gameplay/fighter.c
+    src/TV/gameplay/tunnel_flight.c src/TV/render/model_render.c)
+target_include_directories(editor_test PRIVATE src/editor)
+target_link_libraries(editor_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
+add_test(NAME editor_test COMMAND editor_test)
+set_tests_properties(editor_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")

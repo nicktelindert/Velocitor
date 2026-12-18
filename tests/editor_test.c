@@ -1,0 +1,316 @@
+#include "editor_internal.h"
+#include "tunnel_flight.h"
+
+#define CHECK(expr)                                                                                          \
+    do {                                                                                                     \
+        if (!(expr)) {                                                                                       \
+            fprintf(stderr, "editor_test:%d %s\n", __LINE__, #expr);                                         \
+            return 1;                                                                                        \
+        }                                                                                                    \
+    } while (0)
+
+int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvTerrainAtlas *atlas)
+{
+    (void)scene;
+    (void)terrain;
+    (void)atlas;
+    return 1;
+}
+
+/* The viewport center is (670,350) at the test window size. */
+static void drag_pin(TvEditor *ed, int x, int z, int dx, int dz)
+{
+    SDL_Event event = { .type = SDL_EVENT_MOUSE_BUTTON_DOWN };
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 670 + x * ed->zoom;
+    event.button.y = 350 - z * ed->zoom;
+    editor_tunnel_event(ed, &event, 0);
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    event.motion.x = 670 + (x + dx) * ed->zoom;
+    event.motion.y = 350 - (z + dz) * ed->zoom;
+    editor_tunnel_event(ed, &event, 0);
+    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    event.button.button = SDL_BUTTON_LEFT;
+    editor_tunnel_event(ed, &event, 0);
+}
+
+static int pin_tests(TvEditor *ed)
+{
+    tv_editor_step(ed, .01, 1000, 700);
+    TvTerrain *t = ed->terrain;
+    t->texture_count = 3;
+    SDL_strlcpy(t->texture_names[1], "ART\\ICEHOLE.RAW", 33);
+    t->tiles[10 * 256 + 10] = 2;
+    CHECK(add_linked_tunnel(ed, 10.5, 0, 10.5, 20.5, 0, 10.5));
+    CHECK(editor_change_mode(ed, TV_EDITOR_MODE_TUNNEL));
+    CHECK(t->tiles[10 * 256 + 10] == 1);
+    drag_pin(ed, -5, 0, -1, 1);
+    CHECK(editor_tunnels_valid(ed) && ed->paths[0].pins[0].x == 9.5);
+    CHECK(t->tiles[10 * 256 + 10] == 2 && t->tiles[11 * 256 + 9] == 1);
+    CHECK(tv_world_to_map(ed->mission->waypoints[1].z) == 11.5);
+    apply_undo(ed);
+    CHECK(t->tiles[10 * 256 + 10] == 1 && ed->paths[0].pins[0].x == 10.5);
+    apply_redo(ed);
+    CHECK(t->tiles[10 * 256 + 10] == 2 && ed->paths[0].pins[0].x == 9.5);
+    drag_pin(ed, 5, 0, 1, 1);
+    CHECK(tv_world_to_map(ed->mission->waypoints[2].x) == 21.5);
+    CHECK(tv_world_to_map(ed->tunnels.portals[0].exit[2]) == 11.5);
+    drag_pin(ed, 0, 1, 0, 2);
+    CHECK(ed->paths[0].count == 3 && ed->paths[0].pins[1].z == 13.5);
+    drag_pin(ed, 0, 3, -1, -1);
+    CHECK(ed->paths[0].count == 3 && ed->paths[0].pins[1].x == 14.5);
+    drag_pin(ed, -6, 1, -20, 0);
+    CHECK(ed->paths[0].pins[0].x == 9.5 && editor_tunnels_valid(ed));
+    CHECK(editor_change_mode(ed, TV_EDITOR_MODE_TERRAIN));
+    reset_flat_terrain(ed);
+    return 0;
+}
+
+static int list_scroll_test(TvEditor *ed)
+{
+    struct nk_context *ctx = tv_nk_sdl3_context(ed->nk);
+    TvObjectDefinition def = { 0 };
+    SDL_strlcpy(def.model, "TEST.BIN", sizeof def.model);
+    memset(def.description, 'W', sizeof def.description - 1);
+    ed->objects->definitions = &def;
+    ed->objects->definition_count = 1;
+    ed->entity_cat = ENT_CAT_ALL;
+    CHECK(editor_change_mode(ed, TV_EDITOR_MODE_ENTITIES));
+    /* Ask Nuklear for a nonzero offset. It clamps it to zero on the
+       following frame if all the rows fit inside the group. */
+    for (int pass = 0; pass < 3; ++pass) {
+        tv_editor_input_begin(ed);
+        tv_editor_input_end(ed);
+        tv_editor_draw_ui(ed, ed->renderer);
+        nk_uint x = 0, y = 0;
+        CHECK(nk_begin(ctx, "Level Editor", nk_rect(12, 12, 330, 676),
+                       NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR));
+        nk_group_get_scroll(ctx, "Definitions", &x, &y);
+        if (!pass) nk_group_set_scroll(ctx, "Definitions", 500, 0);
+        nk_end(ctx);
+        tv_nk_sdl3_render(ed->nk, ed->renderer);
+        if (pass == 1) {
+            CHECK(x == 500);
+            def.description[0] = 0;
+        }
+        if (pass == 2) CHECK(x == 0);
+    }
+    ed->objects->definitions = NULL;
+    ed->objects->definition_count = 0;
+    return 0;
+}
+
+static int round_trip(TvEditor *ed, const char *path)
+{
+    TvTerrain *t = ed->terrain;
+    TvMission *m = ed->mission;
+    TvObjects *o = ed->objects;
+    CHECK(tv_terrain_load_level(ed->pod_path, kThemes[ed->theme_index].base_level, t));
+    CHECK(tv_objects_load(ed->pod_path, kThemes[ed->theme_index].base_level, o));
+    SDL_strlcpy(ed->active_level, kThemes[ed->theme_index].base_level, sizeof ed->active_level);
+    t->bounded = 1;
+    ed->custom_tex_count = 0;
+    ed->mode = TV_EDITOR_MODE_TERRAIN;
+    size_t before = t->texture_count;
+    char file[640];
+    snprintf(file, sizeof file, "%s/swatch.bmp", ed->mods_dir);
+    SDL_Surface *swatch = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGBA32);
+    CHECK(swatch);
+    unsigned char first = 0;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(SDL_FillSurfaceRect(swatch, NULL, i ? 0xffffffffU : 0xff000000U));
+        CHECK(SDL_SaveBMP(swatch, file));
+        CHECK(load_textures_from_folder(ed, ed->mods_dir, 0) == 1);
+        CHECK(t->texture_count == before + 1 && ed->custom_tex_count == 1);
+        if (!i)
+            first = ed->custom_tex[0].pixels[0];
+        else
+            CHECK(first != ed->custom_tex[0].pixels[0]);
+        CHECK(tv_editor_step(ed, .01, 1000, 700) == TV_EDITOR_REBUILD_ATLAS);
+    }
+    SDL_DestroySurface(swatch);
+    CHECK(SDL_RemovePath(file));
+    rebuild_tex_previews(ed);
+    reset_flat_terrain(ed);
+    generate_theme_terrain(ed);
+    generate_mission_route(ed);
+    CHECK(o->object_count && m->waypoint_count > 2 && m->waypoints[m->waypoint_count - 1].type == 3);
+    CHECK(add_linked_tunnel(ed, 10.5, 0, 10.5, 20.5, 0, 10.5));
+    CHECK(editor_change_mode(ed, TV_EDITOR_MODE_TUNNEL));
+    ed->tunnel_tool = 2;
+    SDL_Event click = { .type = SDL_EVENT_MOUSE_BUTTON_DOWN };
+    click.button.button = SDL_BUTTON_LEFT;
+    click.button.x = 670;
+    click.button.y = 350;
+    tv_editor_input_begin(ed);
+    tv_editor_handle_event(ed, &click);
+    tv_editor_input_end(ed);
+    CHECK(ed->paths[0].count == 5 && tv_editor_draw_tunnel(ed));
+    tv_editor_draw_ui(ed, ed->renderer);
+    click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    tv_editor_input_begin(ed);
+    tv_editor_handle_event(ed, &click);
+    tv_editor_input_end(ed);
+    EdAnchor *a = &ed->paths[0].pins[2];
+    a->walls_closed = 0;
+    CHECK(!editor_change_mode(ed, TV_EDITOR_MODE_TERRAIN));
+    CHECK(!tv_editor_write_pod(ed, path));
+    a->walls_closed = 1;
+    a->entity = 0;
+    ed->paths[0].pins[1].y = a->y = ed->paths[0].pins[3].y = -1;
+    ed->paths[0].pins[1].x -= 1;
+    CHECK(!editor_tunnels_valid(ed));
+    ed->paths[0].pins[1].x += 1;
+    push_undo(ed);
+    CHECK(editor_change_mode(ed, TV_EDITOR_MODE_TERRAIN));
+    CHECK(add_linked_tunnel(ed, 30.5, 0, 10.5, 40.5, 0, 10.5));
+    CHECK(m->waypoints[m->waypoint_count - 1].type == 3);
+    ed->tunnel_tool = 2;
+    SDL_Event near_first = { .type = SDL_EVENT_MOUSE_BUTTON_DOWN };
+    near_first.button.button = SDL_BUTTON_LEFT;
+    near_first.button.x = 670 + 2 * ed->zoom;
+    near_first.button.y = 350;
+    editor_tunnel_event(ed, &near_first, 0);
+    CHECK(ed->path_index == 0);
+    if (ed->paths[0].count > 5) apply_undo(ed);
+    ed->tunnel_tool = 0;
+    CHECK(tv_editor_write_pod(ed, path));
+    TvModList mods = { 0 };
+    CHECK(tv_mods_scan(ed->mods_dir, &mods) && mods.count == 1);
+    CHECK(tv_pod_set_overlay(path));
+    TvTunnelPortals portals = { 0 };
+    TvObjects objects = { 0 };
+    TvMission mission = { 0 };
+    TvTunnel tunnel = { 0 };
+    TvTerrain *terrain = calloc(1, sizeof *terrain);
+    CHECK(terrain && tv_terrain_load_level(ed->pod_path, "LEVEL1-1.LVL", terrain));
+    CHECK(terrain->texture_count == before + 1 &&
+          !memcmp(t->textures + before * 4096, terrain->textures + before * 4096, 4096));
+    CHECK(!memcmp(t->tiles, terrain->tiles, sizeof t->tiles));
+    CHECK(tv_objects_load(ed->pod_path, "LEVEL1-1.LVL", &objects));
+    CHECK(objects.object_count == o->object_count);
+    tv_objects_free(&objects);
+    CHECK(tv_mission_load(ed->pod_path, "LEVEL1-1.LVL", &mission));
+    CHECK(mission.waypoint_count == m->waypoint_count);
+    CHECK(tv_objects_validate_targets(o, &mission));
+    TvTunnelFlight flight = { 0 };
+    CHECK(tv_tunnel_flight_load_level(&flight, ed->pod_path, "LEVEL1-1.LVL", 1, ed->renderer, terrain));
+    tv_tunnel_flight_free(&flight);
+    CHECK(tv_tunnel_portals_load(ed->pod_path, "LEVEL1-1.LVL", &portals) && portals.count == 2);
+    CHECK(tv_tunnel_load(ed->pod_path, portals.portals[0].level, &tunnel));
+    CHECK(tunnel.count == 10 && tunnel.segments[4].end_rx > tunnel.segments[0].start_rx);
+    CHECK(tv_objects_load(ed->pod_path, portals.portals[0].level, &objects) && objects.object_count == 1);
+    tv_editor_bind_tunnels(ed, &portals);
+    CHECK(ed->paths[0].count == 5 && ed->paths[0].pins[2].y == -1 && ed->paths[0].pins[2].entity == 0);
+    editor_remove_route(ed, m->waypoint_count - 2);
+    CHECK(ed->tunnels.count == 1);
+    apply_undo(ed);
+    CHECK(ed->tunnels.count == 2);
+    apply_redo(ed);
+    CHECK(ed->tunnels.count == 1);
+    SDL_strlcpy(ed->transmission, "CHANGED", sizeof ed->transmission);
+    CHECK(write_episode_pod(ed, path, mods.items, 0));
+    CHECK(tv_mods_scan(ed->mods_dir, &mods) && mods.count == 1 && mods.items[0].vox.entry_count == 2);
+    CHECK(write_episode_pod(ed, path, mods.items, 2));
+    TvPod archive = { 0 };
+    CHECK(tv_pod_read_raw(path, &archive));
+    CHECK(tv_pod_find(&archive, "ART\\L2C00.RAW") && tv_pod_find(&archive, "ART\\CUST00.RAW"));
+    tv_pod_free(&archive);
+    char *story = (char *)editor_read_resource("TV/STARTUP.POD", "DATA\\EP1INTRO.TXT", NULL);
+    CHECK(story && !strcmp(story, "INTRO\r\n"));
+    free(story);
+    tv_terrain_free(terrain);
+    CHECK(tv_terrain_load_level(ed->pod_path, "LEVEL1-2.LVL", terrain));
+    tv_mission_free(&mission);
+    CHECK(tv_mission_load(ed->pod_path, "LEVEL1-2.LVL", &mission));
+    tv_objects_free(&objects);
+    CHECK(tv_objects_load(ed->pod_path, "LEVEL1-2.LVL", &objects));
+    tv_tunnel_portals_free(&portals);
+    CHECK(tv_tunnel_portals_load(ed->pod_path, "LEVEL1-2.LVL", &portals));
+    CHECK(portals.count == 1);
+    int theme = ed->theme_index;
+    ed->theme_index = 0;
+    ed->loading_custom = 1;
+    SDL_strlcpy(ed->requested_mod_path, path, sizeof ed->requested_mod_path);
+    tv_editor_bind_level(ed, terrain, NULL, NULL, &objects, &mission, "LEVEL1-2.LVL", 1);
+    tv_editor_bind_tunnels(ed, &portals);
+    CHECK(ed->theme_index == theme && ed->custom_tex_count == 1);
+    CHECK(!strcmp(ed->custom_tex[0].label, "swatch.bmp"));
+    CHECK(!SDL_strcasecmp(ed->custom_tex[0].name, "L2C00.RAW"));
+    CHECK(ed->tunnels.count == 1 && ed->paths[0].pins[2].cave);
+    CHECK(write_episode_pod(ed, path, mods.items, 2));
+    for (int mode = 0; mode <= TV_EDITOR_MODE_LOAD; ++mode) {
+        CHECK(editor_change_mode(ed, (TvEditorMode)mode));
+        tv_editor_input_begin(ed);
+        tv_editor_input_end(ed);
+        tv_editor_step(ed, .01, 1000, 700);
+        tv_editor_draw_ui(ed, ed->renderer);
+    }
+    ed->terrain = t;
+    ed->objects = o;
+    ed->mission = m;
+    ed->custom_mod_loaded = 0;
+    tv_mods_free(&mods);
+    tv_terrain_free(terrain);
+    free(terrain);
+    tv_tunnel_free(&tunnel);
+    tv_tunnel_portals_free(&portals);
+    tv_objects_free(&objects);
+    tv_mission_free(&mission);
+    tv_pod_set_overlay(NULL);
+    tv_terrain_free(t);
+    tv_objects_free(o);
+    tv_mission_free(m);
+    clear_undo(ed);
+    editor_tunnels_clear(ed);
+    return 0;
+}
+
+int main(void)
+{
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    SDL_Window *window = NULL;
+    SDL_Renderer *renderer = NULL;
+    CHECK(SDL_CreateWindowAndRenderer("editor", 1000, 700, SDL_WINDOW_HIDDEN, &window, &renderer));
+    char dir[128], path[192];
+    snprintf(dir, sizeof dir, "editor-test-%llu", (unsigned long long)SDL_GetPerformanceCounter());
+    CHECK(SDL_CreateDirectory(dir));
+    snprintf(path, sizeof path, "%s/world.pod", dir);
+    TvEditor *ed = tv_editor_create(window, renderer, "TV/CDROM.POD", dir);
+    CHECK(ed && ed->brush_radius == 1 && ed->texture_radius == 1 && ed->brush_strength == 1);
+    TvTerrain *t = calloc(1, sizeof *t);
+    TvMission m = { 0 };
+    TvObjects o = { 0 };
+    CHECK(t);
+    t->bounded = 1;
+    tv_editor_bind_level(ed, t, NULL, NULL, &o, &m, "ARTIC.LVL", 1);
+    reset_flat_terrain(ed);
+    apply_brush(ed, 0, 0, 0);
+    CHECK(t->heights[0] > 64 && t->heights[255] == 64 && t->heights[255 * 256] == 64);
+    tv_editor_playing(ed, 1);
+    CHECK(!t->bounded);
+    tv_editor_playing(ed, 0);
+    CHECK(t->bounded && t->heights[0] == 64);
+    for (int i = 0; i < 4; ++i) editor_turn(ed, 1);
+    CHECK(!ed->turns && !ed->camera.yaw);
+    CHECK(!pin_tests(ed));
+    CHECK(!list_scroll_test(ed));
+    tv_terrain_free(t);
+    tv_mission_free(&m);
+    clear_undo(ed);
+    if (SDL_GetPathInfo(ed->pod_path, NULL)) {
+        for (int theme = 0; theme < 6; ++theme) {
+            ed->theme_index = theme;
+            SDL_strlcpy(ed->transmission, "INTRO", sizeof ed->transmission);
+            CHECK(!round_trip(ed, path));
+            CHECK(SDL_RemovePath(path));
+        }
+    }
+    tv_editor_destroy(ed);
+    free(t);
+    SDL_RemovePath(dir);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}

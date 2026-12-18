@@ -21,6 +21,8 @@ void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata);
 /* Presets 0, 1 and 2 select 64, 256 and 512 texel cells. */
 TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
                                   int fog_enabled, int ai_textures);
+/* Caller owns the decoded preview, or NULL if this layer is uncached. */
+SDL_Surface *tv_terrain_preview(const TvTerrain *terrain, const TvTerrainAtlas *atlas, size_t index);
 /* Releases one atlas reference. NULL is allowed. */
 void tv_terrain_atlas_free(TvTerrainAtlas *atlas);
 /* The atlas cell size in texels of the last build: the flight batch and the

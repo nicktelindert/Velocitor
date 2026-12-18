@@ -1178,9 +1178,10 @@ static int cockpit_select_screen(TvFrontend *f, SDL_Renderer *r, int width, int 
     if (!monitor_screen(f, r, width, height)) return 0;
     if (f->screen == TV_FRONT_EPISODES) {
         const char *items[5];
-        int count = hidden ? 4 : 3;
+        int count = 3;
         for (int i = 0; i < count; ++i) items[i] = episodes[i];
         items[count++] = "Custom Episodes";
+        if (hidden) items[count++] = episodes[3];
         return cockpit_menu(f, r, width, height, "Select Mission", items, count);
     }
     if (f->screen == TV_FRONT_CUSTOM_EPISODES) {

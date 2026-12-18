@@ -946,9 +946,10 @@ load_level:
     if (!tv_terrain_load_level(path, level_name, terrain) || !tv_mission_load(path, level_name, &mission)
         || !tv_objects_load(path, level_name, &objects)
         || !tv_objects_validate_targets(&objects, &mission)) goto done;
+    terrain->bounded = editor_active;
     if (!tv_terrain_smooth(terrain)) goto done;
     terrain->smooth_enabled = smooth_terrain;
-    tv_game_apply_difficulty(&objects, profile.difficulty);
+    if (!editor_active) tv_game_apply_difficulty(&objects, profile.difficulty);
     if (fog_enabled && !tv_terrain_load_fog(path, level_name, terrain)) goto done;
     camera = tv_flight_spawn(&mission, terrain);
     tv_frontend_init(&front, &objects);
@@ -1218,6 +1219,7 @@ load_level:
     PROFILE_STEP("level: terrain atlas built");
     if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
     if (editor_active && editor) {
+        if (!tv_pod_get_overlay()) tv_pickups_free(&surface_pickups);
         tv_editor_bind_level(editor, terrain, atlas, gpu_scene, &objects, &mission, level_name, 1);
         if (tv_editor_has_loaded_mod(editor))
             tv_editor_bind_tunnels(editor, &tunnel.portals);
@@ -1851,6 +1853,8 @@ run_loop:
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT
             && cinema.phase == TV_CINEMATIC_FLIGHT && health.shields <= 0) {
             if (editor_playtest && editor) {
+                tv_editor_playing(editor, 0);
+                health.invulnerable = test_mode;
                 editor_playtest = 0;
                 editor_active = 1;
                 tunnel.active = 0;
@@ -1880,6 +1884,8 @@ run_loop:
         }
         if (frontend_enabled && front.screen == TV_FRONT_FLIGHT && cinema.phase == TV_CINEMATIC_COMPLETE) {
             if (editor_playtest && editor) {
+                tv_editor_playing(editor, 0);
+                health.invulnerable = test_mode;
                 editor_playtest = 0;
                 editor_active = 1;
                 tunnel.active = 0;
@@ -2445,6 +2451,7 @@ run_loop:
                     if (editor) {
                         editor_active = 1;
                         editor_playtest = 0;
+                        tv_pod_set_overlay(NULL);
                         tv_model_scene_set_load_all(1);
                         SDL_ShowCursor();
                         SDL_StartTextInput(window);
@@ -2707,6 +2714,8 @@ run_loop:
             if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
                 && event.key.key == SDLK_ESCAPE) {
                 if (editor_playtest && editor) {
+                    tv_editor_playing(editor, 0);
+                    health.invulnerable = test_mode;
                     editor_playtest = 0;
                     editor_active = 1;
                     SDL_ShowCursor();
@@ -2906,6 +2915,56 @@ run_loop:
                 continue;
             }
             if (ed_act == TV_EDITOR_PLAYTEST) {
+                /* Stage all native scenes before releasing the previous set. */
+                size_t count = tv_editor_tunnels(editor)->count;
+                TvTunnelScene *next = count ? calloc(count,sizeof(*next)) : NULL;
+                unsigned char *found = count ? calloc(count,1) : NULL;
+                if (count) {
+                    char preview[512];
+                    SDL_CreateDirectory(mods_dir);
+                    int len = snprintf(preview,sizeof preview,"%s/.play-%llu.tmp",mods_dir,
+                                       (unsigned long long)SDL_GetTicksNS());
+                    int ready = next && found && len>0 && (size_t)len<sizeof preview
+                             && tv_editor_write_pod(editor,preview);
+                    if (ready) {
+                        tv_pod_thread_overlay(preview);
+                        for (size_t i=0;i<count && ready;++i)
+                            ready=tv_tunnel_scene_load(&next[i],path,"LEVEL1-1.LVL",i,
+                                                       renderer,terrain,pickup_radii,profile.difficulty);
+                        tv_pod_thread_overlay(NULL);
+                        SDL_RemovePath(preview);
+                    }
+                    if (!ready) {
+                        if (next) for (size_t i=0;i<count;++i) tv_tunnel_scene_free(next+i);
+                        free(next);
+                        free(found);
+                        SDL_Log("Could not prepare playtest tunnels");
+                        continue;
+                    }
+                }
+                TvTunnelScene old = {0};
+                tv_tunnel_scene_swap(&old,&tunnel,&tunnel_pickups,&tunnel_objects,
+                                     &tunnel_models,&tunnel_fighters,&tunnel_tanks,&tunnel_targets);
+                tv_tunnel_scene_free(&old);
+                for (size_t i=0;i<tunnel_count;++i) tv_tunnel_scene_free(other_tunnels+i);
+                free(other_tunnels);
+                free(found_tunnels);
+                other_tunnels=next;
+                found_tunnels=found;
+                tunnel_count=count;
+                current_tunnel=0;
+                if (count) tv_tunnel_scene_swap(next,&tunnel,&tunnel_pickups,&tunnel_objects,
+                                                &tunnel_models,&tunnel_fighters,&tunnel_tanks,&tunnel_targets);
+                tv_editor_playing(editor, 1);
+                tv_pickups_free(&surface_pickups);
+                if (tv_editor_has_loaded_mod(editor)) {
+                    if (!tv_pickups_load(path, level_name, &surface_pickups)) goto done;
+                    for (size_t i = 0; i < surface_pickups.count; ++i) {
+                        TvPickup *p = surface_pickups.items + i;
+                        p->radius = pickup_radii[p->type];
+                        p->y = tv_terrain_height(terrain, p->x, p->z) + 2.0 * p->radius;
+                    }
+                }
                 editor_active = 0;
                 editor_playtest = 1;
                 SDL_StopTextInput(window);
@@ -2917,6 +2976,7 @@ run_loop:
                     objects.objects[n].destroyed = 0;
                     objects.objects[n].strength = objects.objects[n].initial_strength;
                 }
+                tv_game_apply_difficulty(&objects, profile.difficulty);
                 tunnel.active = 0;
                 world_space = TV_SPACE_SURFACE;
                 tunnels_found = 0;
@@ -2943,32 +3003,17 @@ run_loop:
                             tv_weapon_target_bounds(&weapon_targets[n], model, def->logic);
                     }
                 }
-                camera = *tv_editor_camera(editor);
+                camera = tv_flight_spawn(&mission,terrain);
                 speed = actual_speed = TV_FLIGHT_START_SPEED;
                 flight_controls = (TvFlightControls){0};
                 tv_weapon_clear_projectiles(&weapon);
                 shots.count = 0;
                 tv_effects_clear(effects);
-                tv_route_init(&route, &mission);
-                {
-                    const TvTunnelPortals *ed_tunnels = tv_editor_tunnels(editor);
-                    if (ed_tunnels && ed_tunnels->count > 0 && tunnel.portals.count > 0) {
-                        tunnel.portals.portals[0] = ed_tunnels->portals[0];
-                        TvTunnel empty_tun = {0};
-                        if (tv_editor_build_empty_tunnel(editor, 0, &empty_tun)) {
-                            tv_tunnel_free(&tunnel.tunnel);
-                            tunnel.tunnel = empty_tun;
-                        }
-                        tunnel_pickups.count = 0;
-                        tunnel_objects.object_count = 0;
-                        free(tunnel_fighters); tunnel_fighters = NULL;
-                        free(tunnel_tanks); tunnel_tanks = NULL;
-                        free(tunnel_targets); tunnel_targets = NULL;
-                    }
-                }
+                tv_route_free(&route);
+                if (!tv_route_init(&route, &mission)) goto done;
                 front.screen = TV_FRONT_FLIGHT;
                 cinema.phase = TV_CINEMATIC_FLIGHT;
-                health = (TvPlayerHealth){.shields = 65535, .difficulty = profile.difficulty};
+                health = (TvPlayerHealth){.shields = 65535, .invulnerable = 1, .difficulty = profile.difficulty};
                 accumulator = 0;
                 last = SDL_GetPerformanceCounter();
                 continue;
@@ -2997,7 +3042,7 @@ run_loop:
                 TvFlightCamera ecam = *tv_editor_camera(editor);
                 ecam.width = ew;
                 ecam.height = eh;
-                if (atlas) {
+                if (!tv_editor_draw_tunnel(editor) && atlas) {
                     tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,
                                         pickup_models, &pickup_object_list, &surface_pickups,
                                         &ecam, NULL, NULL, &shots, 0, &ecam, NULL, 0,

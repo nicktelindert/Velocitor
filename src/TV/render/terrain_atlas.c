@@ -297,6 +297,25 @@ static TvPoolEntry *open_tile(const TvTerrain *terrain, size_t i, int mode, int 
                         mode == 2 ? 512 : mode ? 256 : 64);
 }
 
+SDL_Surface *tv_terrain_preview(const TvTerrain *terrain, const TvTerrainAtlas *atlas, size_t index)
+{
+    if (!atlas || !terrain || index >= terrain->texture_count) return NULL;
+    int mode = atlas->cell >= 512 ? 2 : atlas->cell >= 256 ? 1 : 0;
+    TvPoolEntry *entry = open_tile(terrain, index, mode, 0);
+    TvBc7Image image = {0};
+    SDL_Surface *preview = NULL;
+    if (tv_pool_get(entry, 0, &image)) {
+        preview = tv_bc7_decode_mip_surface(&image, mode == 2 ? 3 : mode == 1 ? 2 : 0);
+        tv_bc7_free(&image);
+    }
+    tv_pool_close(entry);
+    if (preview && (preview->w != TV_TILE_SIZE || preview->h != TV_TILE_SIZE)) {
+        SDL_DestroySurface(preview);
+        return NULL;
+    }
+    return preview;
+}
+
 static void free_bc7_tiles(TvBc7Image *tiles, size_t count)
 {
     if (!tiles) return;

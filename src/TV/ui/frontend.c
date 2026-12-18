@@ -463,13 +463,13 @@ static TvFrontendAction choose(TvFrontend *f)
 {
     switch (f->screen) {
     case TV_FRONT_EPISODES: {
-        int custom_idx = hidden_planet_unlocked(f) ? 4 : 3;
+        int custom_idx = 3;
         if (f->selection == custom_idx) {
             screen(f, TV_FRONT_CUSTOM_EPISODES);
             break;
         }
         f->draft.is_custom = 0;
-        f->draft.episode = (size_t)f->selection;
+        f->draft.episode = f->selection == 4 ? 3 : (size_t)f->selection;
         screen(f, TV_FRONT_DIFFICULTY);
         f->selection = 1;
         break;
@@ -479,7 +479,7 @@ static TvFrontendAction choose(TvFrontend *f)
         int back_idx = has_mods ? (int)(f->mods->count < 60 ? f->mods->count : 60) : 1;
         if (!has_mods || f->selection >= back_idx) {
             screen(f, TV_FRONT_EPISODES);
-            f->selection = hidden_planet_unlocked(f) ? 4 : 3;
+            f->selection = 3;
             break;
         }
         f->draft.is_custom = 1;
@@ -501,7 +501,7 @@ static TvFrontendAction choose(TvFrontend *f)
             SDL_strlcpy(f->draft.callsign, "Ice Man", sizeof(f->draft.callsign));
         /* Secret Hidden Planet episode (GEIGER.VOX): unlocked by registering as
            Terminal / Velocity (or DOS GAME.EXE's Terminal / Reality). */
-        if (f->has_hidden_episode
+        if (!f->draft.is_custom && f->has_hidden_episode
             && SDL_strcasecmp(f->draft.name, "Terminal") == 0
             && (SDL_strcasecmp(f->draft.callsign, "Velocity") == 0
                 || SDL_strcasecmp(f->draft.callsign, "Reality") == 0)) {
@@ -683,7 +683,7 @@ static TvFrontendAction escape(TvFrontend *f)
     case TV_FRONT_EPISODES: screen(f, TV_FRONT_PLAY); break;
     case TV_FRONT_CUSTOM_EPISODES:
         screen(f, TV_FRONT_EPISODES);
-        f->selection = hidden_planet_unlocked(f) ? 4 : 3;
+        f->selection = 3;
         break;
     case TV_FRONT_DIFFICULTY:
         if (f->draft.is_custom) {
@@ -691,7 +691,7 @@ static TvFrontendAction escape(TvFrontend *f)
             f->selection = (int)f->draft.custom_mod_index;
         } else {
             screen(f, TV_FRONT_EPISODES);
-            f->selection = (int)f->draft.episode;
+            f->selection = f->draft.episode == TV_CAMPAIGN_HIDDEN_EPISODE ? 4 : (int)f->draft.episode;
         }
         break;
     case TV_FRONT_PILOT:

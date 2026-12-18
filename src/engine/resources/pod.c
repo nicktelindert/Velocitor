@@ -96,43 +96,56 @@ fail:
     return 0;
 }
 
+/* Keep raw indexes intact for scanners. During a custom campaign both
+   startup and world loaders see the same prioritized resource namespace. */
+static int sibling_archive(const char *path, char sibling[1024])
+{
+    const char *name = path;
+    for (const char *p = path; *p; ++p)
+        if (*p == '/' || *p == '\\') name = p+1;
+    int cd = !ascii_strcasecmp(name,"CDROM.POD");
+    if ((!cd && ascii_strcasecmp(name,"STARTUP.POD")) || name-path > 1000) return 0;
+    snprintf(sibling,1024,"%.*s%s",(int)(name-path),path,cd ? "STARTUP.POD" : "CDROM.POD");
+    return cd ? 1 : 2;
+}
+
+static int entry_compare(const void *left, const void *right)
+{
+    const TvPodEntry *a = left, *b = right;
+    return ascii_strcasecmp(a->name,b->name);
+}
+
 int tv_pod_read(const char *path, TvPod *pod)
 {
-    TvPod overlay = {0};
+    TvPod overlay = {0}, sibling = {0};
     const char *active = thread_overlay ? thread_overlay : pod_overlay_path;
-    size_t i;
     if (!tv_pod_read_raw(path, pod)) return 0;
-    if (!active[0] || strcmp(path, active) == 0) return 1;
-    if (!tv_pod_read_raw(active, &overlay)) return 1;
-    for (i = 0; i < overlay.entry_count; ++i) {
-        const TvPodEntry *src = &overlay.entries[i];
-        size_t j;
-        int replaced = 0;
-        for (j = 0; j < pod->entry_count; ++j) {
-            if (ascii_strcasecmp(pod->entries[j].name, src->name) == 0) {
-                pod->entries[j].size = src->size;
-                pod->entries[j].offset = src->offset;
-                pod->entries[j].source_index = 1;
-                replaced = 1;
-                break;
+    if (!active[0] || !strcmp(path,active) || !tv_pod_read_raw(active,&overlay)) return 1;
+    char other[1024];
+    int order = sibling_archive(path,other);
+    if (order) tv_pod_read_raw(other,&sibling);
+    const TvPod *layers[] = {&overlay,order==2 ? &sibling : pod,order==2 ? pod : &sibling};
+    size_t count = 0, capacity = overlay.entry_count + pod->entry_count + sibling.entry_count;
+    TvPodEntry *merged = calloc(capacity ? capacity : 1,sizeof(*merged));
+    if (merged) {
+        for (int i=0;i<3;++i) {
+            const TvPod *layer=layers[i];
+            size_t previous=count;
+            for (size_t j=0;j<layer->entry_count;++j) {
+                TvPodEntry entry=layer->entries[j];
+                if (bsearch(&entry,merged,previous,sizeof entry,entry_compare)) continue;
+                entry.source_index=layer==pod ? 0 : layer==&overlay ? 1 : 2;
+                merged[count++]=entry;
             }
-        }
-        if (!replaced) {
-            TvPodEntry *grown = realloc(pod->entries,
-                                        (pod->entry_count + 1) * sizeof(*grown));
-            if (!grown) {
-                tv_pod_free(&overlay);
-                tv_pod_free(pod);
-                return 0;
-            }
-            pod->entries = grown;
-            pod->entries[pod->entry_count] = *src;
-            pod->entries[pod->entry_count].source_index = 1;
-            ++pod->entry_count;
+            if (i<2) qsort(merged,count,sizeof(*merged),entry_compare);
         }
     }
     tv_pod_free(&overlay);
-    return 1;
+    tv_pod_free(&sibling);
+    free(pod->entries);
+    pod->entries=merged;
+    pod->entry_count=count;
+    return merged!=NULL;
 }
 
 const TvPodEntry *tv_pod_find(const TvPod *pod, const char *name)
@@ -154,8 +167,14 @@ int tv_pod_read_entry(const char *path, const TvPodEntry *entry,
     if (path == NULL || entry == NULL || buffer == NULL || buffer_size < entry->size)
         return 0;
     const char *active = thread_overlay ? thread_overlay : pod_overlay_path;
-    if (entry->source_index == 1 && active[0])
+    char sibling[1024];
+    if (entry->source_index == 1) {
+        if (!active[0]) return 0;
         src_path = active;
+    } else if (entry->source_index == 2) {
+        if (!sibling_archive(path,sibling)) return 0;
+        src_path = sibling;
+    }
 #if LONG_MAX < UINT32_MAX
     if (entry->offset > LONG_MAX) return 0;
 #endif

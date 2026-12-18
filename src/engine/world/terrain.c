@@ -53,6 +53,10 @@ static double terrain_sample(const TvTerrain *terrain, double x, double z, doubl
     double fx, fz, a, b, c, d;
     unsigned scale = terrain->smooth_enabled ? TV_TERRAIN_SUBDIVISIONS : 1;
     unsigned size = TV_MAP_SIZE * scale;
+    if (terrain->bounded) {
+        x = fmax(0, fmin(x, TV_MAP_SIZE - 1));
+        z = fmax(0, fmin(z, TV_MAP_SIZE - 1));
+    }
     x -= floor(x / TV_MAP_SIZE) * TV_MAP_SIZE;
     z -= floor(z / TV_MAP_SIZE) * TV_MAP_SIZE;
     x *= scale;
@@ -61,6 +65,10 @@ static double terrain_sample(const TvTerrain *terrain, double x, double z, doubl
     iz = (unsigned)z;
     nx = (ix + 1) % size;
     nz = (iz + 1) % size;
+    if (terrain->bounded) {
+        if (!nx) nx = ix;
+        if (!nz) nz = iz;
+    }
     fx = x - ix;
     fz = z - iz;
     if (terrain->smooth_enabled) {
@@ -120,6 +128,12 @@ int tv_terrain_tile_natural(const TvTerrain *terrain, unsigned texture)
     return natural_ground_texture(terrain->texture_names[texture]);
 }
 
+static int grid_index(int x, int bounded)
+{
+    if (!bounded) return x & 255;
+    return x < 0 ? 0 : x > 255 ? 255 : x;
+}
+
 int tv_terrain_smooth(TvTerrain *terrain)
 {
     const unsigned size = TV_MAP_SIZE * TV_TERRAIN_SUBDIVISIONS;
@@ -139,7 +153,8 @@ int tv_terrain_smooth(TvTerrain *terrain)
         for (int j = 0; j < 4; ++j) {
             double p[4];
             for (int i = 0; i < 4; ++i)
-                p[i] = terrain->heights[((iz + j - 1) & 255) * TV_MAP_SIZE + ((ix + i - 1) & 255)] / 32.0;
+                p[i] = terrain->heights[grid_index(iz + j - 1, terrain->bounded) * TV_MAP_SIZE
+                                        + grid_index(ix + i - 1, terrain->bounded)] / 32.0;
             rows[j] = cubic(p[0], p[1], p[2], p[3], fx);
             if (j == 1 || j == 2) { corners[(j - 1) * 2] = p[1]; corners[(j - 1) * 2 + 1] = p[2]; }
         }

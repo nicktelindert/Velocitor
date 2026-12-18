@@ -16,6 +16,7 @@ typedef enum {
     TV_EDITOR_MODE_TEXTURE,
     TV_EDITOR_MODE_ENTITIES,
     TV_EDITOR_MODE_TARGETS,
+    TV_EDITOR_MODE_TUNNEL,
     TV_EDITOR_MODE_EPISODE,
     TV_EDITOR_MODE_LOAD
 } TvEditorMode;
@@ -63,7 +64,9 @@ const char *tv_editor_requested_mod_level(const TvEditor *ed);
 const TvTunnelPortals *tv_editor_tunnels(const TvEditor *ed);
 void tv_editor_bind_tunnels(TvEditor *ed, const TvTunnelPortals *portals);
 int tv_editor_has_loaded_mod(const TvEditor *ed);
-int tv_editor_build_empty_tunnel(const TvEditor *ed, size_t index, TvTunnel *out_tunnel);
+int tv_editor_draw_tunnel(TvEditor *ed);
+void tv_editor_playing(TvEditor *ed, int playing);
+int tv_editor_build_tunnel(const TvEditor *ed, size_t index, TvTunnel *out_tunnel);
 
 /* Writes a native Terminal Velocity .pod archive containing the current
    custom episode and level data. */
