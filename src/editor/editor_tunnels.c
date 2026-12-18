@@ -66,8 +66,7 @@ static void init_path(EdPath *q, const TvTunnelPortal *p, const char *ref)
     SDL_strlcpy(q->reference, ref, sizeof(q->reference));
 }
 
-int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z, double out_x, double out_y,
-                      double out_z)
+int editor_append_tunnel(TvEditor *ed, double in_x, double in_z, double out_x, double out_z)
 {
     TvTunnelPortal *grown;
     TvTunnelPortal *p;
@@ -84,8 +83,9 @@ int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z, doubl
     ed->tunnels.portals = grown;
     flatten_ground_under(ed->terrain, in_x, in_z, 1);
     flatten_ground_under(ed->terrain, out_x, out_z, 1);
-    in_y = tv_terrain_height(ed->terrain, in_x, in_z);
-    out_y = tv_terrain_height(ed->terrain, out_x, out_z);
+    /* Both pads are flat, but the smoothed height cache is still stale. */
+    double in_y = ed->terrain->heights[(int)in_z * TV_TERRAIN_SIZE + (int)in_x] / 32.0;
+    double out_y = ed->terrain->heights[(int)out_z * TV_TERRAIN_SIZE + (int)out_x] / 32.0;
     ed->path_index = (int)ed->tunnels.count;
     p = &ed->tunnels.portals[ed->tunnels.count++];
     memset(p, 0, sizeof(*p));
@@ -101,7 +101,6 @@ int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z, doubl
     init_path(&ed->paths[ed->path_index], p, p->level);
     if (!add_waypoint(ed->mission, 1, in_x, in_y, in_z, "TUNNEL IN", -1) ||
         !add_waypoint(ed->mission, 4, out_x, out_y, out_z, "TUNNEL OUT", -1)) {
-        editor_restore_snapshot(ed);
         return 0;
     }
     for (size_t i = ed->mission->waypoint_count; i-- > 0;) {
@@ -111,6 +110,20 @@ int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z, doubl
         break;
     }
     editor_stamp_portals(ed, ed->path_index);
+    return 1;
+}
+
+int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z, double out_x, double out_y,
+                      double out_z)
+{
+    (void)in_y;
+    (void)out_y;
+    if (!ed) return 0;
+    size_t before = ed->tunnels.count;
+    if (!editor_append_tunnel(ed, in_x, in_z, out_x, out_z)) {
+        if (ed->tunnels.count != before) editor_restore_snapshot(ed);
+        return 0;
+    }
     sync_terrain_gpu(ed);
     push_undo(ed);
     return 1;

@@ -222,7 +222,7 @@ int append_object_at(TvObjects *objs, TvTerrain *terrain, size_t def_idx, double
     obj->x = (int32_t)(wx * 1048576.0);
     obj->z = (int32_t)(wz * 1048576.0);
     h = tv_terrain_height(terrain, wx, wz);
-    obj->y = (int32_t)(h * 32.0);
+    obj->y = (int32_t)(h * 1048576.0);
     obj->strength = obj->initial_strength = 40;
     return (int)obj_idx;
 }
@@ -255,10 +255,150 @@ void place_entity_at(TvEditor *ed, int tx, int tz)
     }
 }
 
+/* Flight starts half a tile above the ground. Try nearby headings on the
+   approach side of the first target, preferring a clear, level sightline. */
+static void align_mission_start(TvEditor *ed, double approach)
+{
+    TvWaypoint *start = ed->mission->waypoints;
+    if (ed->mission->waypoint_count < 2 || start->type != 6 || start[1].type != 0) return;
+    double tx = tv_world_to_map(start[1].x), tz = tv_world_to_map(start[1].z);
+    double target_y = tv_terrain_height(ed->terrain, tx, tz) + 0.25;
+    double best = HUGE_VAL;
+    /* Keep Desert's stationary helicopter within six seconds of normal flight. */
+    const int desert = ed->theme_index == 2;
+    const int max_distance = desert ? 3 : 8;
+    const int min_distance = desert ? 3 : 4;
+    for (int distance = max_distance; distance >= min_distance; --distance) {
+        for (int i = -8; i <= 8; ++i) {
+            double angle = approach + i * 0.15;
+            double dx = distance * cos(angle), dz = distance * sin(angle);
+            double x = tx - dx, z = tz - dz;
+            double y = tv_terrain_height(ed->terrain, x, z) + 0.5;
+            double score = fabs(y - target_y) + 0.05 * abs(i) + (max_distance - distance) * 0.5;
+            for (int j = 1; j < 32; ++j) {
+                double f = j / 32.0;
+                double ground = tv_terrain_height(ed->terrain, x + f * dx, z + f * dz);
+                double clearance = y + f * (target_y - y) - ground;
+                if (clearance < 0.1) score += 100.0 * (0.1 - clearance);
+            }
+            if (score >= best) continue;
+            best = score;
+            start->x = (int32_t)(x * 1048576.0);
+            start->y = (int32_t)(y * 1048576.0);
+            start->z = (int32_t)(z * 1048576.0);
+            start->yaw = (int32_t)lround(atan2(dx, dz) * (65536.0 / 6.283185307179586)) & 65535;
+        }
+    }
+}
+
+/* Nearby objects also flatten terrain. Finish the target pads last, then
+   rebuild smoothing before sampling heights for the DEF and NAV files. */
+void editor_finish_placements(TvEditor *ed)
+{
+    size_t count = ed->objects ? ed->objects->object_count : 0;
+    for (size_t i = 0; i < count; ++i) {
+        const TvObject *o = &ed->objects->objects[i];
+        if (object_is_target(ed->mission, (int32_t)i))
+            flatten_ground_under(ed->terrain, tv_world_to_map(o->x), tv_world_to_map(o->z), 2);
+    }
+    sync_terrain_gpu(ed);
+    for (size_t i = 0; i < count; ++i) {
+        TvObject *o = &ed->objects->objects[i];
+        if (is_flying_enemy_logic(ed->objects->definitions[o->definition].logic) &&
+            !object_is_target(ed->mission, (int32_t)i))
+            continue;
+        double h = tv_terrain_height(ed->terrain, tv_world_to_map(o->x), tv_world_to_map(o->z));
+        o->y = (int32_t)(h * 1048576.0);
+    }
+    if (!ed->mission) return;
+    for (size_t i = 0; i < ed->mission->waypoint_count; ++i) {
+        TvWaypoint *w = &ed->mission->waypoints[i];
+        if (w->type == 3 || w->type == 2) {
+            double h = tv_terrain_height(ed->terrain, tv_world_to_map(w->x), tv_world_to_map(w->z));
+            w->y = (int32_t)((h + (w->type == 3 ? 2.0 : 0.0)) * 1048576.0);
+        }
+        if (w->type != 0 || w->target_count != 1) continue;
+        size_t id = (size_t)w->target_ids[0];
+        if (id < count) w->y = ed->objects->objects[id].y;
+    }
+}
+
+static double distance_from_start(const TvWaypoint *start, const TvWaypoint *target)
+{
+    return hypot((double)target->x - start->x, (double)target->z - start->z);
+}
+
+/* At this stage the route contains only START and the generated targets. */
+static void sort_generated_targets(TvMission *mission)
+{
+    TvWaypoint *w = mission->waypoints;
+    for (size_t i = 2; i < mission->waypoint_count; ++i) {
+        TvWaypoint target = w[i];
+        double distance = distance_from_start(w, &target);
+        size_t j = i;
+        while (j > 1 && distance_from_start(w, &w[j - 1]) > distance) {
+            w[j] = w[j - 1];
+            --j;
+        }
+        w[j] = target;
+    }
+}
+
+static int clear_portal_site(const TvEditor *ed, double x, double z)
+{
+    for (size_t i = 0; i < ed->objects->object_count; ++i) {
+        const TvObject *obj = &ed->objects->objects[i];
+        double distance = hypot(tv_world_to_map(obj->x) - x, tv_world_to_map(obj->z) - z);
+        if (distance < 2.5 || (distance < 5.5 && object_is_target(ed->mission, (int32_t)i))) return 0;
+    }
+    return 1;
+}
+
+static int link_sectors(TvEditor *ed, size_t next)
+{
+    TvMission *m = ed->mission;
+    const TvWaypoint *from = &m->waypoints[next - 1], *to = &m->waypoints[next];
+    double x = tv_world_to_map(from->x), z = tv_world_to_map(from->z);
+    double dx = tv_world_to_map(to->x) - x, dz = tv_world_to_map(to->z) - z;
+    double span = hypot(dx, dz);
+    if (span < 4) return 0;
+    /* Search both sides of the route independently so a guard near one
+       mouth cannot force the entire tunnel far off course. */
+    for (int i = 0; i <= 16; ++i) {
+        double side = (i % 2 ? 1 : -1) * ((i + 1) / 2) / span;
+        double ix = floor(x + 0.35 * dx - side * dz) + 0.5;
+        double iz = floor(z + 0.35 * dz + side * dx) + 0.5;
+        if (hypot(ix - x, iz - z) > 10 || !clear_portal_site(ed, ix, iz)) continue;
+        for (int j = 0; j <= 16; ++j) {
+            double other = (j % 2 ? 1 : -1) * ((j + 1) / 2) / span;
+            double ox = floor(x + 0.65 * dx - other * dz) + 0.5;
+            double oz = floor(z + 0.65 * dz + other * dx) + 0.5;
+            double length = hypot(ox - ix, oz - iz);
+            if (length < 4 || length > 10 || hypot(ox - x - dx, oz - z - dz) > 10 ||
+                !clear_portal_site(ed, ox, oz)) continue;
+            size_t end = m->waypoint_count;
+            if (!editor_append_tunnel(ed, ix, iz, ox, oz)) return 0;
+            /* Guide the player from the last exit into the final sector. Keep
+               the final target adjacent to DUN for the mission-complete notice. */
+            if (ed->tunnels.count == 2 &&
+                !add_waypoint(m, 2, (ox + x + dx) / 2, 0, (oz + z + dz) / 2, "NAV", -1))
+                return 0;
+            TvWaypoint *w = m->waypoints;
+            TvWaypoint crossing[3];
+            size_t count = m->waypoint_count - end;
+            memcpy(crossing, w + end, count * sizeof(*w));
+            memmove(w + next + count, w + next, (end - next) * sizeof(*w));
+            memcpy(w + next, crossing, count * sizeof(*w));
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void generate_mission_route(TvEditor *ed)
 {
-    size_t tgt_defs[64], fallback_tgts[64], pwr_defs[64], enm_defs[64], prop_defs[64];
-    size_t n_tgt = 0, n_fb_tgt = 0, n_pwr = 0, n_enm = 0, n_prop = 0;
+    size_t tgt_defs[64], fallback_tgts[64], pwr_defs[64], air_defs[64], ground_defs[64], prop_defs[64];
+    size_t n_tgt = 0, n_fb_tgt = 0, n_pwr = 0, n_air = 0, n_ground = 0, n_prop = 0;
     uint32_t s;
     double base_ang;
     int placed_tgt = 0, placed_pwr = 0, placed_enm = 0;
@@ -276,15 +416,21 @@ void generate_mission_route(TvEditor *ed)
             fallback_tgts[n_fb_tgt++] = i;
         else if (cat == ENT_CAT_POWERUPS && n_pwr < 64)
             pwr_defs[n_pwr++] = i;
-        else if (cat == ENT_CAT_ENEMIES && n_enm < 64)
-            enm_defs[n_enm++] = i;
-        else if (cat == ENT_CAT_PROPS && n_prop < 64)
+        else if (cat == ENT_CAT_ENEMIES) {
+            if (d->logic == 25) continue; /* Scripted missile launch prop, no attacks. */
+            if (is_flying_enemy_logic(d->logic)) {
+                if (n_air < 64) air_defs[n_air++] = i;
+            } else if (n_ground < 64) {
+                ground_defs[n_ground++] = i;
+            }
+        } else if (cat == ENT_CAT_PROPS && n_prop < 64)
             prop_defs[n_prop++] = i;
     }
     if (n_tgt == 0) {
         for (size_t i = 0; i < n_fb_tgt; ++i) tgt_defs[n_tgt++] = fallback_tgts[i];
     }
-    if (n_tgt == 0 && n_enm > 0) tgt_defs[n_tgt++] = enm_defs[0];
+    if (n_tgt == 0 && n_ground) tgt_defs[n_tgt++] = ground_defs[0];
+    if (n_tgt == 0 && n_air) tgt_defs[n_tgt++] = air_defs[0];
     if (n_tgt == 0) return;
 
     ed->objects->object_count = 0;
@@ -295,13 +441,10 @@ void generate_mission_route(TvEditor *ed)
 
     s = ++ed->gen_seed * 2654435761u + 4242u;
     base_ang = (double)(hash2i(1, 0, s) % 360) * 0.017453292519943295;
-    {
-        double sy = tv_terrain_height(ed->terrain, 128.0, 128.0) + 4.5;
-        add_waypoint(ed->mission, 6, 128.0, sy, 128.0, "START", -1);
-    }
+    add_waypoint(ed->mission, 6, 128.0, 0, 128.0, "START", -1);
 
-    static const double radii[3] = { 24.0, 52.0, 82.0 };
-    static const double ang_off[3] = { 0.0, 0.35, -0.25 };
+    static const double radii[3] = { 8.0, 24.0, 40.0 };
+    static const double ang_off[3] = { 0.0, 0.1, 0.38 };
     static const int sector_tgts[3] = { 1, 2, 2 };
     double last_x = 128.0, last_z = 128.0;
 
@@ -309,115 +452,115 @@ void generate_mission_route(TvEditor *ed)
         double a = base_ang + ang_off[sec];
         double cx = 128.0 + cos(a) * radii[sec];
         double cz = 128.0 + sin(a) * radii[sec];
-        if (sec == 1) {
-            double nx = 128.0 + cos(a - 0.18) * 38.0;
-            double nz = 128.0 + sin(a - 0.18) * 38.0;
-            add_waypoint(ed->mission, 2, nx, tv_terrain_height(ed->terrain, nx, nz), nz, "NAV", -1);
-        }
         for (int t = 0; t < sector_tgts[sec]; ++t) {
             size_t def_i = tgt_defs[hash2i(sec, t + 10, s) % n_tgt];
-            double tx = cx + (t == 0 ? 0.0 : 5.5);
-            double tz = cz + (t == 0 ? 0.0 : -4.5);
+            double tx = cx - t * 9.0 * sin(a);
+            double tz = cz + t * 9.0 * cos(a);
             int oid = append_object_at(ed->objects, ed->terrain, def_i, tx, tz);
             if (oid >= 0) {
                 const TvObjectDefinition *def = &ed->objects->definitions[def_i];
-                add_waypoint(ed->mission, 0, tx, tv_terrain_height(ed->terrain, tx, tz), tz,
-                             def->description[0] ? def->description : def->model, (int32_t)oid);
-                ++placed_tgt;
+                if (add_waypoint(ed->mission, 0, tx, tv_terrain_height(ed->terrain, tx, tz), tz,
+                                 def->description[0] ? def->description : def->model, (int32_t)oid))
+                    ++placed_tgt;
             }
         }
         if (n_pwr > 0) {
             size_t pdef = pwr_defs[hash2i(sec, 20, s) % n_pwr];
-            if (append_object_at(ed->objects, ed->terrain, pdef, cx - 5.0, cz + 4.0) >= 0) ++placed_pwr;
+            double px = cx + 7.0 * sin(a), pz = cz - 7.0 * cos(a);
+            if (append_object_at(ed->objects, ed->terrain, pdef, px, pz) >= 0) ++placed_pwr;
         }
-        if (n_enm > 0) {
-            /* 4 close-in guards inside radar (3.5) and AI wake-up (5.0) radius of the target. */
-            for (int e = 0; e < 4; ++e) {
-                size_t edef = enm_defs[hash2i(sec, 30 + e, s) % n_enm];
-                double ea = a + (double)e * (6.283185307179586 / 4.0) + 0.4;
-                double er = 2.6 + (double)(hash2i(sec, 50 + e, s) % 20) * 0.1;
-                double ex = cx + cos(ea) * er;
-                double ez = cz + sin(ea) * er;
+        if (n_air || n_ground) {
+            /* Ground defenses behind each target, aircraft on both flanks. */
+            static const double angles[] = { -0.55, 0.55, -1.65, 1.65 };
+            int guards = sector_tgts[sec] * 4;
+            int patrols = sec > 0 ? 2 : 0;
+            for (int e = 0; e < guards + patrols; ++e) {
+                int patrol = e >= guards;
+                int flying = n_air && (patrol || e % 4 >= 2 || !n_ground);
+                uint32_t pick = hash2i(sec, 30 + e, s);
+                size_t edef = flying ? air_defs[pick % n_air] : ground_defs[pick % n_ground];
+                double ex, ez;
+                if (patrol) {
+                    double heading = atan2(cz - last_z, cx - last_x);
+                    double side = e == guards ? -1.5 : 1.5;
+                    ex = (last_x + cx) * 0.5 - side * sin(heading);
+                    ez = (last_z + cz) * 0.5 + side * cos(heading);
+                } else {
+                    double angle = a + angles[e % 4];
+                    double offset = (e / 4) * 9.0;
+                    ex = cx - offset * sin(a) + 3.3 * cos(angle);
+                    ez = cz + offset * cos(a) + 3.3 * sin(angle);
+                }
                 int oid = append_object_at(ed->objects, ed->terrain, edef, ex, ez);
                 if (oid >= 0) {
-                    ed->objects->objects[oid].yaw = (int32_t)(hash2i(sec * 7 + e, 91, s) % 65536);
-                    ++placed_enm;
-                }
-            }
-            /* 4 corridor patrol interceptors between previous point and this sector. */
-            for (int c = 1; c <= 4; ++c) {
-                double frac = (double)c / 5.0;
-                double ix = last_x + (cx - last_x) * frac + (c & 1 ? 2.2 : -2.2);
-                double iz = last_z + (cz - last_z) * frac + (c & 2 ? -2.0 : 2.0);
-                if (hypot(ix - 128.0, iz - 128.0) < 8.0) continue;
-                size_t edef = enm_defs[hash2i(sec * 5 + c, 61, s) % n_enm];
-                int oid = append_object_at(ed->objects, ed->terrain, edef, ix, iz);
-                if (oid >= 0) {
-                    ed->objects->objects[oid].yaw = (int32_t)(hash2i(sec + c * 11, 77, s) % 65536);
+                    ed->objects->objects[oid].yaw = (int32_t)(hash2i(sec * 10 + e, 91, s) % 65536);
                     ++placed_enm;
                 }
             }
         }
         if (n_prop > 0) {
             size_t rdef = prop_defs[hash2i(sec, 40, s) % n_prop];
-            append_object_at(ed->objects, ed->terrain, rdef, cx - 9.0, cz - 3.5);
+            append_object_at(ed->objects, ed->terrain, rdef, cx + 12.0 * sin(a), cz - 12.0 * cos(a));
         }
-        last_x = cx;
-        last_z = cz;
+        last_x = cx - (sector_tgts[sec] - 1) * 9.0 * sin(a);
+        last_z = cz + (sector_tgts[sec] - 1) * 9.0 * cos(a);
     }
 
-    /* Populate patrolling aircraft & ground defenses densely across the entire 256x256 map (16x16 grid). */
-    if (n_enm > 0) {
-        for (int gz = 0; gz < 16; ++gz) {
-            for (int gx = 0; gx < 16; ++gx) {
-                int per_cell = ((gx + gz) & 1) ? 2 : 1;
-                for (int k = 0; k < per_cell; ++k) {
-                    if (ed->objects->object_count >= 455) break;
-                    double ex = gx * 16.0 + 2.0 + (double)(hash2i(gx * 16 + gz, k * 2 + 100, s) % 12);
-                    double ez = gz * 16.0 + 2.0 + (double)(hash2i(gx * 16 + gz, k * 2 + 101, s) % 12);
-                    double d_spawn = hypot(ex - 128.0, ez - 128.0);
-                    if (d_spawn < 8.0) continue;
-                    size_t edef = enm_defs[hash2i(gx * 19 + k, gz * 23 + 7, s) % n_enm];
-                    int oid = append_object_at(ed->objects, ed->terrain, edef, ex, ez);
-                    if (oid >= 0) {
-                        ed->objects->objects[oid].yaw = (int32_t)(hash2i(gx + k * 31, gz + 53, s) % 65536);
-                        ++placed_enm;
-                    }
-                }
-            }
-        }
-    }
     if (n_pwr > 0) {
-        for (int b = 0; b < 6 && ed->objects->object_count < 470; ++b) {
+        for (int b = 0; b < 6; ++b) {
             double bx = 16.0 + (double)(hash2i(b, 200, s) % 224);
             double bz = 16.0 + (double)(hash2i(b, 201, s) % 224);
+            if (hypot(bx - 128.0, bz - 128.0) < 48.0) continue;
             size_t pdef = pwr_defs[hash2i(b, 202, s) % n_pwr];
             if (append_object_at(ed->objects, ed->terrain, pdef, bx, bz) >= 0) ++placed_pwr;
         }
     }
     if (n_prop > 0) {
-        for (int p = 0; p < 14 && ed->objects->object_count < 485; ++p) {
+        for (int p = 0; p < 14; ++p) {
             double px = 12.0 + (double)(hash2i(p, 300, s) % 232);
             double pz = 12.0 + (double)(hash2i(p, 301, s) % 232);
+            if (hypot(px - 128.0, pz - 128.0) < 48.0) continue;
             size_t rdef = prop_defs[hash2i(p, 302, s) % n_prop];
             append_object_at(ed->objects, ed->terrain, rdef, px, pz);
         }
     }
 
-    {
-        double da = base_ang - 0.25;
-        double dx = last_x + cos(da) * 20.0;
-        double dz = last_z + sin(da) * 20.0;
-        dx = SDL_clamp(dx, 0, 255.999);
-        dz = SDL_clamp(dz, 0, 255.999);
-        flatten_ground_under(ed->terrain, dx, dz, 2);
-        add_waypoint(ed->mission, 3, dx, tv_terrain_height(ed->terrain, dx, dz) + 2.0, dz, "DUN", -1);
+    TvMission *m = ed->mission;
+    if (placed_tgt != 5 || m->waypoint_count != 6 || m->waypoints[0].type != 6) {
+        editor_restore_snapshot(ed);
+        set_status(ed, "Could not generate mission targets");
+        return;
     }
-    sync_terrain_gpu(ed);
+    editor_finish_placements(ed);
+    align_mission_start(ed, base_ang);
+    sort_generated_targets(m);
+
+    size_t next = 1;
+    for (int sec = 0; sec < 2; ++sec) {
+        next += sector_tgts[sec];
+        if (!link_sectors(ed, next)) {
+            editor_restore_snapshot(ed);
+            set_status(ed, "Could not link mission sectors");
+            return;
+        }
+        next += 2;
+    }
+    const TvWaypoint *last = &m->waypoints[m->waypoint_count - 1];
+    last_x = tv_world_to_map(last->x);
+    last_z = tv_world_to_map(last->z);
+    double da = base_ang + ang_off[2];
+    double dx = last_x + cos(da) * 7.0, dz = last_z + sin(da) * 7.0;
+    flatten_ground_under(ed->terrain, dx, dz, 2);
+    if (!add_waypoint(m, 3, dx, 0, dz, "DUN", -1)) {
+        editor_restore_snapshot(ed);
+        set_status(ed, "Could not finish mission route");
+        return;
+    }
+    editor_finish_placements(ed);
     {
         char msg[96];
         push_undo(ed);
-        snprintf(msg, sizeof(msg), "Mission: %d targets, %d powerups, %d enemies + DUN", placed_tgt,
+        snprintf(msg, sizeof(msg), "Mission: %d targets, %d powerups, %d enemies, 2 tunnels + DUN", placed_tgt,
                  placed_pwr, placed_enm);
         set_status(ed, msg);
     }

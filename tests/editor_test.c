@@ -1,6 +1,7 @@
 #include "editor_internal.h"
 #include "tunnel_flight.h"
 #include "route.h"
+#include "flight.h"
 
 #define CHECK(expr)                                                                                          \
     do {                                                                                                     \
@@ -101,6 +102,143 @@ static int list_scroll_test(TvEditor *ed)
     return 0;
 }
 
+static int check_desert_approach(const TvTerrain *terrain, const TvMission *m, const TvObjects *objects)
+{
+    TvFlightCamera player = tv_flight_spawn(m, terrain);
+    TvFlightControls controls = { 0 };
+    TvRoute route = { 0 };
+    CHECK(tv_route_init(&route, m));
+    CHECK(route.waypoint == 1 && route.waypoint < m->waypoint_count);
+    const TvWaypoint *first = &m->waypoints[route.waypoint];
+    double x, y, z;
+    CHECK(tv_route_target_position(first, objects, NULL, NULL, &x, &y, &z));
+    tv_route_free(&route);
+    CHECK(fabs(hypot(x - player.x, z - player.z) - 3.0) < 0.001);
+    for (int frame = 0; frame < 4 * 60; ++frame)
+        tv_flight_controlled_advance_world(&player, &controls, 1.0 / 60.0, 0, 0, TV_FLIGHT_START_SPEED);
+    CHECK(hypot(x - player.x, z - player.z) < 1.0);
+    return 0;
+}
+
+static int check_sector_links(const TvMission *m, const TvTunnelPortals *portals)
+{
+    static const int types[] = { 6, 0, 1, 4, 0, 0, 1, 4, 2, 0, 0, 3 };
+    CHECK(m->waypoint_count == SDL_arraysize(types) && portals->count == 2);
+    size_t index = 0;
+    double previous = 0;
+    for (size_t i = 0; i < m->waypoint_count; ++i) {
+        const TvWaypoint *w = &m->waypoints[i];
+        CHECK(w->type == types[i]);
+        if (w->type == 0) {
+            double distance = hypot((double)w->x - m->waypoints[0].x, (double)w->z - m->waypoints[0].z);
+            CHECK(distance >= previous);
+            previous = distance;
+        } else if (w->type == 1) {
+            const TvTunnelPortal *p = &portals->portals[index++];
+            CHECK(!strcmp(w->destination, p->level));
+            CHECK(w->x == p->entrance[0] && w->y == p->entrance[1] && w->z == p->entrance[2]);
+            CHECK(w[1].x == p->exit[0] && w[1].y == p->exit[1] && w[1].z == p->exit[2]);
+        }
+    }
+    return 0;
+}
+
+static int check_generated_playtest(TvEditor *ed, const TvTunnelPortals *links)
+{
+    TvRoute route = { 0 };
+    TvMission *m = ed->mission;
+    tv_editor_begin_playtest(ed, links);
+    CHECK(!check_sector_links(m, links));
+    CHECK(tv_route_init(&route, m));
+    CHECK(tv_route_tunnel_blocked(&route, m, ed->objects, links->portals[0].level));
+    for (size_t i = 1; i < m->waypoint_count; ++i) {
+        const TvWaypoint *w = &m->waypoints[i];
+        CHECK(route.waypoint == i);
+        if (w->type == 1) {
+            CHECK(!tv_route_tunnel_blocked(&route, m, ed->objects, w->destination));
+            tv_route_enter_tunnel(&route, m, ed->objects, w->destination);
+        } else if (w->type == 4) {
+            tv_route_exit_tunnel(&route, m);
+        } else {
+            if (w->type == 0) ed->objects->objects[w->target_ids[0]].strength = 0;
+            TvFlightCamera player = { .x = tv_world_to_map(w->x), .z = tv_world_to_map(w->z) };
+            tv_route_step(&route, m, ed->objects, &player, 1.0 / 60);
+        }
+    }
+    CHECK(route.finished && route.notice == TV_ROUTE_MISSION_COMPLETE);
+    tv_route_free(&route);
+    tv_editor_end_playtest(ed);
+    return 0;
+}
+
+static int check_generated_route(const TvEditor *ed)
+{
+    const TvTerrain *terrain = ed->terrain;
+    const TvMission *m = ed->mission;
+    const TvObjects *objects = ed->objects;
+    CHECK(!check_sector_links(m, &ed->tunnels));
+    CHECK(editor_tunnels_valid(ed) && ed->mode == TV_EDITOR_MODE_TERRAIN);
+    for (size_t j = 1; j < m->waypoint_count; ++j) {
+        const TvWaypoint *w = &m->waypoints[j];
+        CHECK(hypot(w->x - w[-1].x, w->z - w[-1].z) / 1048576.0 <= 10.001);
+    }
+    for (size_t i = 0; i < m->waypoint_count; ++i) {
+        const TvWaypoint *w = &m->waypoints[i];
+        if (w->type != 1 && w->type != 4) continue;
+        double px = tv_world_to_map(w->x), pz = tv_world_to_map(w->z);
+        CHECK(tv_terrain_height(terrain, px, pz) == w->y / 1048576.0);
+    }
+    const TvWaypoint *start = m->waypoints, *first = start + 1;
+    CHECK(start->type == 6 && first->type == 0);
+    double x = tv_world_to_map(start->x), z = tv_world_to_map(start->z);
+    double dx = tv_world_to_map(first->x) - x, dz = tv_world_to_map(first->z) - z;
+    double yaw = start->yaw * (6.283185307179586 / 65536.0);
+    if (ed->theme_index == 2)
+        CHECK(!check_desert_approach(terrain, m, objects));
+    else
+        CHECK(hypot(dx, dz) <= 8.001 && hypot(dx, dz) >= 3.999);
+    CHECK(dx * sin(yaw) + dz * cos(yaw) > hypot(dx, dz) - 0.001);
+    double y = tv_terrain_height(terrain, x, z) + 0.5;
+    for (int j = 1; j < 32; ++j) {
+        double f = j / 32.0;
+        CHECK(tv_terrain_height(terrain, x + f * dx, z + f * dz) <
+              y + f * (first->y / 1048576.0 + 0.25 - y));
+    }
+    int targets = 0, enemies = 0;
+    for (size_t i = 0; i < objects->object_count; ++i) {
+        const TvObject *obj = &objects->objects[i];
+        if (!object_is_target(m, (int32_t)i) &&
+            classify_definition(&objects->definitions[obj->definition]) == ENT_CAT_ENEMIES)
+            ++enemies;
+    }
+    for (size_t i = 0; i < m->waypoint_count; ++i) {
+        const TvWaypoint *w = &m->waypoints[i];
+        if (w->type != 0) continue;
+        int32_t id = tv_route_target_object(w, objects);
+        CHECK(id >= 0);
+        const TvObject *obj = &objects->objects[id];
+        CHECK(w->x == obj->x && w->z == obj->z && w->y == obj->y);
+        CHECK(w->y == (int32_t)(tv_terrain_height(terrain, tv_world_to_map(w->x),
+                                                  tv_world_to_map(w->z)) * 1048576.0));
+        int air = 0, ground = 0;
+        for (size_t j = 0; j < objects->object_count; ++j) {
+            const TvObject *guard = &objects->objects[j];
+            const TvObjectDefinition *def = &objects->definitions[guard->definition];
+            if (classify_definition(def) != ENT_CAT_ENEMIES || object_is_target(m, (int32_t)j)) continue;
+            if (hypot(tv_world_to_map(guard->x) - tv_world_to_map(obj->x),
+                      tv_world_to_map(guard->z) - tv_world_to_map(obj->z)) > 3.5) continue;
+            if (is_flying_enemy_logic(def->logic))
+                ++air;
+            else
+                ++ground;
+        }
+        CHECK(air == 2 && ground == 2);
+        ++targets;
+    }
+    CHECK(targets == 5 && enemies == 24);
+    return 0;
+}
+
 static int round_trip(TvEditor *ed, const char *path)
 {
     TvTerrain *t = ed->terrain;
@@ -132,10 +270,44 @@ static int round_trip(TvEditor *ed, const char *path)
     SDL_DestroySurface(swatch);
     CHECK(SDL_RemovePath(file));
     rebuild_tex_previews(ed);
-    reset_flat_terrain(ed);
-    generate_theme_terrain(ed);
-    generate_mission_route(ed);
-    CHECK(o->object_count && m->waypoint_count > 2 && m->waypoints[m->waypoint_count - 1].type == 3);
+    for (int seed = 0; seed < 6; ++seed) {
+        reset_flat_terrain(ed);
+        t->smooth_enabled = seed % 2;
+        generate_theme_terrain(ed);
+        generate_mission_route(ed);
+        CHECK(!check_generated_route(ed));
+    }
+    apply_undo(ed);
+    CHECK(!ed->tunnels.count && !o->object_count);
+    apply_redo(ed);
+    CHECK(!check_generated_route(ed));
+    CHECK(tv_editor_write_pod(ed, path));
+    CHECK(tv_pod_set_overlay(path));
+    TvMission generated = { 0 };
+    TvTunnelPortals links = { 0 };
+    CHECK(tv_mission_load(ed->pod_path, "LEVEL1-1.LVL", &generated));
+    CHECK(tv_tunnel_portals_load(ed->pod_path, "LEVEL1-1.LVL", &links));
+    CHECK(!check_sector_links(&generated, &links));
+    CHECK(tv_objects_validate_targets(o, &generated));
+    CHECK(!check_generated_playtest(ed, &links));
+    for (size_t i = 0; i < links.count; ++i) {
+        TvTunnel tunnel = { 0 };
+        CHECK(tv_tunnel_load(ed->pod_path, links.portals[i].level, &tunnel));
+        CHECK(tunnel.count >= 4);
+        tv_tunnel_free(&tunnel);
+        TvTunnelFlight preview = { 0 };
+        CHECK(tv_tunnel_flight_load_level(&preview, ed->pod_path, "LEVEL1-1.LVL", i, ed->renderer, t));
+        CHECK(preview.mouth && preview.exit_mouth);
+        tv_tunnel_flight_free(&preview);
+    }
+    tv_tunnel_portals_free(&links);
+    tv_mission_free(&generated);
+    tv_pod_set_overlay(NULL);
+    CHECK(SDL_RemovePath(path));
+    /* Replace the generated crossings with fixed coordinates for the pin tests. */
+    editor_remove_route(ed, 6);
+    editor_remove_route(ed, 2);
+    CHECK(!ed->tunnels.count);
     CHECK(add_linked_tunnel(ed, 10.5, 0, 10.5, 20.5, 0, 10.5));
     CHECK(editor_change_mode(ed, TV_EDITOR_MODE_TUNNEL));
     ed->tunnel_tool = 2;
@@ -190,8 +362,11 @@ static int round_trip(TvEditor *ed, const char *path)
     CHECK(!memcmp(t->tiles, terrain->tiles, sizeof t->tiles));
     CHECK(tv_objects_load(ed->pod_path, "LEVEL1-1.LVL", &objects));
     CHECK(objects.object_count == o->object_count);
-    tv_objects_free(&objects);
     CHECK(tv_mission_load(ed->pod_path, "LEVEL1-1.LVL", &mission));
+    CHECK(objects.objects[0].y == o->objects[0].y);
+    CHECK(mission.waypoints[0].yaw == m->waypoints[0].yaw);
+    if (ed->theme_index == 2) CHECK(!check_desert_approach(terrain, &mission, &objects));
+    tv_objects_free(&objects);
     CHECK(mission.waypoint_count == m->waypoint_count);
     CHECK(tv_objects_validate_targets(o, &mission));
     TvTunnelFlight flight = { 0 };

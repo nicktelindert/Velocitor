@@ -648,6 +648,7 @@ int tv_game_run(int argc, char **argv)
     int prev_shields = 65535;
     double prev_bomb_flash = 0;
     TvFlightControls flight_controls = {0};
+    TvFlightOffset surface_offset = {0};
     TvCinematic cinema = {0};
     SDL_Keycode cinematic_skip_key = SDLK_UNKNOWN;
     SDL_Window *window = NULL;
@@ -952,6 +953,7 @@ load_level:
     if (!editor_active) tv_game_apply_difficulty(&objects, profile.difficulty);
     if (fog_enabled && !tv_terrain_load_fog(path, level_name, terrain)) goto done;
     camera = tv_flight_spawn(&mission, terrain);
+    surface_offset = (TvFlightOffset){0};
     tv_frontend_init(&front, &objects);
     front.profile = profile;
     front.test_campaign = test_mode ? &campaign : NULL;
@@ -1298,8 +1300,7 @@ load_level:
     if (!notice) goto done;
     hud = tv_hud_load(startup_path, renderer);
     if (!hud) goto done;
-    hud_state.fighters = fighters;
-    hud_state.tanks = tanks;
+    tv_hud_bind_actors(&hud_state, fighters, tanks);
     if (check_widescreen) {
         const double rolls[] = {0, 0.75, 1.5707963267948966, 3.141592653589793};
         size_t roll, corner;
@@ -1759,6 +1760,9 @@ load_level:
             goto done;
         if (test_mode) afterburner.unlimited = 1;
         actual_speed = speed;
+        TvFlightCamera start = tv_flight_spawn(&mission, terrain);
+        surface_offset.x = remainder(camera.x - start.x, TV_MAP_SIZE);
+        surface_offset.z = remainder(camera.z - start.z, TV_MAP_SIZE);
         campaign_air = pending_load.total_air;
         campaign_ground = pending_load.total_ground;
         campaign_green = pending_load.total_green;
@@ -3003,7 +3007,10 @@ run_loop:
                             tv_weapon_target_bounds(&weapon_targets[n], model, def->logic);
                     }
                 }
+                /* Playtest replaced both arrays, even when the level stayed loaded. */
+                tv_hud_bind_actors(&hud_state, fighters, tanks);
                 camera = tv_flight_spawn(&mission,terrain);
+                surface_offset = (TvFlightOffset){0};
                 speed = actual_speed = TV_FLIGHT_START_SPEED;
                 flight_controls = (TvFlightControls){0};
                 tv_weapon_clear_projectiles(&weapon);
@@ -3344,6 +3351,20 @@ run_loop:
                         flight_controls = (TvFlightControls){0};
                         if (audio) tv_audio_play_scrape(audio);
                     }
+                }
+            }
+            if (!tunnel.active && world_space == TV_SPACE_SURFACE &&
+                (editor_playtest || tv_pod_get_overlay())) {
+                if (was_tunnel) {
+                    /* A tunnel exit, like a loaded save, has only local coordinates. */
+                    TvFlightCamera start = tv_flight_spawn(&mission, terrain);
+                    surface_offset.x = remainder(camera.x - start.x, TV_MAP_SIZE);
+                    surface_offset.z = remainder(camera.z - start.z, TV_MAP_SIZE);
+                } else if (tv_flight_limit_custom_area(&surface_offset, &previous, &camera)) {
+                    status_notice = "MISSION BOUNDARY";
+                    status_notice_time = 2.0;
+                    flight_controls = (TvFlightControls){0};
+                    chase.initialized = 0;
                 }
             }
             if (was_tunnel != tunnel.active) chase.initialized = 0;

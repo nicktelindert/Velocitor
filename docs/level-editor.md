@@ -18,7 +18,7 @@ The engine reuses parts of the core game renderer to draw the heightmap. In norm
 - **Editor Mode requirement:** Terrain repetition/wrapping **must be disabled** while inside Editor Mode.
   - Render only the single bounded `[0..255, 0..255]` terrain grid with clear map edges.
   - Disable toroidal wrap-around in editor camera clamping, overlay markers, and terrain raycasting so creators always see true map boundaries and never accidentally paint or place entities across a wrapped seam.
-- **Gameplay / Playtest parity:** Normal gameplay and 1-click **Playtest** continue to use the authentic wrapping terrain renderer unchanged.
+- **Gameplay / Playtest parity:** Terrain renders seamlessly across map edges. Custom episodes and **Playtest** allow one map width in each direction from START (a 512×512 tile area). Crossing the outer boundary turns the ship back and shows `MISSION BOUNDARY`. Save loads and tunnel exits use the copy nearest START. Original campaign flight remains unrestricted.
 
 ---
 
@@ -73,6 +73,11 @@ The editor uses a Nuklear immediate-mode panel over SDL3 (`TvNkSdl3`), active ex
 
 ### Tab 4: `Mission`
 - **Route Generator:** `Generate Mission` button to populate theme-matched targets, close guards, corridor patrols, powerups, props, `START`, `NAV`, and `DUN`.
+  - The generator orders targets by increasing horizontal distance from the final `START` position. It links the three sectors with two editable, theme-matched tunnels. The route runs from `START` through target 1, tunnel 1, targets 2–3, tunnel 2, `NAV`, targets 4–5, and `DUN`. Manual routes retain their chosen order.
+  - Consecutive generated waypoints are at most 10 tiles apart. The HUD uses 16 distance units per tile.
+  - The player faces the first target from three tiles away on Desert (about six seconds at starting speed) and 4–8 tiles away on other themes. The generator samples the terrain along each candidate approach to favor a clear, level view.
+  - Five targets share three sectors. Each target has two ground defenders and two flanking aircraft. Two more aircraft patrol each of the two later approaches, for 24 enemies total. If a theme only provides one enemy type, it fills both roles.
+  - The generator levels target pads after placing scenery and saves object and waypoint heights from the finished terrain.
 - **Marker Placement:** `Spawn` (sets camera position as `START`), `+ Nav` (checkpoint), `Add DUN` / `Cancel DUN` (unique mission endpoint kept at the end of the route), and `+ Tunnel` / `Cancel` (2-step placement: Entrance -> Exit).
 - **Placed Objects List:** Lists placed entities; clicking an entry promotes it to a mission target (`[T]`).
 - **Mission Route List:** Ordered waypoint list (`[START]`, `[TARGET #id]`, `[TUN-IN]`, `[TUN-OUT]`, `[NAV]`, `[DUN]`, `[BOSS]`); clicking an entry removes it.

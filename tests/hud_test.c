@@ -45,6 +45,24 @@ int main(int argc, char **argv)
         CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "EXIT"));
         CHECK(!strcmp(navigation_target(&state, &bearing, &distance), "TGT"));
     }
+    {
+        /* Same target ID, different actors after the editor starts playtest. */
+        TvFlightCamera spawn = {.x = 128, .z = 128};
+        TvHudState preview = state;
+        preview.player = &spawn;
+        double bearing, distance;
+        CHECK(navigation_target(&preview, &bearing, &distance) && distance > 2000);
+        TvFighter current = {0};
+        TvTank tank = {.pose = {.enabled = 1, .x = 128, .z = 131}};
+        tv_hud_bind_actors(&preview, &current, &tank);
+        CHECK(navigation_target(&preview, &bearing, &distance) && distance == 48 && bearing == 0);
+        current = (TvFighter){.enabled = 1, .x = 128, .z = 136};
+        tv_hud_bind_actors(&preview, &current, NULL);
+        CHECK(navigation_target(&preview, &bearing, &distance) && distance == 128 && bearing == 0);
+        tv_hud_bind_actors(&preview, NULL, NULL);
+        spawn = (TvFlightCamera){.x = 254, .yaw = 1.5707963267948966};
+        CHECK(navigation_target(&preview, &bearing, &distance) && distance == 48 && bearing == 0);
+    }
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL init failed: %s\n", SDL_GetError());
         return 1;

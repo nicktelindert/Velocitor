@@ -434,11 +434,17 @@ static int draw_powerup_timer(const TvHud *hud, SDL_Renderer *renderer,
     return 1;
 }
 
+void tv_hud_bind_actors(TvHudState *state, const TvFighter *fighters, const TvTank *tanks)
+{
+    state->fighters = fighters;
+    state->tanks = tanks;
+}
+
 /* Inside a tunnel the radar, distance and label all refer to the final
    ring, including when the tunnel isn't listed in the surface route. */
 static const char *navigation_target(const TvHudState *state, double *bearing, double *distance)
 {
-    static const char *const names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
+    static const char *const names[] = {"TGT", "TUN", "CHK", "DUN", "EXIT", "BOS", "STR"};
     const TvFlightCamera *player = state->player;
     double dx, dy, dz;
     int type;

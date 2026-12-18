@@ -582,7 +582,6 @@ void generate_theme_terrain(TvEditor *ed)
             if (!is_flying_enemy_logic(def->logic)) {
                 double ox = tv_world_to_map(o->x), oz = tv_world_to_map(o->z);
                 flatten_ground_under(ed->terrain, ox, oz, 1);
-                o->y = (int32_t)(tv_terrain_height(ed->terrain, ox, oz) * 32.0);
             }
         }
     }
@@ -592,11 +591,10 @@ void generate_theme_terrain(TvEditor *ed)
             if (w->type == 3) {
                 double wx = tv_world_to_map(w->x), wz = tv_world_to_map(w->z);
                 flatten_ground_under(ed->terrain, wx, wz, 2);
-                w->y = (int32_t)((tv_terrain_height(ed->terrain, wx, wz) + 2.0) * 1048576.0);
             }
         }
     }
-    sync_terrain_gpu(ed);
+    editor_finish_placements(ed);
     {
         double min_y = tv_terrain_height(ed->terrain, ed->camera.x, ed->camera.z) + 3.0;
         if (ed->camera.y < min_y) ed->camera.y = min_y;

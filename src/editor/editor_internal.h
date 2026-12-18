@@ -177,6 +177,7 @@ int is_boss_definition(const TvObjectDefinition *def);
 EntityCategory classify_definition(const TvObjectDefinition *def);
 int append_object_at(TvObjects *objs, TvTerrain *terrain, size_t def_idx, double wx, double wz);
 void place_entity_at(TvEditor *ed, int tx, int tz);
+void editor_finish_placements(TvEditor *ed);
 void generate_mission_route(TvEditor *ed);
 void remove_entity_near(TvEditor *ed, double wx, double wz);
 int raycast_terrain(const TvEditor *ed, int mx, int my, int *out_tx, int *out_tz);
@@ -185,6 +186,7 @@ int project_world_point(const TvFlightCamera *cam, const TvFlightProjection *vie
 void editor_stamp_portals(TvEditor *ed, size_t index);
 void editor_unstamp_portals(TvEditor *ed, size_t index);
 void apply_theme_to_portal(const TvEditor *ed, TvTunnelPortal *p);
+int editor_append_tunnel(TvEditor *ed, double in_x, double in_z, double out_x, double out_z);
 int add_linked_tunnel(TvEditor *ed, double in_x, double in_y, double in_z, double out_x, double out_y,
                       double out_z);
 void destroy_tex_previews(TvEditor *ed);

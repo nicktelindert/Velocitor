@@ -145,6 +145,10 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
 int tv_flight_tile_in_window(const TvFlightCamera *camera, int x, int z);
 double tv_flight_adjust_speed(double speed, double input, double dt);
 double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int alive, double dt);
+/* Displacement from START across surface seams, in tiles. */
+typedef struct { double x, z; } TvFlightOffset;
+int tv_flight_limit_custom_area(TvFlightOffset *offset, const TvFlightCamera *previous,
+                                TvFlightCamera *camera);
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain);
 double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point);
 int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, double z, double radius);
