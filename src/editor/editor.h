@@ -48,6 +48,8 @@ void tv_editor_bind_level(TvEditor *ed, TvTerrain *terrain, const TvTerrainAtlas
                           TvGpuScene *gpu_scene, TvObjects *objects, TvMission *mission,
                           const char *level_name, int reset_camera);
 
+void tv_editor_set_gamepad(TvEditor *ed, int active);
+void tv_editor_update_gamepad(TvEditor *ed, SDL_Gamepad *pad, double dt);
 void tv_editor_input_begin(TvEditor *ed);
 int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev);
 void tv_editor_input_end(TvEditor *ed);

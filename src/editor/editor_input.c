@@ -91,12 +91,135 @@ void editor_turn(TvEditor *ed, int delta)
     rebuild_tex_previews(ed);
 }
 
+/* Route the virtual pointer through the same hit testing and stroke history
+   as the mouse, without warping the OS cursor or generating physical input. */
+static void pad_motion(TvEditor *ed)
+{
+    SDL_Event event = { .type = SDL_EVENT_MOUSE_MOTION };
+    event.motion.x = ed->cursor_x;
+    event.motion.y = ed->cursor_y;
+    tv_editor_handle_event(ed, &event);
+}
+
+static void pad_click(TvEditor *ed, int left, int down)
+{
+    int *held = left ? &ed->pad_left : &ed->pad_right;
+    if (*held == down) return;
+    *held = down;
+    SDL_Event event = { .type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP };
+    event.button.button = left ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT;
+    event.button.x = ed->cursor_x;
+    event.button.y = ed->cursor_y;
+    tv_editor_handle_event(ed, &event);
+}
+
+void tv_editor_set_gamepad(TvEditor *ed, int active)
+{
+    if (ed->gamepad_active == active) return;
+    ed->gamepad_active = active;
+    if (active) {
+        ed->cursor_x = ed->last_mouse_x;
+        ed->cursor_y = ed->last_mouse_y;
+        if (!ed->cursor_x && !ed->cursor_y) {
+            ed->cursor_x = 170;
+            ed->cursor_y = 32;
+        }
+        SDL_HideCursor();
+        pad_motion(ed);
+    } else {
+        ed->osk_text = NULL;
+        pad_click(ed, 1, 0);
+        pad_click(ed, 0, 0);
+        ed->pad_depth = 0;
+        ed->pad_pan_x = ed->pad_pan_y = ed->pad_height = 0;
+        SDL_ShowCursor();
+    }
+}
+
+static double pad_axis(SDL_Gamepad *pad, SDL_GamepadAxis axis)
+{
+    double v = SDL_GetGamepadAxis(pad, axis) / 32767.0;
+    double amount = SDL_max(0.0, (fabs(v) - 0.22) / 0.78);
+    return copysign(amount * amount, v);
+}
+
+void tv_editor_update_gamepad(TvEditor *ed, SDL_Gamepad *pad, double dt)
+{
+    if (!ed->gamepad_active || !pad) return;
+    if (ed->osk_text) {
+        int x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        int y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        int dx = x > 18000 ? 1 : x < -18000 ? -1 : 0;
+        int dy = y > 18000 ? 1 : y < -18000 ? -1 : 0;
+        if (dx && dx != ed->osk_stick_x) tv_osk_move(&ed->osk, dx, 0);
+        if (dy && dy != ed->osk_stick_y) tv_osk_move(&ed->osk, 0, dy);
+        if (dx || SDL_abs(x) < 10000) ed->osk_stick_x = dx;
+        if (dy || SDL_abs(y) < 10000) ed->osk_stick_y = dy;
+        return;
+    }
+    int w, h;
+    SDL_GetWindowSize(ed->window, &w, &h);
+    double step = SDL_min(dt, 0.05) * SDL_max(480, h);
+    double x = ed->cursor_x, y = ed->cursor_y;
+    ed->cursor_x = SDL_clamp(x + step * pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX), 0, w - 1);
+    ed->cursor_y = SDL_clamp(y + step * pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTY), 0, h - 1);
+    if (x != ed->cursor_x || y != ed->cursor_y) pad_motion(ed);
+    ed->pad_pan_x = pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+    ed->pad_pan_y = -pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    ed->pad_height = pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+                   - pad_axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+}
+
+static void pad_button(TvEditor *ed, SDL_GamepadButton button, int down)
+{
+    if (ed->osk_text && down) {
+        TvOskAction act = tv_osk_button(&ed->osk, button, ed->osk_text, ed->osk_capacity);
+        if (act == TV_OSK_CLOSE || act == TV_OSK_ACCEPT) ed->osk_text = NULL;
+        return;
+    }
+    if (button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST) {
+        pad_click(ed, button == SDL_GAMEPAD_BUTTON_SOUTH, down);
+    } else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+        ed->pad_depth = down;
+    } else if (down) {
+        switch (button) {
+        case SDL_GAMEPAD_BUTTON_WEST: apply_undo(ed); break;
+        case SDL_GAMEPAD_BUTTON_NORTH: apply_redo(ed); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            if (ed->mode != TV_EDITOR_MODE_TUNNEL)
+                editor_turn(ed, button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? -1 : 1);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: {
+            SDL_Event wheel = { .type = SDL_EVENT_MOUSE_WHEEL };
+            wheel.wheel.y = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? 1 : -1;
+            tv_editor_handle_event(ed, &wheel);
+            break;
+        }
+        default: break;
+        }
+    }
+}
+
 int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
 {
     struct nk_context *ctx;
     int ui_hovered;
     if (!ed || !ev) return 0;
+    if (ed->gamepad_active && (ev->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                               ev->type == SDL_EVENT_GAMEPAD_BUTTON_UP)) {
+        pad_button(ed, ev->gbutton.button, ev->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+        return 1;
+    }
     ctx = tv_nk_sdl3_context(ed->nk);
+    /* A physical click can follow a virtual cursor without a motion event. */
+    if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev->type == SDL_EVENT_MOUSE_MOTION) {
+        ed->last_mouse_x = (int)(ev->type == SDL_EVENT_MOUSE_MOTION ? ev->motion.x : ev->button.x);
+        ed->last_mouse_y = (int)(ev->type == SDL_EVENT_MOUSE_MOTION ? ev->motion.y : ev->button.y);
+        if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+            nk_input_motion(ctx, ed->last_mouse_x, ed->last_mouse_y);
+    }
     tv_nk_sdl3_handle_event(ed->nk, ev);
     ui_hovered = nk_window_is_any_hovered(ctx);
     if (ed->mode == TV_EDITOR_MODE_TUNNEL && ev->type >= SDL_EVENT_MOUSE_MOTION &&
@@ -157,8 +280,6 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
         return 1;
     }
     if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-        ed->last_mouse_x = (int)ev->button.x;
-        ed->last_mouse_y = (int)ev->button.y;
         ed->has_hit = raycast_terrain(ed, ed->last_mouse_x, ed->last_mouse_y, &ed->hit_tx, &ed->hit_tz);
         if (ev->button.button == SDL_BUTTON_RIGHT && !ui_hovered) {
             if (ed->mode == TV_EDITOR_MODE_TEXTURE && ed->has_hit) {
@@ -193,7 +314,7 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
                 ed->pending_tunnel_in[1] = tv_terrain_height(ed->terrain, px, pz);
                 ed->pending_tunnel_in[2] = pz;
                 ed->placing_tunnel = 2;
-                set_status(ed, "Tunnel Entrance placed! Click map for Exit");
+                set_status(ed, "Entrance placed! Choose exit on map");
             } else if (ed->placing_tunnel == 2 && ed->has_hit && ed->terrain) {
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
                 double py = tv_terrain_height(ed->terrain, px, pz);
@@ -228,12 +349,7 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
         }
         return 1;
     }
-    if (ev->type == SDL_EVENT_MOUSE_MOTION) {
-        int mx = (int)ev->motion.x, my = (int)ev->motion.y;
-        ed->last_mouse_x = mx;
-        ed->last_mouse_y = my;
-        return 1;
-    }
+    if (ev->type == SDL_EVENT_MOUSE_MOTION) return 1;
     if (ev->type == SDL_EVENT_MOUSE_WHEEL && !ui_hovered) {
         double cy = cos(ed->camera.yaw), sy = sin(ed->camera.yaw);
         double cp = cos(ed->camera.pitch), sp = sin(ed->camera.pitch);
@@ -267,25 +383,19 @@ TvEditorAction tv_editor_step(TvEditor *ed, double dt, int width, int height)
     speed = (ed->move_fast ? 54.0 : 20.0) * dt;
     cy = cos(ed->camera.yaw);
     sy = sin(ed->camera.yaw);
-    double forward = (ed->move_fwd - ed->move_back) * speed;
+    double right = speed * (ed->move_right - ed->move_left + ed->pad_pan_x);
+    double forward = (ed->move_fwd - ed->move_back + ed->pad_pan_y) * speed;
     if (ed->mode != TV_EDITOR_MODE_TUNNEL) {
         ed->camera.x += sy * forward;
         ed->camera.z += cy * forward;
-        if (ed->move_right) {
-            ed->camera.x += cy * speed;
-            ed->camera.z -= sy * speed;
-        }
-        if (ed->move_left) {
-            ed->camera.x -= cy * speed;
-            ed->camera.z += sy * speed;
-        }
-        if (ed->move_up) ed->camera.y += speed;
-        if (ed->move_down) ed->camera.y -= speed;
+        ed->camera.x += cy * right;
+        ed->camera.z -= sy * right;
+        ed->camera.y += speed * (ed->move_up - ed->move_down + ed->pad_height);
         ed->camera.x = SDL_clamp(ed->camera.x, 0, 255.999);
         ed->camera.z = SDL_clamp(ed->camera.z, 0, 255.999);
         ed->camera.y = SDL_min(ed->camera.y, 48);
     } else {
-        ed->center_x = SDL_clamp(ed->center_x + speed * (ed->move_right - ed->move_left), 0, 255);
+        ed->center_x = SDL_clamp(ed->center_x + right, 0, 255);
         ed->center_z = SDL_clamp(ed->center_z + forward, 0, 255);
     }
     if (ed->terrain) {

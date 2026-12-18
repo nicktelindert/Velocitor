@@ -463,6 +463,62 @@ static int round_trip(TvEditor *ed, const char *path)
     return 0;
 }
 
+static void editor_button(TvEditor *ed, SDL_GamepadButton button)
+{
+    SDL_Event event = { .type = SDL_EVENT_GAMEPAD_BUTTON_DOWN };
+    event.gbutton.button = button;
+    tv_editor_handle_event(ed, &event);
+    event.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+    tv_editor_handle_event(ed, &event);
+}
+
+static int episode_keyboard_test(TvEditor *ed)
+{
+    CHECK(editor_change_mode(ed, TV_EDITOR_MODE_EPISODE));
+    tv_editor_input_begin(ed);
+    tv_editor_set_gamepad(ed, 1);
+    tv_editor_input_end(ed);
+    tv_editor_draw_ui(ed, ed->renderer);
+    char *fields[] = {ed->episode_title, ed->mod_filename, ed->briefing_text, ed->transmission};
+    const int centers[] = {310, 364, 440, 538};
+    for (int i = 0; i < 4; ++i) {
+        size_t n = strlen(fields[i]);
+        tv_editor_input_begin(ed);
+        ed->cursor_x = 110;
+        ed->cursor_y = centers[i];
+        editor_button(ed, SDL_GAMEPAD_BUTTON_SOUTH);
+        tv_editor_input_end(ed);
+        tv_editor_draw_ui(ed, ed->renderer);
+        CHECK(ed->osk_text == fields[i]);
+        CHECK(ed->osk.multiline == (i >= 2));
+        tv_editor_input_begin(ed);
+        editor_button(ed, SDL_GAMEPAD_BUTTON_NORTH);
+        editor_button(ed, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+        editor_button(ed, SDL_GAMEPAD_BUTTON_SOUTH);
+        editor_button(ed, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        CHECK(!strcmp(fields[i] + n, "b ") && !ed->turns);
+        editor_button(ed, SDL_GAMEPAD_BUTTON_WEST);
+        editor_button(ed, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        if (i >= 2) {
+            editor_button(ed, SDL_GAMEPAD_BUTTON_DPAD_UP);
+            editor_button(ed, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+            editor_button(ed, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+            editor_button(ed, SDL_GAMEPAD_BUTTON_SOUTH);
+            CHECK(!strcmp(fields[i] + n, "\n"));
+            editor_button(ed, SDL_GAMEPAD_BUTTON_WEST);
+        }
+        CHECK(strlen(fields[i]) == n);
+        editor_button(ed, i % 2 ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_START);
+        CHECK(!ed->osk_text && !ed->pad_left && !ed->pad_right);
+        tv_editor_input_end(ed);
+        tv_editor_draw_ui(ed, ed->renderer);
+    }
+    tv_editor_input_begin(ed);
+    tv_editor_set_gamepad(ed, 0);
+    tv_editor_input_end(ed);
+    return !editor_change_mode(ed, TV_EDITOR_MODE_TERRAIN);
+}
+
 int main(void)
 {
     CHECK(SDL_Init(SDL_INIT_VIDEO));
@@ -481,6 +537,26 @@ int main(void)
     CHECK(t);
     t->bounded = 1;
     tv_editor_bind_level(ed, t, NULL, NULL, &o, &m, "ARTIC.LVL", 1);
+    tv_editor_input_begin(ed);
+    tv_editor_set_gamepad(ed, 1);
+    SDL_Event pad = { .type = SDL_EVENT_GAMEPAD_BUTTON_DOWN };
+    int turns = ed->turns;
+    pad.gbutton.button = SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+    tv_editor_handle_event(ed, &pad);
+    CHECK(ed->turns == (turns + 1) % 4);
+    pad.gbutton.button = SDL_GAMEPAD_BUTTON_DPAD_LEFT;
+    tv_editor_handle_event(ed, &pad);
+    CHECK(ed->turns == turns);
+    tv_editor_input_end(ed);
+    tv_editor_draw_ui(ed, renderer);
+    tv_editor_input_begin(ed);
+    pad.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+    tv_editor_handle_event(ed, &pad);
+    CHECK(ed->pad_left && nk_input_is_mouse_down(&tv_nk_sdl3_context(ed->nk)->input, NK_BUTTON_LEFT));
+    tv_editor_set_gamepad(ed, 0);
+    CHECK(!ed->pad_left && !nk_input_is_mouse_down(&tv_nk_sdl3_context(ed->nk)->input, NK_BUTTON_LEFT));
+    tv_editor_input_end(ed);
+    CHECK(!episode_keyboard_test(ed));
     reset_flat_terrain(ed);
     apply_brush(ed, 0, 0, 0);
     CHECK(t->heights[0] > 64 && t->heights[255] == 64 && t->heights[255 * 256] == 64);

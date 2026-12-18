@@ -37,7 +37,7 @@ static void open_controls_editor(TvFrontend *f)
     f->controls_parent = f->screen;
     f->controls_selection = f->selection;
     f->controls_editable = 1;
-    f->controls_tab = 0;
+    f->controls_tab = f->gamepad_active;
     screen(f, TV_FRONT_CONTROLS);
 }
 
@@ -735,6 +735,34 @@ static TvFrontendAction escape(TvFrontend *f)
     return TV_FRONT_NONE;
 }
 
+/* Observe physical events before menu navigation translates buttons into keys. */
+void tv_frontend_track_input(TvFrontend *f, const SDL_Event *event)
+{
+    switch (event->type) {
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (SDL_abs((int)event->gaxis.value) < 10000) return;
+        f->gamepad_active = 1;
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        f->gamepad_active = 1;
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (!event->motion.xrel && !event->motion.yrel) return;
+        f->gamepad_active = 0;
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        f->gamepad_active = 0;
+        break;
+    default:
+        return;
+    }
+    if (!f->gamepad_active) f->osk_open = 0;
+}
+
 TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int h)
 {
     SDL_Keycode key;
@@ -928,23 +956,6 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
 
 /* --- Controller On-Screen Keyboard (OSK) for Pilot / Save / Wisdom --- */
 
-enum { OSK_ROWS = 4, OSK_COLS = 10 };
-
-/* Special key codes in row 3 columns 7..9: ' ' = space, '\b' = backspace, '\n' = OK. */
-static const char osk_grid_upper[OSK_ROWS][OSK_COLS] = {
-    {'A','B','C','D','E','F','G','H','I','J'},
-    {'K','L','M','N','O','P','Q','R','S','T'},
-    {'U','V','W','X','Y','Z','0','1','2','3'},
-    {'4','5','6','7','8','9','-',' ','\b','\n'}
-};
-
-static const char osk_grid_lower[OSK_ROWS][OSK_COLS] = {
-    {'a','b','c','d','e','f','g','h','i','j'},
-    {'k','l','m','n','o','p','q','r','s','t'},
-    {'u','v','w','x','y','z','0','1','2','3'},
-    {'4','5','6','7','8','9','-',' ','\b','\n'}
-};
-
 int tv_frontend_text_active(const TvFrontend *f)
 {
     if (!f) return 0;
@@ -971,34 +982,10 @@ static char *active_text_field(TvFrontend *f, size_t *limit_out)
     return NULL;
 }
 
-static void osk_append_char(TvFrontend *f, char ch)
-{
-    size_t limit = 0;
-    char *field = active_text_field(f, &limit);
-    if (!field || limit < 2) return;
-    size_t len = strlen(field);
-    if (len + 1 < limit) {
-        field[len] = ch;
-        field[len + 1] = '\0';
-        f->input_error = 0;
-    }
-}
-
-static void osk_backspace(TvFrontend *f)
-{
-    size_t limit = 0;
-    char *field = active_text_field(f, &limit);
-    if (!field) return;
-    size_t len = strlen(field);
-    if (len > 0) field[len - 1] = '\0';
-    f->input_error = 0;
-}
-
 int tv_frontend_osk_move(TvFrontend *f, int dx, int dy)
 {
     if (!f || !f->osk_open || !tv_frontend_text_active(f)) return 0;
-    if (dx) f->osk_col = (f->osk_col + (dx < 0 ? OSK_COLS - 1 : 1)) % OSK_COLS;
-    if (dy) f->osk_row = (f->osk_row + (dy < 0 ? OSK_ROWS - 1 : 1)) % OSK_ROWS;
+    tv_osk_move(&f->osk, dx, dy);
     return 1;
 }
 
@@ -1006,58 +993,23 @@ int tv_frontend_osk_button(TvFrontend *f, SDL_GamepadButton button, TvFrontendAc
 {
     if (action_out) *action_out = TV_FRONT_NONE;
     if (!f || !tv_frontend_text_active(f)) return 0;
+    size_t capacity;
+    char *text = active_text_field(f, &capacity);
     if (!f->osk_open) {
-        if (button == SDL_GAMEPAD_BUTTON_WEST) {
-            f->osk_open = 1;
-            f->osk_row = 0;
-            f->osk_col = 0;
-            f->osk_lower = 0;
-            return 1;
-        }
-        return 0;
+        if (!text || button != SDL_GAMEPAD_BUTTON_WEST) return 0;
+        f->osk_open = 1;
+        f->osk = (TvOsk){0};
+        return 1;
     }
-    switch (button) {
-    case SDL_GAMEPAD_BUTTON_DPAD_UP:    tv_frontend_osk_move(f, 0, -1); return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  tv_frontend_osk_move(f, 0, 1);  return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  tv_frontend_osk_move(f, -1, 0); return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: tv_frontend_osk_move(f, 1, 0);  return 1;
-    case SDL_GAMEPAD_BUTTON_WEST:
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-        osk_backspace(f);
-        return 1;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-        osk_append_char(f, ' ');
-        return 1;
-    case SDL_GAMEPAD_BUTTON_NORTH:
-        f->osk_lower = !f->osk_lower;
-        return 1;
-    case SDL_GAMEPAD_BUTTON_EAST:
-        f->osk_open = 0;
-        return 1;
-    case SDL_GAMEPAD_BUTTON_START: {
+    TvOskAction result = tv_osk_button(&f->osk, button, text, capacity);
+    if (result == TV_OSK_EDIT) f->input_error = 0;
+    if (result == TV_OSK_CLOSE) f->osk_open = 0;
+    if (result == TV_OSK_ACCEPT) {
         TvFrontendAction act = choose(f);
         if (action_out) *action_out = act;
         if (!tv_frontend_text_active(f)) f->osk_open = 0;
-        return 1;
     }
-    case SDL_GAMEPAD_BUTTON_SOUTH: {
-        char ch = f->osk_lower
-            ? osk_grid_lower[f->osk_row][f->osk_col]
-            : osk_grid_upper[f->osk_row][f->osk_col];
-        if (ch == '\b') {
-            osk_backspace(f);
-        } else if (ch == '\n') {
-            TvFrontendAction act = choose(f);
-            if (action_out) *action_out = act;
-            if (!tv_frontend_text_active(f)) f->osk_open = 0;
-        } else {
-            osk_append_char(f, ch);
-        }
-        return 1;
-    }
-    default:
-        return 1;
-    }
+    return 1;
 }
 
 /* --- Interactive Controls Binding Screen (Gamepad helpers) --- */

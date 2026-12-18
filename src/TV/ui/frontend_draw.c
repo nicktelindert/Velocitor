@@ -535,7 +535,8 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
         float footer_y = 190.0f;
         if (hint) {
             float hx = (320.0f - vga_text_width(hint)) / 2.0f;
-            if (!vga_text(r, origin_x, origin_y, kx, ky, hx, 174.0f, hint, white)) goto done;
+            float hy = f->screen == TV_FRONT_OPTIONS ? 181.0f : 174.0f;
+            if (!vga_text(r, origin_x, origin_y, kx, ky, hx, hy, hint, white)) goto done;
         }
         if (f->screen == TV_FRONT_MAIN && f->version[0]) {
             char version[64];
@@ -742,9 +743,14 @@ static int controls_screen_editor(TvFrontend *f, SDL_Renderer *r,
 
     /* Footer hint. */
     if (ok) {
-        const char *hint = f->controls_listening
-            ? (is_pad ? "PRESS BUTTON/TRIGGER (START:CANCEL)" : "PRESS NEW KEY (ESC TO CANCEL)")
-            : "ENTER/A:BIND  L/R:TAB  ESC/B:BACK";
+        const char *hint = f->gamepad_active ? "A:SELECT  LB/RB:TAB  B:BACK"
+                                             : "ENTER:SELECT  LEFT/RIGHT:TAB  ESC:BACK";
+        if (f->controls_listening) {
+            if (is_pad)
+                hint = f->gamepad_active ? "PRESS BUTTON/TRIGGER (MENU:CANCEL)" : "WAITING FOR INPUT  ESC:CANCEL";
+            else
+                hint = f->gamepad_active ? "WAITING FOR KEY  B:CANCEL" : "PRESS NEW KEY (ESC TO CANCEL)";
+        }
         float hx = TV_MONITOR_X + (TV_MONITOR_W - vga_text_width(hint)) * 0.5f;
         ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 11.0f, hint,
                       f->controls_listening ? orange : dim_green);
@@ -757,8 +763,7 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     const TvControlBindings *cb = &f->controls;
     char kb_lines[8][32], pad_lines[8][32];
     char k1[16], k2[16], p1[16], p2[16];
-    const float col_kb = TV_MONITOR_X + 6.0f;
-    const float col_pad = TV_MONITOR_X + 138.0f;
+    const float col = TV_MONITOR_X + 74.0f;
     const float header_y = TV_MONITOR_Y + 12.0f;
     const float row_top = TV_MONITOR_Y + 25.0f;
     const float row_gap = 8.5f;
@@ -810,17 +815,16 @@ static int controls_screen(TvFrontend *f, SDL_Renderer *r, int width, int height
     tv_controls_pad_name(cb->pad[TV_ACT_SIGHT], p2, sizeof(p2));
     snprintf(pad_lines[5], sizeof(pad_lines[5]), "CAM/SIGHT: %s / %s", p1, p2);
     snprintf(pad_lines[6], sizeof(pad_lines[6]), "MENU: A / B");
-    snprintf(pad_lines[7], sizeof(pad_lines[7]), "PAUSE/HELP: STR/VIEW");
+    snprintf(pad_lines[7], sizeof(pad_lines[7]), "PAUSE/HELP: MENU/VIEW");
 
-    ok = vga_text(r, x0, y0, sx, sy, col_kb, header_y, "KEYBOARD", orange)
-      && vga_text(r, x0, y0, sx, sy, col_pad, header_y, "XBOX CONTROLLER", orange);
+    ok = vga_text(r, x0, y0, sx, sy, col, header_y,
+                  f->gamepad_active ? "XBOX CONTROLLER" : "KEYBOARD", orange);
     for (i = 0; ok && i < 8; ++i) {
-        float y = row_top + i * row_gap;
-        ok = vga_text(r, x0, y0, sx, sy, col_kb, y, kb_lines[i], white)
-          && vga_text(r, x0, y0, sx, sy, col_pad, y, pad_lines[i], green);
+        ok = vga_text(r, x0, y0, sx, sy, col, row_top + i * row_gap,
+                      f->gamepad_active ? pad_lines[i] : kb_lines[i], white);
     }
     if (ok) {
-        const char *hint = "PRESS ANY KEY OR B TO CLOSE";
+        const char *hint = f->gamepad_active ? "B: CLOSE" : "ENTER OR ESC: CLOSE";
         float hx = TV_MONITOR_X + (TV_MONITOR_W - vga_text_width(hint)) * 0.5f;
         ok = vga_text(r, x0, y0, sx, sy, hx, TV_MONITOR_Y + TV_MONITOR_H - 11.0f, hint, dim_green);
     }
@@ -976,19 +980,19 @@ static int save_load_screen(TvFrontend *f, SDL_Renderer *r, int width, int heigh
           && vga_text(r, x0, y0, sx, sy, col_stage, y, stage_buf, color);
     }
     if (f->save_confirm_delete) {
-        hint = "Delete this slot (Y/N) ?";
+        hint = f->gamepad_active ? "A: Delete slot   B: Cancel" : "Delete this slot (Y/N) ?";
         hint_color = orange;
     } else if (f->screen == TV_FRONT_SAVE && f->save_editing) {
-        hint = "ENTER: Save   ESC: Cancel";
+        hint = f->gamepad_active ? "X: Keyboard   A: Save   B: Cancel" : "ENTER: Save   ESC: Cancel";
         hint_color = green;
     } else if (f->save_error[0]) {
         hint = f->save_error;
         hint_color = orange;
     } else {
-        hint = "Press DEL to erase   ESC: Back";
-        hint_color = dim_green;
+        hint = f->gamepad_active ? "D-PAD: Slot   A: Select   Y: Erase   B: Back" : "Press DEL to erase   ESC: Back";
+        hint_color = f->gamepad_active ? green : dim_green;
     }
-    if (ok)
+    if (ok && !f->osk_open)
         ok = vga_text(r, x0, y0, sx, sy, center_x - vga_text_width(hint) * 0.5f,
                       TV_MONITOR_Y + TV_MONITOR_H - 11.0f, hint, hint_color);
     if (!SDL_SetRenderScale(r, 1, 1)
@@ -999,65 +1003,6 @@ static int save_load_screen(TvFrontend *f, SDL_Renderer *r, int width, int heigh
 /* Original pilot registration (GAME.EXE 0x4b750): the BRIEF cockpit frame
    with the rotating player ship in the upper monitor and the two prompts
    in the crisp 8x8 VGA font at x=62, y=148/156/164/172 in mixed case. */
-/* Sleek cockpit On-Screen Keyboard (OSK) for controller text entry on Pilot
-   Registration, Save Game description, and Top Ace Words of Wisdom. */
-static int draw_osk_overlay(const TvFrontend *f, SDL_Renderer *r,
-                            float x0, float y0, float sx, float sy,
-                            float panel_x, float panel_y)
-{
-    static const char *const upper_labels[4][10] = {
-        {"A","B","C","D","E","F","G","H","I","J"},
-        {"K","L","M","N","O","P","Q","R","S","T"},
-        {"U","V","W","X","Y","Z","0","1","2","3"},
-        {"4","5","6","7","8","9","-","SP","BS","OK"}
-    };
-    static const char *const lower_labels[4][10] = {
-        {"a","b","c","d","e","f","g","h","i","j"},
-        {"k","l","m","n","o","p","q","r","s","t"},
-        {"u","v","w","x","y","z","0","1","2","3"},
-        {"4","5","6","7","8","9","-","SP","BS","OK"}
-    };
-    const float panel_w = 204.0f, panel_h = 74.0f;
-    const float cell_w = 19.0f, cell_h = 13.0f;
-    const float grid_x = panel_x + 7.0f, grid_y = panel_y + 7.0f;
-    SDL_FRect bg = {x0 + panel_x * sx, y0 + panel_y * sy, panel_w * sx, panel_h * sy};
-    SDL_FRect border = {bg.x - sx, bg.y - sy, bg.w + 2.0f * sx, bg.h + 2.0f * sy};
-    if (!SDL_SetRenderScale(r, 1, 1)) return 0;
-    if (!SDL_SetRenderDrawColor(r, 140, 172, 140, 255) || !SDL_RenderFillRect(r, &border)) return 0;
-    if (!SDL_SetRenderDrawColor(r, 10, 16, 18, 240) || !SDL_RenderFillRect(r, &bg)) return 0;
-
-    for (int row = 0; row < 4; ++row) {
-        for (int col = 0; col < 10; ++col) {
-            const char *lbl = f->osk_lower ? lower_labels[row][col] : upper_labels[row][col];
-            int sel = (row == f->osk_row && col == f->osk_col);
-            float cx = grid_x + col * cell_w;
-            float cy = grid_y + row * cell_h;
-            if (sel) {
-                SDL_FRect hi = {x0 + (cx - 1.5f) * sx, y0 + (cy - 1.5f) * sy,
-                                (cell_w - 1.0f) * sx, (cell_h - 1.5f) * sy};
-                if (!SDL_SetRenderScale(r, 1, 1)
-                    || !SDL_SetRenderDrawColor(r, 226, 137, 65, 255)
-                    || !SDL_RenderFillRect(r, &hi))
-                    return 0;
-            }
-            float lw = vga_text_width(lbl);
-            float tx = cx + (cell_w - 2.0f - lw) * 0.5f;
-            SDL_Color ink = sel ? (SDL_Color){10, 12, 14, 255}
-                          : (row == 3 && col >= 7) ? orange : white;
-            if (!vga_text(r, x0, y0, sx, sy, tx, cy + 1.0f, lbl, ink)) return 0;
-        }
-    }
-    {
-        const char *hint = f->osk_lower
-            ? "A:TYPE X:DEL Y:ABC START:OK"
-            : "A:TYPE X:DEL Y:abc START:OK";
-        float hx = panel_x + (panel_w - vga_text_width(hint)) * 0.5f;
-        if (!vga_text(r, x0, y0, sx, sy, hx, panel_y + panel_h - 11.0f, hint, green))
-            return 0;
-    }
-    return 1;
-}
-
 static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
                         TvFrontendPreview preview, void *context)
 {
@@ -1093,13 +1038,13 @@ static int pilot_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
         if (!vga_text(r, img_x, img_y, scale_x, scale_y, 62.0f, 148.0f + i * 8.0f, items[i], color))
             goto done;
     }
-    if (f->osk_open) {
-        if (!draw_osk_overlay(f, r, img_x, img_y, scale_x, scale_y, 58.0f, 26.0f))
+    if (f->gamepad_active && f->osk_open) {
+        if (!tv_osk_draw(&f->osk, r, img_x + 58 * scale_x, img_y + 26 * scale_y, scale_x, scale_y))
             goto done;
-    } else {
-        const char *hint = "X: ON-SCREEN KEYBOARD   A: ACCEPT";
+    } else if (f->gamepad_active) {
+        const char *hint = f->selection < 2 ? "X: KEYBOARD   A: ACCEPT   B: BACK" : "A: START   B: BACK";
         float hx = (320.0f - vga_text_width(hint)) * 0.5f;
-        if (!vga_text(r, img_x, img_y, scale_x, scale_y, hx, 184.0f, hint, dim_green))
+        if (!vga_text(r, img_x, img_y, scale_x, scale_y, hx, 184.0f, hint, green))
             goto done;
     }
     ok = 1;
@@ -1245,17 +1190,19 @@ static int cockpit_text(TvFrontend *f, SDL_Renderer *r, int width, int height,
 static int menu_content(const TvFrontend *f, char option[12][96], const char *items[12],
                         const char **title, const char **hint)
 {
-    *hint = NULL;
+    *hint = f->gamepad_active ? "D-PAD: MOVE   A: SELECT   B: BACK" : NULL;
     switch (f->screen) {
     case TV_FRONT_MAIN: {
         static const char *const main_items[] = {"Play Game", "Options", "Instructions",
                                                  "Scores/Credits", "Level Editor", "Quit"};
         *title = "Main Menu";
+        if (f->gamepad_active) *hint = "D-PAD: MOVE   A: SELECT   B: QUIT   VIEW: HELP";
         memcpy(items, main_items, sizeof(main_items));
         return 6;
     }
     case TV_FRONT_OPTIONS:
         *title = "Options Menu";
+        if (f->gamepad_active) *hint = "D-PAD: MOVE / CHANGE   A: SELECT   B: BACK";
         option_lines(f, option, items);
         return 11;
     case TV_FRONT_PLAY: {
@@ -1273,7 +1220,8 @@ static int menu_content(const TvFrontend *f, char option[12][96], const char *it
         const TvVoxEntry *entry = frontend_selected_level(f);
         if (!entry) return 0;
         *title = "Level Selection";
-        *hint = "Left / Right or Enter: Change Selection";
+        *hint = f->gamepad_active ? "D-PAD: MOVE / CHANGE   A: SELECT   B: BACK"
+                                  : "Left / Right or Enter: Change Selection";
         if (f->selected_episode == TV_CAMPAIGN_HIDDEN_EPISODE)
             snprintf(option[0], sizeof(option[0]), "Episode: Hidden Planet");
         else
@@ -1340,7 +1288,7 @@ static int notice_screen(TvFrontend *f, SDL_Renderer *r, int width, int height)
         snprintf(stats, sizeof(stats),
             "CANNOT LOAD: %s\n\nTHIS LEVEL COULD NOT BE INITIALIZED.\n"
             "SEE THE TERMINAL OUTPUT FOR THE EXACT ERROR.\nNO LEVELS HAVE BEEN SKIPPED.\n\n"
-            "ENTER OR ESC: RETURN TO MENU", f->load_error);
+            "%s: RETURN TO MENU", f->load_error, f->gamepad_active ? "A OR B" : "ENTER OR ESC");
         ok = font_line_centered(f, r, vw, 205, 1.6f, "LEVEL LOADING STOPPED", orange)
             && font_body(f, r, stats, 80, 290, vw - 160, vh - 70, 1.1f, green);
     } else if (f->screen == TV_FRONT_MISSION_COMPLETE) {
@@ -1453,5 +1401,35 @@ int tv_frontend_draw(TvFrontend *f, SDL_Renderer *r, TvFrontendPreview preview, 
 {
     int width, height;
     if (!SDL_GetCurrentRenderOutputSize(r, &width, &height)) return 0;
-    return draw_screen(f, r, width, height, preview, context);
+    if (!draw_screen(f, r, width, height, preview, context)) return 0;
+    if (!f->gamepad_active) return 1;
+
+    float sx, sy, x0, y0;
+    bezel_transform(width, height, &sx, &sy, &x0, &y0);
+    const char *hint = NULL;
+    if (f->osk_open && (f->screen == TV_FRONT_SAVE || f->screen == TV_FRONT_WISDOM)) {
+        /* Leave the active save description visible, even in the last slot. */
+        float top = f->screen == TV_FRONT_SAVE && f->selection >= 4 ? 10 : 108;
+        return tv_osk_draw(&f->osk, r, x0 + 58 * sx, y0 + top * sy, sx, sy);
+    }
+    switch (f->screen) {
+    case TV_FRONT_EPISODES: case TV_FRONT_CUSTOM_EPISODES: case TV_FRONT_DIFFICULTY:
+        hint = "D-PAD: MOVE   A: SELECT   B: BACK"; break;
+    case TV_FRONT_HELP: hint = "D-PAD: PAGE   B: BACK"; break;
+    case TV_FRONT_WISDOM: hint = "X: KEYBOARD   A: ACCEPT   B: BACK"; break;
+    case TV_FRONT_BRIEFING: hint = "LB/RB: SCROLL   A: NEXT   B: FLY"; break;
+    case TV_FRONT_TACTICAL: hint = "A: NEXT   B: FLY"; break;
+    case TV_FRONT_TITLE: case TV_FRONT_STORY: case TV_FRONT_CLOSING:
+    case TV_FRONT_SCORES: case TV_FRONT_CREDITS: case TV_FRONT_DEBRIEF:
+        hint = "A: CONTINUE"; break;
+    default: return 1;
+    }
+    float scale = (float)fmin(width / 320.0, height / 200.0);
+    float w = vga_text_width(hint);
+    float x = (width - w * scale) / 2;
+    float y = height - 11 * scale;
+    int ok = menu_rect(r, x - 4 * scale, y - 2 * scale, (w + 8) * scale, 10 * scale,
+                       (SDL_Color){4, 12, 14, 255})
+          && vga_text(r, x, y, scale, scale, 0, 0, hint, green);
+    return SDL_SetRenderScale(r, 1, 1) && ok;
 }

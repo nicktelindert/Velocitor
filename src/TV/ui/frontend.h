@@ -5,6 +5,7 @@
 #include "campaign.h"
 #include "mods.h"
 #include "controls.h"
+#include "osk.h"
 #include "fighter.h"
 #include "savegame.h"
 #include "scores.h"
@@ -114,6 +115,7 @@ typedef struct {
     SDL_Texture *pixel_text_layer;
     int pixel_text_layer_height;
     TvDebrief debrief;
+    int gamepad_active;
     SDL_Keycode held_key;
     int held_mouse;
     /* Original 8-slot DOS save%d.dat browser state (SAVESC.RAW). */
@@ -132,8 +134,7 @@ typedef struct {
     char wisdom_draft[TV_SCORE_WISDOM_SIZE];
     /* Controller on-screen keyboard (OSK) state for text-entry screens. */
     int osk_open;
-    int osk_row, osk_col;
-    int osk_lower;
+    TvOsk osk;
     /* Configurable keyboard & Xbox controller bindings (controls.cfg). */
     TvControlBindings controls;
     int controls_editable;
@@ -144,6 +145,7 @@ typedef struct {
 typedef int (*TvFrontendPreview)(void *context, SDL_Renderer *renderer,
                                   const TvFrontend *front, SDL_Rect viewport);
 
+void tv_frontend_track_input(TvFrontend *f, const SDL_Event *event);
 void tv_frontend_init(TvFrontend *front, const TvObjects *objects);
 int tv_frontend_load(TvFrontend *front, const char *startup, const char *pod,
                       const char *level, SDL_Renderer *renderer);

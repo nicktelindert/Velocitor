@@ -681,6 +681,14 @@ static int render_size(int width, int height, int vulkan, const char *output)
         if (i == TV_FRONT_CREDITS) f.scroll = 260; /* mid-scroll capture */
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
+        f.gamepad_active = 1;
+        CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
+        if (i == TV_FRONT_PILOT) {
+            f.osk_open = 1;
+            CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
+            f.osk_open = 0;
+        }
+        f.gamepad_active = 0;
         CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
         CHECK(tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch));
         nonblack = 0;
@@ -783,6 +791,39 @@ int main(int argc, char **argv)
 #else
     setenv("TV_AI_SCALE", "0", 1);
 #endif
+    TvFrontend input = {0};
+    SDL_Event event = { .type = SDL_EVENT_GAMEPAD_ADDED };
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active);
+    event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+    event.gaxis.value = 1400;
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active);
+    event.gaxis.value = -22000;
+    tv_frontend_track_input(&input, &event);
+    CHECK(input.gamepad_active);
+    SDL_zero(event);
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    tv_frontend_track_input(&input, &event);
+    CHECK(input.gamepad_active);
+    event.motion.xrel = 2;
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active);
+    event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    tv_frontend_track_input(&input, &event);
+    CHECK(input.gamepad_active);
+    input.screen = TV_FRONT_PILOT;
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_WEST, NULL) && input.osk_open);
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_SOUTH, NULL));
+    CHECK(!strcmp(input.draft.name, "A"));
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_START, NULL));
+    CHECK(input.selection == 1 && input.osk_open);
+    CHECK(tv_frontend_osk_move(&input, -1, 0));
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_SOUTH, NULL));
+    CHECK(!strcmp(input.draft.callsign, "J"));
+    event.type = SDL_EVENT_KEY_DOWN;
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active && !input.osk_open);
     CHECK(!state_tests());
     CHECK(!level_selection_tests());
     CHECK(!save_load_frontend_tests());

@@ -520,7 +520,7 @@ void editor_tunnel_event(TvEditor *ed, const SDL_Event *ev, int hovered)
             pin = ed->anchor;
         }
         ed->dragging = 1;
-        ed->drag_height = !endpoint(q, pin) && (SDL_GetModState() & SDL_KMOD_SHIFT);
+        ed->drag_height = !endpoint(q, pin) && (ed->pad_depth || (SDL_GetModState() & SDL_KMOD_SHIFT));
         ed->drag_y = (int)my;
         ed->drag_origin = q->pins[pin];
         ed->tunnel_tool = 0;

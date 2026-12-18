@@ -42,6 +42,25 @@ The current `editor.c` proof-of-concept mixes UI, input, procedural generation, 
 
 The editor uses a Nuklear immediate-mode panel over SDL3 (`TvNkSdl3`), active exclusively in Editor mode, plus persistent bottom/header actions (`Undo (Ctrl+Z)`, `Redo (Ctrl+Y)`, `Playtest`, `Exit Editor`, and the live tile/height/status readout).
 
+### Xbox controller
+
+The editor and game menus follow the last input device used. Connecting a controller or moving a stick slightly near its resting position leaves the current hints in place. A key, mouse movement, click or scroll restores the desktop hints. The game uses Xbox button names for all SDL gamepads.
+
+| Xbox input | Editor action |
+| --- | --- |
+| Left stick | Move the cursor. Tilt slightly for precision. |
+| A | Select a tool, place an object or hold to paint or drag. |
+| B | Reset painted tiles, remove an entity or remove a tunnel pin or chamber. |
+| Right stick | Move the camera or pan the tunnel view. |
+| D-pad up/down | Scroll over a panel or zoom over the map. |
+| D-pad left/right | Turn the terrain camera by 90 degrees. |
+| LT / RT | Lower or raise the camera. |
+| LB + A | Drag an interior tunnel point to adjust depth. |
+| X / Y | Undo or redo. |
+| Menu during playtest | Return to the editor. |
+
+In **Episode → New Episode**, move the cursor over the title, filename, briefing or transmission and press **A** to open the pilot screen keyboard. Navigate with the D-pad or left stick. **A** types, **Y** switches case, **X** or **LB** deletes the last character and **RB** inserts a space. Briefing and transmission include an extra row with punctuation and **NL** for a new line. **Menu**, **OK** and **B** close the keyboard and keep edits. Switching to mouse or keyboard also keeps edits. The existing episode fields stay locked when appending a level.
+
 ### Tab 1: `Terrain`
 - **Planet Theme Presets:** *Arctic*, *Lava*, *Desert*, *Canyon*, *Alien*, and *Asteroid*. Selecting a preset prompts a confirmation (`Confirm` / `Cancel`) before switching themes and creating a fresh flat terrain.
 - **Sculpting Tools:** `Raise`, `Lower`, `Smooth`, and `Flatten` (with `Target Height` `0..255` when `Flatten` is active).

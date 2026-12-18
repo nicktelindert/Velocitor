@@ -1869,7 +1869,7 @@ run_loop:
                 accumulator = 0;
                 afterburner.active = 0;
                 if (audio) tv_audio_stop_effects(audio);
-                SDL_ShowCursor();
+                if (!front.gamepad_active) SDL_ShowCursor();
                 SDL_StartTextInput(window);
                 last = SDL_GetPerformanceCounter();
                 continue;
@@ -1901,7 +1901,7 @@ run_loop:
                 accumulator = 0;
                 afterburner.active = 0;
                 if (audio) tv_audio_stop_effects(audio);
-                SDL_ShowCursor();
+                if (!front.gamepad_active) SDL_ShowCursor();
                 SDL_StartTextInput(window);
                 last = SDL_GetPerformanceCounter();
                 continue;
@@ -2336,19 +2336,26 @@ run_loop:
         if (editor_active && editor) tv_editor_input_begin(editor);
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) { running = 0; break; }
-            if (editor_active && editor) {
-                tv_editor_handle_event(editor, &event);
-                continue;
-            }
             if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
                 if (!gamepad) gamepad = SDL_OpenGamepad(event.gdevice.which);
                 continue;
             }
             if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
                 if (gamepad && SDL_GetGamepadID(gamepad) == event.gdevice.which) {
+                    tv_frontend_track_input(&front, &event);
+                    gamepad_stick_x = gamepad_stick_y = 0;
+                    gamepad_lt_down = gamepad_rt_down = 0;
                     SDL_CloseGamepad(gamepad);
                     gamepad = gamepad_open_first();
                 }
+                continue;
+            }
+            if (front.gamepad_active && event.type == SDL_EVENT_MOUSE_MOTION &&
+                !event.motion.xrel && !event.motion.yrel) continue;
+            tv_frontend_track_input(&front, &event);
+            if (editor_active && editor) {
+                tv_editor_set_gamepad(editor, front.gamepad_active);
+                tv_editor_handle_event(editor, &event);
                 continue;
             }
             if (frontend_enabled && front.screen != TV_FRONT_FLIGHT) {
@@ -2372,7 +2379,19 @@ run_loop:
                         case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  mapped = SDLK_DOWN; break;
                         case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  mapped = SDLK_LEFT; break;
                         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: mapped = SDLK_RIGHT; break;
-                        case SDL_GAMEPAD_BUTTON_SOUTH:      mapped = SDLK_RETURN; break;
+                        case SDL_GAMEPAD_BUTTON_SOUTH:
+                            mapped = front.save_confirm_delete ? SDLK_Y : SDLK_RETURN;
+                            break;
+                        case SDL_GAMEPAD_BUTTON_NORTH:
+                            if (front.screen == TV_FRONT_SAVE || front.screen == TV_FRONT_LOAD)
+                                mapped = SDLK_DELETE;
+                            break;
+                        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+                        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+                            if (front.screen == TV_FRONT_BRIEFING)
+                                mapped = event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER
+                                    ? SDLK_PAGEUP : SDLK_PAGEDOWN;
+                            break;
                         case SDL_GAMEPAD_BUTTON_EAST:
                         case SDL_GAMEPAD_BUTTON_START:      mapped = SDLK_ESCAPE; break;
                         case SDL_GAMEPAD_BUTTON_BACK:       mapped = SDLK_F1; break;
@@ -2457,7 +2476,7 @@ run_loop:
                         editor_playtest = 0;
                         tv_pod_set_overlay(NULL);
                         tv_model_scene_set_load_all(1);
-                        SDL_ShowCursor();
+                        if (!front.gamepad_active) SDL_ShowCursor();
                         SDL_StartTextInput(window);
                         level_name = tv_editor_requested_theme_level(editor);
                         reload_level = 1;
@@ -2715,14 +2734,16 @@ run_loop:
                 flight_controls = (TvFlightControls){0};
                 continue;
             }
-            if (frontend_enabled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-                && event.key.key == SDLK_ESCAPE) {
+            if (frontend_enabled && ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
+                && event.key.key == SDLK_ESCAPE) || (editor_playtest
+                && event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+                && event.gbutton.button == SDL_GAMEPAD_BUTTON_START))) {
                 if (editor_playtest && editor) {
                     tv_editor_end_playtest(editor);
                     health.invulnerable = test_mode;
                     editor_playtest = 0;
                     editor_active = 1;
-                    SDL_ShowCursor();
+                    if (!front.gamepad_active) SDL_ShowCursor();
                     SDL_StartTextInput(window);
                     last = SDL_GetPerformanceCounter();
                     continue;
@@ -2899,12 +2920,15 @@ run_loop:
         if (editor_active && editor) {
             int ew = 0, eh = 0;
             TvEditorAction ed_act;
+            tv_editor_set_gamepad(editor, front.gamepad_active);
+            tv_editor_update_gamepad(editor, gamepad, dt);
             tv_editor_input_end(editor);
             SDL_GetCurrentRenderOutputSize(renderer, &ew, &eh);
             ed_act = tv_editor_step(editor, dt, ew, eh);
             if (ed_act == TV_EDITOR_EXIT) {
                 editor_active = 0;
                 editor_playtest = 0;
+                SDL_HideCursor();
                 editor_exit_guard = 0.4;
                 tv_pod_set_overlay(NULL);
                 tv_model_scene_set_load_all(0);

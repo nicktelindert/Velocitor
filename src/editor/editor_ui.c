@@ -199,7 +199,7 @@ static void texture_panel(TvEditor *ed, struct nk_context *ctx)
         nk_group_end(ctx);
     }
     nk_layout_row_dynamic(ctx, 18, 1);
-    nk_label(ctx, "LMB: Paint | RMB: Reset tile 0", NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "A: Paint | B: Reset tile 0" : "LMB: Paint | RMB: Reset tile 0"), NK_TEXT_LEFT);
 }
 
 /* The group scrolls horizontally when the longest row exceeds its viewport. */
@@ -234,7 +234,7 @@ static void entities_panel(TvEditor *ed, struct nk_context *ctx)
         editor_clear_entities(ed);
     }
     nk_layout_row_dynamic(ctx, 20, 1);
-    nk_label(ctx, "LMB: Place | RMB click: Remove", NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "A: Place | B: Remove" : "LMB: Place | RMB click: Remove"), NK_TEXT_LEFT);
     nk_layout_row_dynamic(ctx, 210, 1);
     if (nk_group_begin(ctx, "Definitions", NK_WINDOW_BORDER)) {
 
@@ -281,7 +281,7 @@ static void targets_panel(TvEditor *ed, struct nk_context *ctx)
         } else {
             ed->placing_tunnel = 0;
             ed->placing_dun = 1;
-            set_status(ed, "Click map to place DUN endpoint");
+            set_status(ed, "Choose DUN endpoint on map");
         }
     }
     if (nk_button_label(ctx, ed->placing_tunnel ? "Cancel" : "+ Tunnel")) {
@@ -291,21 +291,21 @@ static void targets_panel(TvEditor *ed, struct nk_context *ctx)
         } else {
             ed->placing_dun = 0;
             ed->placing_tunnel = 1;
-            set_status(ed, "Click map to place Tunnel Entrance");
+            set_status(ed, "Choose tunnel entrance on map");
         }
     }
     if (ed->placing_dun) {
         nk_layout_row_dynamic(ctx, 20, 1);
-        nk_label_colored(ctx, "Click map to place DUN (endpoint)", NK_TEXT_LEFT, nk_rgb(255, 160, 255));
+        nk_label_colored(ctx, (ed->gamepad_active ? "A on map: Place DUN (endpoint)" : "Click map to place DUN (endpoint)"), NK_TEXT_LEFT, nk_rgb(255, 160, 255));
     } else if (ed->placing_tunnel > 0) {
         nk_layout_row_dynamic(ctx, 20, 1);
         nk_label_colored(ctx,
-                         ed->placing_tunnel == 1 ? "STEP 1/2: Click map for Tunnel Entrance"
-                                                 : "STEP 2/2: Click map for Tunnel Exit!",
+                         ed->placing_tunnel == 1 ? (ed->gamepad_active ? "STEP 1/2: A on map for Entrance" : "STEP 1/2: Click map for Tunnel Entrance")
+                                                 : (ed->gamepad_active ? "STEP 2/2: A on map for Exit" : "STEP 2/2: Click map for Tunnel Exit!"),
                          NK_TEXT_LEFT, nk_rgb(0, 240, 255));
     }
     nk_layout_row_dynamic(ctx, 18, 1);
-    nk_label(ctx, "Placed Objects (click to make target):", NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "Placed Objects (A to make target):" : "Placed Objects (click to make target):"), NK_TEXT_LEFT);
     nk_layout_row_dynamic(ctx, 115, 1);
     if (nk_group_begin(ctx, "PlacedObjs", NK_WINDOW_BORDER)) {
 
@@ -323,7 +323,7 @@ static void targets_panel(TvEditor *ed, struct nk_context *ctx)
         nk_group_end(ctx);
     }
     nk_layout_row_dynamic(ctx, 18, 1);
-    nk_label(ctx, "Mission Route (click to remove):", NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "Mission Route (A to remove):" : "Mission Route (click to remove):"), NK_TEXT_LEFT);
     nk_layout_row_dynamic(ctx, 115, 1);
     if (nk_group_begin(ctx, "Waypoints", NK_WINDOW_BORDER)) {
 
@@ -352,6 +352,29 @@ static void targets_panel(TvEditor *ed, struct nk_context *ctx)
     }
 }
 
+static void episode_field(TvEditor *ed, struct nk_context *ctx, const char *name,
+                          char *text, int capacity, int multiline, nk_plugin_filter filter)
+{
+    nk_layout_row_dynamic(ctx, 20, 1);
+    nk_label(ctx, name, NK_TEXT_LEFT);
+    nk_layout_row_dynamic(ctx, multiline ? 70 : 26, 1);
+    nk_flags flags = multiline ? NK_EDIT_BOX : NK_EDIT_FIELD;
+    if (ed->gamepad_active) {
+        flags |= NK_EDIT_READ_ONLY;
+        if (!ed->osk_text && nk_input_is_mouse_released(&ctx->input, NK_BUTTON_LEFT)
+            && nk_input_is_mouse_hovering_rect(&ctx->input, nk_widget_bounds(ctx))
+            && nk_input_is_mouse_hovering_rect(&ctx->input, nk_window_get_content_region(ctx))) {
+            nk_edit_unfocus(ctx);
+            ed->osk = (TvOsk){.multiline = multiline};
+            ed->osk_text = text;
+            ed->osk_capacity = capacity;
+            ed->osk_stick_x = ed->osk_stick_y = 0;
+            ed->pad_pan_x = ed->pad_pan_y = ed->pad_height = 0;
+        }
+    }
+    nk_edit_string_zero_terminated(ctx, flags, text, capacity, filter);
+}
+
 static void episode_panel(TvEditor *ed, struct nk_context *ctx)
 {
     if (ed->loaded_slot > 0 && ed->loaded_mod_index >= 0 &&
@@ -376,26 +399,10 @@ static void episode_panel(TvEditor *ed, struct nk_context *ctx)
         ed->append_existing = 1;
     }
     if (!ed->append_existing) {
-        nk_layout_row_dynamic(ctx, 20, 1);
-        nk_label(ctx, "Episode Title:", NK_TEXT_LEFT);
-        nk_layout_row_dynamic(ctx, 26, 1);
-        nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, ed->episode_title, sizeof(ed->episode_title),
-                                       nk_filter_default);
-        nk_layout_row_dynamic(ctx, 20, 1);
-        nk_label(ctx, "Mod Filename (.pod):", NK_TEXT_LEFT);
-        nk_layout_row_dynamic(ctx, 26, 1);
-        nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, ed->mod_filename, sizeof(ed->mod_filename),
-                                       nk_filter_ascii);
-        nk_layout_row_dynamic(ctx, 20, 1);
-        nk_label(ctx, "Briefing", NK_TEXT_LEFT);
-        nk_layout_row_dynamic(ctx, 70, 1);
-        nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, ed->briefing_text, sizeof(ed->briefing_text),
-                                       nk_filter_default);
-        nk_layout_row_dynamic(ctx, 20, 1);
-        nk_label(ctx, "Transmission", NK_TEXT_LEFT);
-        nk_layout_row_dynamic(ctx, 70, 1);
-        nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, ed->transmission, sizeof ed->transmission,
-                                       nk_filter_default);
+        episode_field(ed, ctx, "Episode Title:", ed->episode_title, sizeof ed->episode_title, 0, nk_filter_default);
+        episode_field(ed, ctx, "Mod Filename (.pod):", ed->mod_filename, sizeof ed->mod_filename, 0, nk_filter_ascii);
+        episode_field(ed, ctx, "Briefing", ed->briefing_text, sizeof ed->briefing_text, 1, nk_filter_default);
+        episode_field(ed, ctx, "Transmission", ed->transmission, sizeof ed->transmission, 1, nk_filter_default);
         nk_layout_row_dynamic(ctx, 28, 2);
         if (nk_button_label(ctx, "Save to mods/")) {
             char out_path[640];
@@ -561,17 +568,30 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
         }
 
         nk_layout_row_dynamic(ctx, 22, 2);
-        if (nk_button_label(ctx, "Undo (Ctrl+Z)")) apply_undo(ed);
-        if (nk_button_label(ctx, "Redo (Ctrl+Y)")) apply_redo(ed);
+        if (nk_button_label(ctx, (ed->gamepad_active ? "Undo (X)" : "Undo (Ctrl+Z)"))) apply_undo(ed);
+        if (nk_button_label(ctx, (ed->gamepad_active ? "Redo (Y)" : "Redo (Ctrl+Y)"))) apply_redo(ed);
 
         nk_layout_row_dynamic(ctx, 22, 1);
+        if (ed->gamepad_active) {
+            const char *hint = "LS: Cursor   A: Select / use   RS: Pan";
+            if (ed->mode == TV_EDITOR_MODE_EPISODE && !ed->append_existing)
+                hint = ed->osk_text ? "D-pad: Move   LB: Delete   RB: Space" : "A on a text field: Open keyboard";
+            nk_label_colored(ctx, hint, NK_TEXT_LEFT, nk_rgb(135, 235, 160));
+            nk_label(ctx, ed->osk_text ? "Y: Case   Menu: Done   B: Close"
+                : ed->mode == TV_EDITOR_MODE_TUNNEL
+                ? "D-pad up/down: Zoom   LB+A: Depth"
+                : "D-pad: Zoom / turn   LT/RT: Height", NK_TEXT_LEFT);
+        }
         if (ed->has_hit) {
             char pos[64];
             snprintf(pos, sizeof(pos), "Tile: (%d, %d)  H: %u", ed->hit_tx, ed->hit_tz,
                      ed->terrain ? ed->terrain->heights[ed->hit_tz * TV_TERRAIN_SIZE + ed->hit_tx] : 0u);
             nk_label(ctx, pos, NK_TEXT_LEFT);
         } else {
-            nk_label(ctx, "Arrows move, Q/E turn, Space/C height", NK_TEXT_LEFT);
+            const char *help = ed->gamepad_active ? "D-pad up/down: Scroll tools"
+                                                  : "Arrows move, Q/E turn, Space/C height";
+            if (ed->osk_text) help = ed->osk.multiline ? "NL: New line" : "SP: Space   BS: Delete";
+            nk_label(ctx, help, NK_TEXT_LEFT);
         }
         nk_layout_row_dynamic(ctx, 32, 1);
         if (ed->status_timer > 0.0)
@@ -580,7 +600,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             nk_spacing(ctx, 1);
 
         nk_layout_row_dynamic(ctx, 28, 2);
-        if (nk_button_label(ctx, "Playtest")) {
+        if (nk_button_label(ctx, ed->gamepad_active ? "Playtest (Menu: End)" : "Playtest")) {
             if (editor_tunnels_valid(ed))
                 ed->pending_action = TV_EDITOR_PLAYTEST;
             else
@@ -593,7 +613,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             ed->pending_action = TV_EDITOR_EXIT;
         }
 
-        nk_layout_row_dynamic(ctx, SDL_max(120, height - 225), 1);
+        nk_layout_row_dynamic(ctx, SDL_max(120, height - (ed->gamepad_active ? 277 : 225)), 1);
         if (nk_group_begin(ctx, "Tools", 0)) {
             switch (ed->mode) {
             case TV_EDITOR_MODE_TUNNEL:
@@ -634,6 +654,39 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
         nk_end(ctx);
     }
     tv_nk_sdl3_render(ed->nk, renderer);
+    if (ed->gamepad_active && width && height) {
+        int rw, rh;
+        SDL_GetCurrentRenderOutputSize(renderer, &rw, &rh);
+        if (ed->osk_text && rw > 0 && rh > 0) {
+            /* Keep the end of long fields visible while typing. */
+            float left = width >= 800 ? 350.0f * rw / width : 0;
+            float scale = (float)fmin((rw - left) / 222.0, rh / 180.0);
+            float x = (rw + left - 204 * scale) / 2, y = (rh - 64 * scale) / 2;
+            SDL_FRect preview = {x, y - 16 * scale, 204 * scale, 15 * scale};
+            SDL_SetRenderDrawColor(renderer, 10, 16, 18, 255);
+            SDL_RenderFillRect(renderer, &preview);
+            const char *line = strrchr(ed->osk_text, '\n');
+            line = line ? line + 1 : ed->osk_text;
+            size_t len = strlen(line);
+            if (len > 31) {
+                line += len - 31;
+                while (((unsigned char)*line & 0xc0) == 0x80) ++line;
+            }
+            SDL_SetRenderScale(renderer, scale * 0.75f, scale * 0.75f);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDebugTextFormat(renderer, (x + 4 * scale) / (scale * 0.75f),
+                                      (y - 12 * scale) / (scale * 0.75f), "%s_", line);
+            tv_osk_draw(&ed->osk, renderer, x, y, scale, scale);
+            return;
+        }
+        float x = ed->cursor_x * rw / width, y = ed->cursor_y * rh / height;
+        SDL_FRect outline = {x - 6, y - 6, 13, 13}, ring = {x - 5, y - 5, 11, 11};
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderRect(renderer, &outline);
+        SDL_SetRenderDrawColor(renderer, 140, 255, 170, 255);
+        SDL_RenderRect(renderer, &ring);
+        SDL_RenderPoint(renderer, x, y);
+    }
 }
 
 void editor_tunnel_panel(TvEditor *ed, struct nk_context *ctx)
@@ -659,10 +712,10 @@ void editor_tunnel_panel(TvEditor *ed, struct nk_context *ctx)
     for (int i = 0; i < 3; ++i)
         if (nk_option_label(ctx, tools[i], ed->tunnel_tool == i)) ed->tunnel_tool = i;
     nk_layout_row_dynamic(ctx, 20, 1);
-    nk_label(ctx, "Drag IN, OUT or the tunnel line", NK_TEXT_LEFT);
-    nk_label(ctx, "Shift + drag inside for depth", NK_TEXT_LEFT);
-    nk_label(ctx, "Right-click removes a pin or chamber", NK_TEXT_LEFT);
-    nk_label(ctx, "Wheel zooms, arrows pan", NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "Hold A: Move IN, OUT or line" : "Drag IN, OUT or the tunnel line"), NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "Hold LB + A: Adjust depth" : "Shift + drag inside for depth"), NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "B: Remove pin or chamber" : "Right-click removes a pin or chamber"), NK_TEXT_LEFT);
+    nk_label(ctx, (ed->gamepad_active ? "D-pad up/down: Zoom | RS: Pan" : "Wheel zooms, arrows pan"), NK_TEXT_LEFT);
     if (q->native) nk_label(ctx, "Placing a pin replaces native geometry", NK_TEXT_LEFT);
     if (!editor_tunnels_valid(ed))
         nk_label_colored(ctx, "Check red walls and links", NK_TEXT_LEFT, nk_rgb(255, 85, 75));

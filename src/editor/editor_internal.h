@@ -2,6 +2,7 @@
 #define TV_EDITOR_INTERNAL_H
 #include "editor.h"
 #include "mods.h"
+#include "osk.h"
 #include "nk_sdl3.h"
 #include "tunnel.h"
 #include "tv_data.h"
@@ -128,6 +129,12 @@ struct TvEditor {
     int structure_dominant;
     int paint_dragging;
     int paint_button;
+    TvOsk osk;
+    char *osk_text;
+    size_t osk_capacity;
+    int osk_stick_x, osk_stick_y;
+    int gamepad_active, pad_left, pad_right, pad_depth;
+    double cursor_x, cursor_y, pad_pan_x, pad_pan_y, pad_height;
     int last_mouse_x, last_mouse_y;
 
     int has_hit;
