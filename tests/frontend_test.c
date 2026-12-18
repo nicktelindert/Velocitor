@@ -158,6 +158,12 @@ static int pilot_setup_tests(void)
     key(&f, SDLK_RETURN); key(&f, SDLK_Y);
     CHECK(f.screen == TV_FRONT_EPISODES && f.has_game);
     key(&f, SDLK_UP);
+    CHECK(f.selection == 3);
+    key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_CUSTOM_EPISODES);
+    key(&f, SDLK_ESCAPE);
+    CHECK(f.screen == TV_FRONT_EPISODES && f.selection == 3);
+    key(&f, SDLK_UP);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_DIFFICULTY && f.draft.episode == 2 && f.selection == 1);
     key(&f, SDLK_DOWN); key(&f, SDLK_DOWN); key(&f, SDLK_RETURN);
@@ -192,7 +198,7 @@ static int pilot_setup_tests(void)
     key(&f, SDLK_TAB);
     for (int n = 0; n < 9; ++n) key(&f, SDLK_BACKSPACE);
     text_input(&f, "Ace_One");
-    SDL_FRect b = tv_frontend_button(1280, 720, 0, 3);
+    SDL_FRect b = tv_frontend_button(1280, 720, 0, 2);
     SDL_Event event = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN};
     event.button.button = SDL_BUTTON_LEFT;
     event.button.x = b.x + b.w / 2; event.button.y = b.y + b.h / 2;
@@ -240,7 +246,7 @@ static int state_tests(void)
     tv_frontend_step(&f, 4 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_UP);
-    CHECK(f.selection == 4);
+    CHECK(f.selection == 5);
     key(&f, SDLK_DOWN);
     CHECK(!f.selection);
     key(&f, SDLK_UP);
@@ -713,8 +719,8 @@ static int render_size(int width, int height, int vulkan, const char *output)
         key(&f, SDLK_SPACE);
     }
     f.screen = TV_FRONT_MAIN;
-    for (i = 0; i < 5; ++i) {
-        SDL_FRect b = tv_frontend_button(width, height, i, 5);
+    for (i = 0; i < 6; ++i) {
+        SDL_FRect b = tv_frontend_button(width, height, i, 6);
         SDL_Event e;
         SDL_zero(e);
         e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;

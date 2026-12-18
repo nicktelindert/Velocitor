@@ -71,12 +71,13 @@ typedef struct {
        path; NULL on software/fallback or hand-built 2D test atlases. */
     SDL_GPUTexture *array_texture;
     /* Optional SPAN-generated PBR 2D texture arrays (normal, roughness,
-       height), cached per tile with `orig_` or `up_` prefixes. */
+       height), cached with the corresponding albedo. */
     SDL_GPUTexture *normal_array;
     SDL_GPUTexture *roughness_array;
     SDL_GPUTexture *height_array;
     SDL_GPUDevice *array_device;
     int array_layers, array_mips;
+    unsigned extra_references;
     /* The split textures: [split_y * split_count_x + split_x], row-major
        over the virtual atlas grid (used when array_texture is NULL). */
     SDL_Texture **splits;
@@ -144,6 +145,10 @@ void tv_flight_sort_items(TvFlightDrawItem *items, size_t count);
 int tv_flight_tile_in_window(const TvFlightCamera *camera, int x, int z);
 double tv_flight_adjust_speed(double speed, double input, double dt);
 double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int alive, double dt);
+/* Displacement from START across surface seams, in tiles. */
+typedef struct { double x, z; } TvFlightOffset;
+int tv_flight_limit_custom_area(TvFlightOffset *offset, const TvFlightCamera *previous,
+                                TvFlightCamera *camera);
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain);
 double tv_flight_depth(const TvFlightCamera *camera, const TvFlightVertex *point);
 int tv_flight_sphere_visible(const TvFlightCamera *camera, double x, double y, double z, double radius);

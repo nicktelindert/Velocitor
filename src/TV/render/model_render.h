@@ -7,12 +7,15 @@
 #include "fighter.h"
 #include "model.h"
 #include <SDL3/SDL.h>
+#include "texture_warmup.h"
 
 typedef struct TvModelScene TvModelScene;
 
-/* Sets the active level name and AI texture mode for BC7 + SPAN PBR caching
-   of 3D model and tunnel textures loaded by subsequent calls. */
-void tv_model_scene_set_cache_context(const char *level_name, int ai_textures);
+void tv_model_scene_set_texture_mode(int ai_textures);
+void tv_warm_models(const TvTerrain *terrain, const TvObjects *objects, TvWarmup *job);
+int tv_warm_model_resource(TvWarmup *job, const TvPod *pod, const char *name,
+                           const unsigned char *palette, int masked);
+void tv_model_scene_set_load_all(int enable);
 /* Builds a cached BC7 + SPAN PBR SDL_Texture (or NULL on non-BC7/software
    renderers) for a square 64x64 or 256x256 indexed resource. */
 SDL_Texture *tv_model_build_pbr_texture(SDL_Renderer *renderer, const char *resource,

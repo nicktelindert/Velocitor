@@ -366,105 +366,6 @@ int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
     return save_setting(TEXTURE_SETTING, value);
 }
 
-static int ensure_directory(const char *path)
-{
-    SDL_PathInfo info;
-    if (SDL_CreateDirectory(path)) return 1;
-    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
-}
-
-/* Extracts a filesystem-safe basename without path prefix or optional suffix
-   (e.g. "ART\\MARK01.RAW" -> "MARK01", "ARTIC.LVL" -> "ARTIC"). */
-static void sanitize_cache_token(const char *input, const char *strip_ext,
-                                 char *out, size_t out_size)
-{
-    const char *base = input;
-    size_t len, i, pos = 0;
-    if (!out || out_size == 0) return;
-    out[0] = '\0';
-    if (!input || !*input) return;
-    for (const char *p = input; *p; ++p) {
-        if (*p == '/' || *p == '\\') base = p + 1;
-    }
-    len = strlen(base);
-    if (strip_ext) {
-        size_t ext_len = strlen(strip_ext);
-        if (len > ext_len && !SDL_strcasecmp(base + len - ext_len, strip_ext))
-            len -= ext_len;
-    }
-    for (i = 0; i < len && pos + 1 < out_size; ++i) {
-        unsigned char ch = (unsigned char)base[i];
-        out[pos++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '_';
-    }
-    out[pos] = '\0';
-}
-
-/* Single-tile BC7 DDS cache path:
-   <state.directory>/texture-cache/<level>/<prefix><tile>.dds */
-static char *bc7_cache_path(const char *level_name, const char *prefix,
-                            const char *tile_name, char **level_folder_out)
-{
-    char level_tok[64], tile_tok[64], filename[160];
-    char *root = NULL, *level_dir = NULL, *path = NULL;
-    if (level_folder_out) *level_folder_out = NULL;
-    if (!state.directory || !level_name || !*level_name
-        || !prefix || !*prefix || !tile_name || !*tile_name) return NULL;
-    sanitize_cache_token(level_name, ".lvl", level_tok, sizeof(level_tok));
-    sanitize_cache_token(tile_name, ".raw", tile_tok, sizeof(tile_tok));
-    if (!level_tok[0] || !tile_tok[0]) return NULL;
-    snprintf(filename, sizeof(filename), "%s%s.dds", prefix, tile_tok);
-    root = join_path(state.directory, "texture-cache");
-    if (!root) return NULL;
-    level_dir = join_path(root, level_tok);
-    free(root);
-    if (!level_dir) return NULL;
-    path = join_path(level_dir, filename);
-    if (!path) {
-        free(level_dir);
-        return NULL;
-    }
-    if (level_folder_out) *level_folder_out = level_dir;
-    else free(level_dir);
-    return path;
-}
-
-int tv_texture_cache_load_bc7(const char *level_name, const char *prefix,
-                              const char *tile_name, TvBc7Image *out)
-{
-    char *path = bc7_cache_path(level_name, prefix, tile_name, NULL);
-    int ok;
-    if (!path) return 0;
-    ok = tv_bc7_read_dds(path, out);
-    free(path);
-    return ok;
-}
-
-int tv_texture_cache_store_bc7(const char *level_name, const char *prefix,
-                               const char *tile_name, const TvBc7Image *image)
-{
-    char *cache_root = NULL, *level_dir = NULL, *path = NULL;
-    int ok = 0;
-    if (!state.directory || !image) return 0;
-    path = bc7_cache_path(level_name, prefix, tile_name, &level_dir);
-    if (!path || !level_dir) {
-        free(path);
-        free(level_dir);
-        return 0;
-    }
-    cache_root = join_path(state.directory, "texture-cache");
-    if (!cache_root || !ensure_directory(cache_root) || !ensure_directory(level_dir)) {
-        fprintf(stderr, "Cannot create the texture cache directory %s: %s\n",
-                level_dir, SDL_GetError());
-        goto done;
-    }
-    ok = tv_bc7_write_dds(path, image);
-done:
-    free(cache_root);
-    free(level_dir);
-    free(path);
-    return ok;
-}
-
 /* The setting moved from the AI-era textures-ai.cfg to textures.cfg: a
    stored mode survives the rename, and a stale legacy file next to the
    current one is just deleted. */
@@ -488,26 +389,6 @@ static void migrate_setting(void)
     free(current); free(legacy);
 }
 
-/* One-time migration for wrap/mirror-padded BC7 tiles: clears pre-v2 cached
-   level directories built with clamp-to-edge padding so tiles regenerate cleanly
-   without streaked borders. */
-static void migrate_bc7_cache_v2(void)
-{
-    char *marker = join_path(state.directory, "texture-cache-v2.cfg");
-    char *cache_dir = join_path(state.directory, "texture-cache");
-    SDL_PathInfo info;
-    if (!marker || !cache_dir) { free(marker); free(cache_dir); return; }
-    if (!SDL_GetPathInfo(marker, &info)) {
-        if (SDL_GetPathInfo(cache_dir, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
-            if (remove_tree(cache_dir))
-                fprintf(stderr, "Cleared legacy clamp-padded texture cache for seamless rebuild\n");
-        }
-        save_setting("texture-cache-v2.cfg", "2\n");
-    }
-    free(marker);
-    free(cache_dir);
-}
-
 int tv_texture_init(const char *directory)
 {
     if (state.directory || !directory || !*directory) {
@@ -529,7 +410,7 @@ int tv_texture_init(const char *directory)
     migrate_setting();
     state.ready = 1;
     remove_ai_leftovers();
-    migrate_bc7_cache_v2();
+    tv_pool_reset(state.directory);
     return 1;
 }
 
@@ -573,7 +454,7 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
     SDL_DestroySurface(surface);
     if (!texture) goto fail;
     if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)
-        || (masked && !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
+        || !SDL_SetTextureBlendMode(texture, masked ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE)) {
         SDL_DestroyTexture(texture);
         goto fail;
     }
@@ -624,6 +505,7 @@ void tv_texture_destroy(SDL_Texture *original)
 
 void tv_texture_shutdown(void)
 {
+    tv_pool_reset(NULL);
     free(state.directory);
     memset(&state, 0, sizeof(state));
 }

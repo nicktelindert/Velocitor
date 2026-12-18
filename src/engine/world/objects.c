@@ -104,6 +104,18 @@ static int parse_definition(TextFile *file, TvObjectDefinition *definition)
     return 1;
 }
 
+size_t tv_objects_definition_bytes(unsigned char *bytes, size_t size)
+{
+    TextFile file = {bytes, size, 0};
+    int32_t count;
+    if (!read_count(&file, &count)) return 0;
+    for (int32_t i = 0; i < count; ++i) {
+        TvObjectDefinition def = {0};
+        if (!parse_definition(&file, &def)) return 0;
+    }
+    return file.position;
+}
+
 int tv_objects_load(const char *path, const char *level_name, TvObjects *objects)
 {
     TvPod pod = {0};

@@ -358,9 +358,19 @@ int tv_upload_gpu_terrain(TvGpuScene *scene, const TvTerrain *terrain, const TvT
                 unsigned gx = (x * TV_TERRAIN_SUBDIVISIONS + k) % size;
                 unsigned gz = (z * TV_TERRAIN_SUBDIVISIONS + j) % size;
                 float u = j / (float)TV_TERRAIN_SUBDIVISIONS, v = k / (float)TV_TERRAIN_SUBDIVISIONS;
+                if (terrain->bounded) {
+                    if (x && !gx) gx = size - 1;
+                    if (z && !gz) gz = size - 1;
+                }
                 float ground = hgrid[(size_t)gz * size + gx];
                 unsigned gxL = (gx + size - 1u) % size, gxR = (gx + 1u) % size;
                 unsigned gzD = (gz + size - 1u) % size, gzU = (gz + 1u) % size;
+                if (terrain->bounded) {
+                    if (!gx) gxL = gx;
+                    if (!gxR) gxR = gx;
+                    if (!gz) gzD = gz;
+                    if (!gzU) gzU = gz;
+                }
                 float dhdx = (hgrid[(size_t)gz * size + gxR] - hgrid[(size_t)gz * size + gxL]) * half_sub;
                 float dhdz = (hgrid[(size_t)gzU * size + gx] - hgrid[(size_t)gzD * size + gx]) * half_sub;
                 float nx = -dhdx, ny = 1.0f, nz = -dhdz;
@@ -433,7 +443,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
     int range = space == TV_SPACE_CAVE ? 7 : tv_flight_draw_distance();
     TvFlightProjection projection = tv_flight_projection(camera);
     int width = (int)projection.width, height = (int)projection.height;
-    int has_clouds = (space != TV_SPACE_CAVE && !terrain->star_sky);
+    int has_clouds = (!terrain->bounded && space != TV_SPACE_CAVE && !terrain->star_sky);
     int above_clouds = has_clouds && camera->y >= TV_CLOUD_DECK_ALTITUDE;
     /* When flying high (e.g. diving out of the cloud deck or high altitude on
        star-sky worlds), expand the visible tile radius proportionally to height
@@ -730,6 +740,8 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                     unsigned tx, tz;
                     double middle = 255.0 / 64.0;
                     if (SDL_max(abs(dx), abs(dz)) != r) continue;
+                    if (terrain->bounded && ((unsigned)(cx + dx) >= TV_MAP_SIZE
+                        || (unsigned)(cz + dz) >= TV_MAP_SIZE)) continue;
                     tx = (unsigned)(cx + dx) & 255;
                     tz = (unsigned)(cz + dz) & 255;
                     if (tv_flight_sphere_visible(camera, cx + dx + .5, middle, cz + dz + .5,
@@ -759,6 +771,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         int cpu_range = range > 20 ? 20 : range;
         for (z = (int)floor(camera->z) - cpu_range; z <= (int)floor(camera->z) + cpu_range; ++z) {
             for (x = (int)floor(camera->x) - cpu_range; x <= (int)floor(camera->x) + cpu_range; ++x) {
+                if (terrain->bounded && ((unsigned)x >= TV_MAP_SIZE || (unsigned)z >= TV_MAP_SIZE)) continue;
                 if (!tv_flight_surface_item_add(&items, &count, &capacity, camera, x + .5, z + .5, 0, 0, 0, cpu_range)) goto done;
             }
         }
@@ -789,6 +802,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             dx = tanks[i].pose.x - camera->x;
             dz = tanks[i].pose.z - camera->z;
         }
+        if (terrain->bounded && (fabs(dx) > 128 || fabs(dz) > 128)) continue;
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
         radius = tv_model_scene_object_radius(models, obj);
@@ -808,6 +822,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!p->active) continue;
         if (above_clouds && p->y < TV_CLOUD_DECK_ALTITUDE - 0.35) continue;
         dx = p->x - camera->x; dz = p->z - camera->z;
+        if (terrain->bounded && (fabs(dx) > 128 || fabs(dz) > 128)) continue;
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
         dz -= floor((dz + 128.0) / 256.0) * 256.0;
         if (!tv_flight_surface_item_add(&items, &count, &capacity, camera,
@@ -820,6 +835,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             if (point->type != 3) continue;
             dx = tv_world_to_map(point->x) - camera->x;
             dz = tv_world_to_map(point->z) - camera->z;
+            if (terrain->bounded && (fabs(dx) > 128 || fabs(dz) > 128)) continue;
             dx -= floor((dx + 128.0) / 256.0) * 256.0;
             dz -= floor((dz + 128.0) / 256.0) * 256.0;
             if (!tv_flight_surface_item_add(&items, &count, &capacity, camera, camera->x + dx, camera->z + dz,
@@ -891,6 +907,10 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
         unsigned tx = (unsigned)x0 & 255, tz = (unsigned)z0 & 255;
         unsigned tx1 = (tx + 1) & 255, tz1 = (tz + 1) & 255;
+        if (terrain->bounded) {
+            if (!tx1) tx1 = tx;
+            if (!tz1) tz1 = tz;
+        }
         double h00 = terrain->heights[tz * 256 + tx] / 32.0;
         double h10 = terrain->heights[tz * 256 + tx1] / 32.0;
         double h01 = terrain->heights[tz1 * 256 + tx] / 32.0;

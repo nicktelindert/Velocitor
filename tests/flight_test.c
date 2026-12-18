@@ -318,6 +318,29 @@ int main(void)
         }
     }
     {
+        /* A seam is traversable in both directions. Only the outer edges
+           of the two-map-wide custom flight area turn the player back. */
+        TvFlightOffset offset = {0};
+        TvFlightCamera before = {.x = 255.75, .z = 0.25};
+        TvFlightCamera after = {.x = 0.25, .z = 255.75};
+        CHECK(!tv_flight_limit_custom_area(&offset, &before, &after));
+        CHECK(offset.x == 0.5 && offset.z == -0.5);
+        CHECK(!tv_flight_limit_custom_area(&offset, &after, &before));
+        CHECK(offset.x == 0 && offset.z == 0);
+        for (int dir = -1; dir <= 1; dir += 2) {
+            offset = (TvFlightOffset){dir * 255.75, 0};
+            before = (TvFlightCamera){.x = 128, .z = 128};
+            after = (TvFlightCamera){.x = 128 + dir * 0.5, .z = 128.5, .yaw = dir * 0.785};
+            CHECK(tv_flight_limit_custom_area(&offset, &before, &after));
+            CHECK(after.x == 128 && after.z == 128.5 && sin(after.yaw) * dir < 0);
+            CHECK(offset.x == dir * 255.75 && offset.z == 0.5);
+            offset = (TvFlightOffset){0, dir * 255.75};
+            after = (TvFlightCamera){.x = 128, .z = 128 + dir * 0.5, .yaw = dir > 0 ? 0 : 3.14};
+            CHECK(tv_flight_limit_custom_area(&offset, &before, &after));
+            CHECK(after.z == 128 && cos(after.yaw) * dir < 0);
+        }
+    }
+    {
         TvWaypoint points[] = {{.type = 6, .x = -1048576, .y = 123456,
                                 .z = 2097152, .pitch = 8192, .roll = -8192, .yaw = 16384},
                                {.type = 6, .x = 1048576}};

@@ -489,8 +489,8 @@ static int original_menu(TvFrontend *f, SDL_Renderer *r, int width, int height,
     if (box_w > 312) box_w = 312;
     box_x = x0 + (320 - box_w) / 2;
     box_h = band_h + 4 + (count - 1) * line_gap + (FONT_HEIGHT + 2) * text_scale + pad_bottom;
-    if (box_h > 182) box_h = 182;
-    box_y = (188 - box_h) / 2;
+    if (box_h > 176) box_h = 176;
+    box_y = (178 - box_h) / 2;
     if (box_y < 4) box_y = 4;
     line_y = box_y + band_h + 4;
     if (!SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND)
@@ -1171,13 +1171,31 @@ static int cockpit_select_screen(TvFrontend *f, SDL_Renderer *r, int width, int 
     static const char *const episodes[] = {"Episode One: Tactical Strike",
         "Episode Two: Heavy Fire", "Episode Three: The Mad God", "Hidden Planet"};
     static const char *const difficulty_names[] = {"Easy", "Normal", "Hard", "Terminal"};
-    int ep_count = (f->has_hidden_episode
+    int hidden = (f->has_hidden_episode
         && SDL_strcasecmp(f->profile.name, "Terminal") == 0
         && (SDL_strcasecmp(f->profile.callsign, "Velocity") == 0
-            || SDL_strcasecmp(f->profile.callsign, "Reality") == 0)) ? 4 : 3;
+            || SDL_strcasecmp(f->profile.callsign, "Reality") == 0));
     if (!monitor_screen(f, r, width, height)) return 0;
-    if (f->screen == TV_FRONT_EPISODES)
-        return cockpit_menu(f, r, width, height, "Select Mission", episodes, ep_count);
+    if (f->screen == TV_FRONT_EPISODES) {
+        const char *items[5];
+        int count = 3;
+        for (int i = 0; i < count; ++i) items[i] = episodes[i];
+        items[count++] = "Custom Episodes";
+        if (hidden) items[count++] = episodes[3];
+        return cockpit_menu(f, r, width, height, "Select Mission", items, count);
+    }
+    if (f->screen == TV_FRONT_CUSTOM_EPISODES) {
+        const char *items[62];
+        int count = 0;
+        if (f->mods && f->mods->count > 0) {
+            size_t n = f->mods->count < 60 ? f->mods->count : 60;
+            for (size_t i = 0; i < n; ++i) items[count++] = f->mods->items[i].title;
+        } else {
+            items[count++] = "No Custom Episodes";
+        }
+        items[count++] = "Back";
+        return cockpit_menu(f, r, width, height, "Custom Episodes", items, count);
+    }
     return cockpit_menu(f, r, width, height, "Select Difficulty Level", difficulty_names, 4);
 }
 
@@ -1231,10 +1249,10 @@ static int menu_content(const TvFrontend *f, char option[12][96], const char *it
     switch (f->screen) {
     case TV_FRONT_MAIN: {
         static const char *const main_items[] = {"Play Game", "Options", "Instructions",
-                                                 "Scores/Credits", "Quit"};
+                                                 "Scores/Credits", "Level Editor", "Quit"};
         *title = "Main Menu";
         memcpy(items, main_items, sizeof(main_items));
-        return 5;
+        return 6;
     }
     case TV_FRONT_OPTIONS:
         *title = "Options Menu";
@@ -1410,7 +1428,7 @@ static int draw_screen(TvFrontend *f, SDL_Renderer *r, int width, int height,
     case TV_FRONT_CONTROLS: return controls_screen(f, r, width, height);
     case TV_FRONT_HELP: return help_screen(f, r, width, height);
     case TV_FRONT_CREDITS: return credits_screen(f, r, width, height);
-    case TV_FRONT_EPISODES: case TV_FRONT_DIFFICULTY:
+    case TV_FRONT_EPISODES: case TV_FRONT_CUSTOM_EPISODES: case TV_FRONT_DIFFICULTY:
         return cockpit_select_screen(f, r, width, height);
     case TV_FRONT_SAVE: case TV_FRONT_LOAD:
         return save_load_screen(f, r, width, height);
