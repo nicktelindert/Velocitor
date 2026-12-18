@@ -454,7 +454,7 @@ SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *sou
     SDL_DestroySurface(surface);
     if (!texture) goto fail;
     if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)
-        || (masked && !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
+        || !SDL_SetTextureBlendMode(texture, masked ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE)) {
         SDL_DestroyTexture(texture);
         goto fail;
     }

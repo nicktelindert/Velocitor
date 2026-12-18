@@ -531,7 +531,7 @@ prepare_model:
                                                albedo_bc7.blocks, albedo_bc7.size);
     if (texture) {
         if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)
-            || (masked && !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND))) {
+            || !SDL_SetTextureBlendMode(texture, masked ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE)) {
             SDL_DestroyTexture(texture);
             texture = NULL;
         }
@@ -1079,7 +1079,7 @@ lookup_model:
                                                    it->albedo_bc7.blocks, it->albedo_bc7.size);
         if (it->texture) {
             if (!SDL_SetTextureScaleMode(it->texture, SDL_SCALEMODE_NEAREST)
-                || (it->masked && !SDL_SetTextureBlendMode(it->texture, SDL_BLENDMODE_BLEND))) {
+                || !SDL_SetTextureBlendMode(it->texture, it->masked ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE)) {
                 SDL_DestroyTexture(it->texture);
                 it->texture = NULL;
             }

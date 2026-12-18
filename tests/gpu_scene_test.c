@@ -971,6 +971,10 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         rt_cam.y = 1.5;
         rt_cam.light = &light;
         CHECK(grey && white_tex && cyan);
+        /* RGBA textures default to alpha blending, but these fixtures are solid. */
+        CHECK(SDL_SetTextureBlendMode(grey, SDL_BLENDMODE_NONE));
+        CHECK(SDL_SetTextureBlendMode(white_tex, SDL_BLENDMODE_NONE));
+        CHECK(SDL_SetTextureBlendMode(cyan, SDL_BLENDMODE_NONE));
 
         /* 1. Dynamic Sun Shadow Map: elevated occluder casts shadow onto left floor,
            leaving right floor sunlit (Medium & High vs Off). */
@@ -1108,6 +1112,24 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
             CHECK(tv_render_read_rgba(renderer, &floor_pt, ssr_px, 4));
             /* Reflected cyan wall visibly adds cyan/blue radiance onto the dark floor. */
             CHECK(ssr_px[2] > off_px[2] + 15 && ssr_px[1] > off_px[1] + 12);
+        }
+
+        /* A translucent tint still blends over opaque geometry in the RT pass. */
+        {
+            TvFlightCamera unlit = camera;
+            unlit.light = NULL;
+            TvGpuHybridRt rt = {
+                .quality = 2, .focal = (float)proj.focal,
+                .right = {1, 0, 0}, .up = {0, 1, 0}, .forward = {0, 0, 1}, .sun_world = {0, 1, 0}
+            };
+            unsigned char rgba[4];
+            CHECK(begin(renderer, &unlit));
+            CHECK(tv_gpu_scene_hybrid_rt(unlit.gpu, &rt));
+            CHECK(quad(renderer, &unlit, white_tex, 3, 3, (SDL_Color){255, 0, 0, 255}));
+            CHECK(quad(renderer, &unlit, grey, 2, 2, (SDL_Color){0, 0, 255, 128}));
+            CHECK(tv_gpu_scene_end(unlit.gpu));
+            CHECK(tv_render_read_rgba(renderer, &(SDL_Rect){128, 96, 1, 1}, rgba, 4));
+            CHECK(abs((int)rgba[0] - 110) <= 1 && rgba[1] == 0 && abs((int)rgba[2] - 100) <= 1);
         }
 
         /* 3. Heightfield Emissive 1-Bounce GI (Lava glow onto overhanging underside)

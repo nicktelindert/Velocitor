@@ -65,6 +65,7 @@ typedef struct {
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
+    SDL_GPUGraphicsPipeline *opaque_pipeline;
     SDL_GPUGraphicsPipeline *pipeline, *flight_array_pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
     SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *particle_pipeline, *cloud_pipeline, *sky_pipeline;
     SDL_GPUGraphicsPipeline *shadow_pipeline, *rt_hybrid_pipeline, *rt_composite_pipeline;
@@ -1007,6 +1008,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         .target_info = {colors, SDL_arraysize(colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
     };
     scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    /* Some Vulkan backends apply the color blend to the depth and material
+       attachments too. Opaque polygons must replace all four outputs. */
+    colors[0].blend_state.enable_blend = false;
+    scene->opaque_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    colors[0].blend_state.enable_blend = true;
     {
         SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
             tv_flight_array_frag_shader, sizeof(tv_flight_array_frag_shader),
@@ -1234,7 +1240,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->rt_composite_pipeline = postprocess_pipeline(scene->device,
         tv_rt_composite_frag_shader, sizeof(tv_rt_composite_frag_shader),
         6, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    if (!scene->pipeline || !scene->flight_array_pipeline || !scene->particle_pipeline
+    if (!scene->pipeline || !scene->opaque_pipeline || !scene->flight_array_pipeline || !scene->particle_pipeline
         || !scene->terrain_pipeline || !scene->terrain_array_pipeline
         || !scene->cloud_pipeline || !scene->sky_pipeline || !scene->shadow_pipeline
         || !scene->rt_hybrid_pipeline || !scene->rt_composite_pipeline
@@ -1249,7 +1255,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     memset(white->pixels, 255, 4);
     scene->white = tv_gpu_texture_from_surface(renderer, white);
     SDL_DestroySurface(white);
-    if (!scene->white) goto fail;
+    if (!scene->white || !SDL_SetTextureBlendMode(scene->white, SDL_BLENDMODE_NONE)) goto fail;
     /* 1x1x1 neutral fallback 2D arrays bound when optional PBR maps are absent. */
     {
         static const Uint8 fallback_pixels[3][4] = {
@@ -1385,6 +1391,7 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->nearest_mip_sampler) SDL_ReleaseGPUSampler(scene->device, scene->nearest_mip_sampler);
     if (scene->repeat_linear_sampler) SDL_ReleaseGPUSampler(scene->device, scene->repeat_linear_sampler);
     if (scene->repeat_surface_sampler) SDL_ReleaseGPUSampler(scene->device, scene->repeat_surface_sampler);
+    if (scene->opaque_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->opaque_pipeline);
     if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
     if (scene->flight_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->flight_array_pipeline);
     if (scene->particle_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->particle_pipeline);
@@ -2350,17 +2357,31 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
     }
     SDL_GPUTexture *shadow_tex = run_shadow ? scene->shadow_depth : native_texture(scene->white);
-    int bound_kind = -1;
+    int bound_kind = -1, bound_opaque = 0;
     for (size_t i = 0; i < scene->draw_count; ++i) {
         const Draw *draw = &scene->draws[i];
         if (draw->kind == DRAW_PARTICLE || draw->kind == DRAW_SHADOW_ONLY) continue;
-        if (bound_kind != draw->kind) {
+        int opaque = 0;
+        if (run_rt && draw->kind == DRAW_POLYGON) {
+            SDL_BlendMode mode;
+            if (SDL_GetTextureBlendMode(draw->texture, &mode) && mode == SDL_BLENDMODE_NONE) {
+                opaque = 1;
+                for (Uint32 j = 0; j < draw->count; ++j) {
+                    if (scene->vertices[draw->first + j].color[3] < 1.f) {
+                        opaque = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        if (bound_kind != draw->kind || bound_opaque != opaque) {
+            bound_opaque = opaque;
             int is_terrain = draw->kind == DRAW_TERRAIN || draw->kind == DRAW_TERRAIN_ARRAY;
             SDL_GPUBufferBinding binding = {
                 .buffer = is_terrain ? scene->terrain_buffer
                         : draw->kind == DRAW_CLOUD ? scene->cloud_buffer : scene->buffer
             };
-            SDL_GPUGraphicsPipeline *pipe = scene->pipeline;
+            SDL_GPUGraphicsPipeline *pipe = opaque ? scene->opaque_pipeline : scene->pipeline;
             if (draw->kind == DRAW_TERRAIN) pipe = scene->terrain_pipeline;
             else if (draw->kind == DRAW_TERRAIN_ARRAY) pipe = scene->terrain_array_pipeline;
             else if (draw->kind == DRAW_POLYGON_ARRAY) pipe = scene->flight_array_pipeline;
