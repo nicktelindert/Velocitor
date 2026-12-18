@@ -3,6 +3,7 @@
 
 #include "objects.h"
 #include "campaign.h"
+#include "mods.h"
 #include "controls.h"
 #include "fighter.h"
 #include "savegame.h"
@@ -17,7 +18,7 @@ typedef enum {
     TV_FRONT_STORY, TV_FRONT_BRIEFING, TV_FRONT_TACTICAL,
     TV_FRONT_FLIGHT, TV_FRONT_DEBRIEF, TV_FRONT_LEVEL_ERROR,
     TV_FRONT_OUTRO, TV_FRONT_CLOSING, TV_FRONT_MISSION_COMPLETE, TV_FRONT_END_MOVIE, TV_FRONT_GAME_OVER,
-    TV_FRONT_EPISODES, TV_FRONT_DIFFICULTY, TV_FRONT_PILOT,
+    TV_FRONT_EPISODES, TV_FRONT_CUSTOM_EPISODES, TV_FRONT_DIFFICULTY, TV_FRONT_PILOT,
     TV_FRONT_SAVE, TV_FRONT_LOAD, TV_FRONT_SCORES, TV_FRONT_WISDOM
 } TvFrontendScreen;
 
@@ -30,7 +31,7 @@ enum { PUBLISHER, LOGO, TITLE, BRIEF, STORY, INST, CONTROLS, CREDITS, REG1, REG2
 typedef enum {
     TV_FRONT_NONE, TV_FRONT_NEW_GAME, TV_FRONT_RESUME,
     TV_FRONT_EXIT, TV_FRONT_SETTINGS, TV_FRONT_NEXT_LEVEL, TV_FRONT_PLAY_MOVIE, TV_FRONT_SELECT_LEVEL,
-    TV_FRONT_RETRY_LEVEL, TV_FRONT_SAVE_GAME, TV_FRONT_LOAD_GAME
+    TV_FRONT_RETRY_LEVEL, TV_FRONT_SAVE_GAME, TV_FRONT_LOAD_GAME, TV_FRONT_EDITOR
 } TvFrontendAction;
 
 typedef struct {
@@ -42,6 +43,8 @@ typedef struct {
 
 typedef struct {
     size_t episode;
+    int is_custom;
+    size_t custom_mod_index;
     TvDifficulty difficulty;
     char name[10], callsign[10];
 } TvPilotProfile;
@@ -91,6 +94,7 @@ typedef struct {
     int help_page;
     const TvObjects *objects;
     const TvCampaign *test_campaign;
+    const TvModList *mods;
     size_t selected_episode, selected_level;
     TvPilotProfile profile, draft;
     int input_error;

@@ -28,6 +28,24 @@ static int gone(const char *path)
     return access(path, F_OK) && errno == ENOENT;
 }
 
+typedef struct {
+    unsigned char *raw, *palette;
+    SDL_AtomicInt started;
+} Waiter;
+
+static int SDLCALL read_shared_sky(void *data)
+{
+    Waiter *waiter = data;
+    SDL_SetAtomicInt(&waiter->started, 1);
+    TvPoolEntry *sky = tv_pool_open("art/mark01.raw", 0, TV_SKY,
+                                   waiter->raw, 4096, waiter->palette, 64);
+    TvBc7Image img = {0};
+    int loaded = tv_pool_get(sky, 0, &img);
+    tv_bc7_free(&img);
+    tv_pool_close(sky);
+    return loaded;
+}
+
 int main(void)
 {
     char directory[] = "/tmp/velocitor-texture-test-XXXXXX", path[1024];
@@ -118,7 +136,7 @@ int main(void)
     snprintf(path, sizeof(path), "%s/texture-cache/level-v3-ARTIC-0-0.png", directory);
     CHECK(gone(path));
 
-    /* Single-tile BC7 (.dds) encode, store (orig_ and up_), reload, and decode. */
+    /* Complete color-only sky set, including a cold disk read. */
     {
         SDL_Surface *src = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
         TvBc7Image encoded = {0}, loaded = {0};
@@ -138,13 +156,37 @@ int main(void)
         CHECK(encoded.width == 64 && encoded.height == 64
               && encoded.mip_levels == 7
               && encoded.size == tv_bc7_total_size(64, 64, 7));
-        CHECK(tv_texture_cache_store_bc7("ARTIC.LVL", "orig_", "ART\\MARK01.RAW", &encoded));
-        CHECK(tv_texture_cache_store_bc7("ARTIC.LVL", "up_", "ART\\MARK01.RAW", &encoded));
-        snprintf(path, sizeof(path), "%s/texture-cache/ARTIC/orig_MARK01.dds", directory);
+        unsigned char raw[4096] = {0}, palette[768] = {0};
+        TvPoolEntry *sky = tv_pool_open("ART\\MARK01.RAW", 0, TV_SKY, raw, sizeof raw, palette, 64);
+        CHECK(sky && !tv_pool_get(sky, 0, &loaded));
+        Waiter waiter = {.raw = raw, .palette = palette};
+        SDL_Thread *thread = SDL_CreateThread(read_shared_sky, "test-cache-waiter", &waiter);
+        CHECK(thread);
+        while (!SDL_GetAtomicInt(&waiter.started)) SDL_Delay(1);
+        tv_pool_put(sky, 0, &encoded);
+        char key[256];
+        SDL_strlcpy(key, tv_pool_key(sky), sizeof key);
+        CHECK(strstr(key, "schema_v1/original/sky_art__mark01_"));
+        snprintf(path, sizeof(path), "%s/textures-cache/%s.dds", directory, key);
         CHECK(stat(path, &st) == 0 && st.st_size == (off_t)(148 + encoded.size));
-        snprintf(path, sizeof(path), "%s/texture-cache/ARTIC/up_MARK01.dds", directory);
-        CHECK(stat(path, &st) == 0 && st.st_size == (off_t)(148 + encoded.size));
-        CHECK(tv_texture_cache_load_bc7("ARTIC.LVL", "orig_", "ART\\MARK01.RAW", &loaded));
+        tv_pool_close(sky);
+        int hit = 0;
+        SDL_WaitThread(thread, &hit);
+        CHECK(hit);
+        tv_pool_reset(directory);
+        sky = tv_pool_open("/art/mark01.raw", 0, TV_SKY, raw, sizeof raw, palette, 64);
+        CHECK(tv_pool_get(sky, 0, &loaded));
+        CHECK(!unlink(path));
+        tv_pool_close(sky);
+        CHECK(!tv_pool_open("../file", 0, TV_SKY, raw, sizeof raw, palette, 64));
+        for (int i = 0; i < 4; ++i) {
+            raw[0] = i == 0;
+            palette[0] = i == 1;
+            sky = tv_pool_open("art/mark01.raw", i == 2, i == 3 ? TV_MASKED : TV_SKY,
+                               raw, sizeof raw, palette, i == 2 ? 256 : 64);
+            CHECK(sky && strcmp(key, tv_pool_key(sky)));
+            tv_pool_close(sky);
+        }
         CHECK(loaded.width == 64 && loaded.height == 64
               && loaded.mip_levels == 7 && loaded.size == encoded.size);
         CHECK(memcmp(loaded.blocks, encoded.blocks, encoded.size) == 0);
@@ -162,10 +204,9 @@ int main(void)
         }
         SDL_DestroySurface(decoded);
         SDL_DestroySurface(src);
-        tv_bc7_free(&encoded);
         tv_bc7_free(&loaded);
 
-        /* Normal-map & linear-data BC7 mip chains and orig_/up_ PBR prefixes. */
+        /* Verify that a damaged sibling invalidates even the intact color. */
         {
             SDL_Surface *nsrc = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
             SDL_Surface *rsrc = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
@@ -202,21 +243,47 @@ int main(void)
 
             CHECK(tv_bc7_encode_surface_linear_mips(rsrc, &rimg));
             CHECK(rimg.mip_levels == 7);
-            static const char *const pbr_prefixes[] = {
-                "orig_norm_", "orig_rough_", "orig_height_",
-                "up_norm_", "up_rough_", "up_height_"
-            };
-            for (size_t k = 0; k < sizeof(pbr_prefixes) / sizeof(pbr_prefixes[0]); ++k) {
-                const TvBc7Image *img = (k % 3 == 0) ? &nimg : &rimg;
-                CHECK(tv_texture_cache_store_bc7("ARTIC.LVL", pbr_prefixes[k], "ART\\MARK01.RAW", img));
-                CHECK(tv_texture_cache_load_bc7("ARTIC.LVL", pbr_prefixes[k], "ART\\MARK01.RAW", &loaded_pbr));
-                CHECK(loaded_pbr.size == img->size
-                      && memcmp(loaded_pbr.blocks, img->blocks, img->size) == 0);
-                tv_bc7_free(&loaded_pbr);
-                snprintf(path, sizeof(path), "%s/texture-cache/ARTIC/%sMARK01.dds",
-                         directory, pbr_prefixes[k]);
+            TvPoolEntry *tile = tv_pool_open("art/mark01.raw", 0, TV_TILE, raw, sizeof raw, palette, 64);
+            CHECK(tile && !tv_pool_get(tile, 0, &loaded_pbr));
+            tv_pool_put(tile, 0, &encoded);
+            tv_pool_put(tile, 1, &nimg);
+            tv_pool_put(tile, 2, &rimg);
+            snprintf(path, sizeof(path), "%s/textures-cache/%s.dds", directory, tv_pool_key(tile));
+            CHECK(gone(path));
+            tv_pool_put(tile, 3, &rimg);
+            CHECK(!gone(path));
+            tv_pool_close(tile);
+            tv_pool_reset(directory);
+            tile = tv_pool_open("art/mark01.raw", 0, TV_TILE, raw, sizeof raw, palette, 64);
+            CHECK(tv_pool_get(tile, 1, &loaded_pbr));
+            CHECK(!memcmp(loaded_pbr.blocks, nimg.blocks, nimg.size));
+            tv_bc7_free(&loaded_pbr);
+            snprintf(path, sizeof(path), "%s/textures-cache/%s_height.dds", directory, tv_pool_key(tile));
+            CHECK(!truncate(path, 149));
+            tv_pool_close(tile);
+            tv_pool_reset(directory);
+            tile = tv_pool_open("art/mark01.raw", 0, TV_TILE, raw, sizeof raw, palette, 64);
+            CHECK(!tv_pool_get(tile, 0, &loaded_pbr));
+            const char *suffix[] = {"", "_normal", "_height", "_roughness"};
+            for (int i = 0; i < 4; ++i) {
+                snprintf(path, sizeof(path), "%s/textures-cache/%s%s.dds", directory, tv_pool_key(tile), suffix[i]);
                 CHECK(!unlink(path));
             }
+            tv_pool_close(tile);
+            /* A regular file in place of the cache root forces write failure. */
+            snprintf(path, sizeof(path), "%s/blocked", directory);
+            CHECK(touch(path));
+            tv_pool_reset(path);
+            sky = tv_pool_open("art/mark01.raw", 0, TV_SKY, raw, sizeof raw, palette, 64);
+            tv_pool_put(sky, 0, &encoded);
+            tv_pool_close(sky);
+            sky = tv_pool_open("art/mark01.raw", 0, TV_SKY, raw, sizeof raw, palette, 64);
+            CHECK(tv_pool_get(sky, 0, &loaded));
+            CHECK(!memcmp(loaded.blocks, encoded.blocks, encoded.size));
+            tv_bc7_free(&loaded);
+            tv_pool_close(sky);
+            CHECK(!unlink(path));
+            tv_bc7_free(&encoded);
             /* Invalid PBR enum and TV_AI_PBR=0 escape hatch fail gracefully. */
             CHECK(!tv_ai_pbr_available((TvAiPbrMap)-1));
             CHECK(!tv_ai_pbr_available(TV_AI_PBR_COUNT));
@@ -227,12 +294,11 @@ int main(void)
             tv_bc7_free(&rimg);
         }
 
-        /* Cleanup cached DDS files and subdirectories before rmdir. */
-        snprintf(path, sizeof(path), "%s/texture-cache/ARTIC/orig_MARK01.dds", directory);
-        CHECK(!unlink(path));
-        snprintf(path, sizeof(path), "%s/texture-cache/ARTIC/up_MARK01.dds", directory);
-        CHECK(!unlink(path));
-        snprintf(path, sizeof(path), "%s/texture-cache/ARTIC", directory);
+        snprintf(path, sizeof(path), "%s/textures-cache/schema_v1/original", directory);
+        CHECK(!rmdir(path));
+        snprintf(path, sizeof(path), "%s/textures-cache/schema_v1", directory);
+        CHECK(!rmdir(path));
+        snprintf(path, sizeof(path), "%s/textures-cache", directory);
         CHECK(!rmdir(path));
         snprintf(path, sizeof(path), "%s/texture-cache", directory);
         CHECK(!rmdir(path));

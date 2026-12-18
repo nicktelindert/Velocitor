@@ -29,6 +29,7 @@ typedef struct {
     size_t object_count;
 } TvObjects;
 
+size_t tv_objects_definition_bytes(unsigned char *bytes, size_t size);
 int tv_objects_load(const char *pod_path, const char *level, TvObjects *objects);
 int tv_objects_validate_targets(const TvObjects *objects, const TvMission *mission);
 void tv_objects_free(TvObjects *objects);

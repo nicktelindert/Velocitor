@@ -1,3 +1,4 @@
+#include <atomic>
 #include "bc7_cache.h"
 
 #include "bc7decomp.h"
@@ -519,10 +520,10 @@ int tv_bc7_write_dds(const char *path, const TvBc7Image *image)
     put_le32(header, 128 + 12, 1u); /* arraySize */
     put_le32(header, 128 + 16, 0u); /* miscFlags2 */
 
-    char *temporary = (char *)malloc(strlen(path) + sizeof(".tmp"));
+    char *temporary = (char *)malloc(strlen(path) + 64);
     if (!temporary) return 0;
-    sprintf(temporary, "%s.tmp", path);
-    SDL_RemovePath(temporary);
+    static std::atomic<unsigned> sequence{0};
+    sprintf(temporary, "%s.tmp.%llu.%u", path, (unsigned long long)SDL_GetPerformanceCounter(), ++sequence);
 
     SDL_IOStream *io = SDL_IOFromFile(temporary, "wb");
     if (!io) {
@@ -532,6 +533,7 @@ int tv_bc7_write_dds(const char *path, const TvBc7Image *image)
     }
     int ok = SDL_WriteIO(io, header, sizeof(header)) == sizeof(header)
           && SDL_WriteIO(io, image->blocks, image->size) == image->size;
+    if (ok && !SDL_FlushIO(io)) ok = 0;
     if (!SDL_CloseIO(io)) ok = 0;
     if (ok && !SDL_RenamePath(temporary, path)) ok = 0;
     if (!ok) {
@@ -579,7 +581,7 @@ int tv_bc7_read_dds(const char *path, TvBc7Image *out)
         return 0;
     }
 
-    const int mips = raw_mips == 0u ? 1 : (int)raw_mips;
+    const int mips = (int)raw_mips;
     const int max_mips = tv_bc7_mip_count((int)width, (int)height);
     if (mips < 1 || mips > max_mips) {
         SDL_CloseIO(io);

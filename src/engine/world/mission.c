@@ -131,8 +131,8 @@ int tv_mission_load(const char *path, const char *level_name, TvMission *mission
         if (!tv_read_text(path, &pod, briefing_name, &briefing)) goto done;
         if (!tv_next_line(&briefing, line, sizeof(line))
             || !tv_next_line(&briefing, line, sizeof(line))) {
-            fprintf(stderr, "Invalid mission briefing header\n");
-            goto done;
+            /* Legacy/headerless custom briefing: treat entire text as body. */
+            briefing.position = 0;
         }
     }
     mission->briefing = malloc(briefing.size - briefing.position + 1);

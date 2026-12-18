@@ -24,23 +24,23 @@ int main(void)
         "{"
         "  \"tag_name\": \"v0.5.0\","
         "  \"assets\": ["
-        "    {\"name\": \"velocitor-050.appimage\","
-        "     \"browser_download_url\": \"https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-050.appimage\"},"
-        "    {\"name\": \"velocitor-050-windows-x64.zip\","
-        "     \"browser_download_url\": \"https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-050-windows-x64.zip\"}"
+        "    {\"name\": \"velocitor-x86_64.appimage\","
+        "     \"browser_download_url\": \"https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-x86_64.appimage\"},"
+        "    {\"name\": \"velocitor-windows-x64.zip\","
+        "     \"browser_download_url\": \"https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-windows-x64.zip\"}"
         "  ]"
         "}";
     TvUpdateInfo info;
     CHECK(tv_updater_parse_release(sample_json, 0, &info));
     CHECK(!strcmp(info.version, "v0.5.0"));
     CHECK(!strcmp(info.download_url,
-                  "https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-050.appimage"));
+                  "https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-x86_64.appimage"));
     CHECK(tv_version_is_newer("0.4.1", info.version));
 
     CHECK(tv_updater_parse_release(sample_json, 1, &info));
     CHECK(!strcmp(info.version, "v0.5.0"));
     CHECK(!strcmp(info.download_url,
-                  "https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-050-windows-x64.zip"));
+                  "https://github.com/nicktelindert/Velocitor/releases/download/v0.5.0/velocitor-windows-x64.zip"));
 
     /* Reject untrusted download hosts. */
     const char *evil_json =
