@@ -2765,8 +2765,8 @@ static SDL_EnumerationResult SDLCALL load_custom_tex_cb(void *userdata, const ch
         }
     }
     SDL_DestroySurface(scaled);
-    SDL_strlcpy(ed->terrain->texture_names[slot], ce->name,
-                sizeof(ed->terrain->texture_names[slot]));
+    snprintf(ed->terrain->texture_names[slot], sizeof(ed->terrain->texture_names[slot]),
+             "ART\\%s", ce->name);
     ed->terrain->texture_count = slot + 1;
     ed->selected_texture = (int)slot;
     ++ed->custom_tex_count;

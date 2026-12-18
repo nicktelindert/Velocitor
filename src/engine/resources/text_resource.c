@@ -38,11 +38,11 @@ static int path_exists(const char *path)
    A one-slot cache absorbs the per-entry reopens of the archive readers. */
 static char *resolve_path(const char *path)
 {
-    static struct { char *from, *to; } cache;
+    static _Thread_local struct { char from[1024], to[1024]; } cache;
     size_t length = strlen(path), prefix = 0, start = 0;
     char *resolved;
     if (!length) return NULL;
-    if (cache.from && !strcmp(cache.from, path)) return SDL_strdup(cache.to);
+    if (!strcmp(cache.from, path)) return SDL_strdup(cache.to);
     resolved = malloc(length + 1);
     if (!resolved) return NULL;
     if (path[0] == '/' || path[0] == '\\') {
@@ -89,11 +89,10 @@ static char *resolve_path(const char *path)
         free(match.match);
         start = end + 1;
     }
-    free(cache.from);
-    free(cache.to);
-    cache.from = SDL_strdup(path);
-    cache.to = SDL_strdup(resolved);
-    if (!cache.from || !cache.to) { free(cache.from); free(cache.to); cache.from = cache.to = NULL; }
+    if (length < sizeof(cache.from)) {
+        memcpy(cache.from, path, length + 1);
+        memcpy(cache.to, resolved, prefix + 1);
+    }
     return resolved;
 }
 

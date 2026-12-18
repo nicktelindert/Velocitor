@@ -656,16 +656,19 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
 
         /* First load (orig_): encodes and caches single mipmapped 64x64 BC7 .dds tiles
            into one 2D_ARRAY GPU texture. */
-        orig_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 0);
+        orig_atlas = tv_terrain_atlas(renderer, terrain, 1, 0);
         CHECK(orig_atlas && orig_atlas->array_texture && orig_atlas->array_layers == 2
               && orig_atlas->array_mips == 7 && orig_atlas->fog_levels == 1
               && orig_atlas->cell == TV_TILE_SIZE);
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEA.dds", tmpdir);
-        CHECK(SDL_GetPathInfo(path, &info)
-              && info.size == (Sint64)(148 + tv_bc7_total_size(64, 64, 7)));
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST/orig_TILEB.dds", tmpdir);
-        CHECK(SDL_GetPathInfo(path, &info)
-              && info.size == (Sint64)(148 + tv_bc7_total_size(64, 64, 7)));
+        /* A complete disk set is optional when no AI models are installed. */
+        for (int i = 0; i < 2; ++i) {
+            TvPoolEntry *tile = tv_pool_open(terrain->texture_names[i], 0, TV_TILE,
+                textures + i * 4096, 4096, terrain->palette, 64);
+            snprintf(path, sizeof(path), "%s/textures-cache/%s.dds", tmpdir, tv_pool_key(tile));
+            if (orig_atlas->normal_array && orig_atlas->height_array && orig_atlas->roughness_array)
+                CHECK(SDL_GetPathInfo(path, &info) && info.size == (Sint64)(148 + tv_bc7_total_size(64, 64, 7)));
+            tv_pool_close(tile);
+        }
 
         /* 1) Render tile 1 via TvFlightBatch (DRAW_POLYGON_ARRAY path, used by caves/F9-off). */
         {
@@ -720,16 +723,26 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
             CHECK(tv_bc7_encode_surface_normal_mips(nsurf, &nimg));
             CHECK(tv_bc7_encode_surface_linear_mips(rsurf, &rimg));
             CHECK(tv_bc7_encode_surface_linear_mips(hsurf, &himg));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_norm_", "ART\\TILEA.RAW", &nimg));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_norm_", "ART\\TILEB.RAW", &nimg));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_rough_", "ART\\TILEA.RAW", &rimg));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_rough_", "ART\\TILEB.RAW", &rimg));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_height_", "ART\\TILEA.RAW", &himg));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "orig_height_", "ART\\TILEB.RAW", &himg));
+            for (int i = 0; i < 2; ++i) {
+                TvPoolEntry *tile = tv_pool_open(terrain->texture_names[i], 0, TV_TILE,
+                    textures + i * 4096, 4096, terrain->palette, 64);
+                TvBc7Image color = {0};
+                SDL_Surface *surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+                unsigned char *rgb = terrain->palette + (i + 1) * 3;
+                CHECK(surface && SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGBA(surface, rgb[0], rgb[1], rgb[2], 255)));
+                CHECK(tv_bc7_encode_surface_mips(surface, &color));
+                tv_pool_put(tile, 0, &color);
+                tv_pool_put(tile, 1, &nimg);
+                tv_pool_put(tile, 2, &rimg);
+                tv_pool_put(tile, 3, &himg);
+                tv_bc7_free(&color);
+                SDL_DestroySurface(surface);
+                tv_pool_close(tile);
+            }
             SDL_DestroySurface(nsurf); SDL_DestroySurface(rsurf); SDL_DestroySurface(hsurf);
             tv_bc7_free(&nimg); tv_bc7_free(&rimg); tv_bc7_free(&himg);
 
-            orig_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 0);
+            orig_atlas = tv_terrain_atlas(renderer, terrain, 1, 0);
             CHECK(orig_atlas && orig_atlas->array_texture
                   && orig_atlas->normal_array && orig_atlas->roughness_array
                   && orig_atlas->height_array);
@@ -835,18 +848,19 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
             CHECK(up_surf && SDL_FillSurfaceRect(up_surf, NULL, SDL_MapSurfaceRGBA(up_surf, 30, 80, 230, 255)));
             CHECK(tv_bc7_encode_surface_mips(up_surf, &up_img));
             CHECK(up_img.mip_levels == 9);
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_", "ART\\TILEA.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_", "ART\\TILEB.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_norm_", "ART\\TILEA.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_norm_", "ART\\TILEB.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_rough_", "ART\\TILEA.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_rough_", "ART\\TILEB.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_height_", "ART\\TILEA.RAW", &up_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "up_height_", "ART\\TILEB.RAW", &up_img));
+            for (int i = 0; i < 2; ++i) {
+                TvPoolEntry *tile = tv_pool_open(terrain->texture_names[i], 1, TV_TILE,
+                    textures + i * 4096, 4096, terrain->palette, 256);
+                for (int map = 0; map < 4; ++map) tv_pool_put(tile, map, &up_img);
+                tv_pool_close(tile);
+            }
             SDL_DestroySurface(up_surf);
             tv_bc7_free(&up_img);
         }
-        up_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 1);
+        up_atlas = tv_terrain_atlas(renderer, terrain, 1, 1);
+        TvTerrainAtlas *again = tv_terrain_atlas(renderer, terrain, 1, 1);
+        CHECK(again && again == up_atlas);
+        tv_terrain_atlas_free(again);
         CHECK(up_atlas && up_atlas->array_texture && up_atlas->array_layers == 2
               && up_atlas->array_mips == 9 && up_atlas->fog_levels == 1
               && up_atlas->cell == TV_TILE_SIZE * 4
@@ -879,19 +893,17 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
             CHECK(ultra_512 && ultra_512->w == 512 && ultra_512->h == 512);
             CHECK(tv_bc7_encode_surface_mips(ultra_512, &ultra_img));
             CHECK(ultra_img.mip_levels == 10);
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_", "ART\\TILEA.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_", "ART\\TILEB.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_norm_", "ART\\TILEA.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_norm_", "ART\\TILEB.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_rough_", "ART\\TILEA.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_rough_", "ART\\TILEB.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_height_", "ART\\TILEA.RAW", &ultra_img));
-            CHECK(tv_texture_cache_store_bc7("TEST.LVL", "ultra_height_", "ART\\TILEB.RAW", &ultra_img));
+            for (int i = 0; i < 2; ++i) {
+                TvPoolEntry *tile = tv_pool_open(terrain->texture_names[i], 2, TV_TILE,
+                    textures + i * 4096, 4096, terrain->palette, 512);
+                for (int map = 0; map < 4; ++map) tv_pool_put(tile, map, &ultra_img);
+                tv_pool_close(tile);
+            }
             SDL_DestroySurface(ultra_512);
             SDL_DestroySurface(ultra_src);
             tv_bc7_free(&ultra_img);
 
-            ultra_atlas = tv_terrain_atlas(renderer, terrain, 1, "TEST.LVL", 2);
+            ultra_atlas = tv_terrain_atlas(renderer, terrain, 1, 2);
             CHECK(ultra_atlas && ultra_atlas->array_texture && ultra_atlas->array_layers == 2
                   && ultra_atlas->array_mips == 10 && ultra_atlas->fog_levels == 1
                   && ultra_atlas->cell == TV_TILE_SIZE * 8
@@ -914,29 +926,22 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
         }
 
         tv_texture_shutdown();
-        {
-            static const char *const files[] = {
-                "orig_TILEA.dds", "orig_TILEB.dds",
-                "orig_norm_TILEA.dds", "orig_norm_TILEB.dds",
-                "orig_rough_TILEA.dds", "orig_rough_TILEB.dds",
-                "orig_height_TILEA.dds", "orig_height_TILEB.dds",
-                "up_TILEA.dds", "up_TILEB.dds",
-                "up_norm_TILEA.dds", "up_norm_TILEB.dds",
-                "up_rough_TILEA.dds", "up_rough_TILEB.dds",
-                "up_height_TILEA.dds", "up_height_TILEB.dds",
-                "ultra_TILEA.dds", "ultra_TILEB.dds",
-                "ultra_norm_TILEA.dds", "ultra_norm_TILEB.dds",
-                "ultra_rough_TILEA.dds", "ultra_rough_TILEB.dds",
-                "ultra_height_TILEA.dds", "ultra_height_TILEB.dds"
-            };
-            for (size_t k = 0; k < sizeof(files) / sizeof(files[0]); ++k) {
-                snprintf(path, sizeof(path), "%s/texture-cache/TEST/%s", tmpdir, files[k]);
-                SDL_RemovePath(path);
+        const char *tiers[] = {"original", "high", "ultra"};
+        for (int i = 0; i < 3; ++i) {
+            snprintf(path, sizeof(path), "%s/textures-cache/schema_v1/%s", tmpdir, tiers[i]);
+            int count = 0;
+            char **files = SDL_GlobDirectory(path, "*.dds", 0, &count);
+            CHECK(count == 8);
+            for (int j = 0; j < count; ++j) {
+                char file[1024];
+                snprintf(file, sizeof file, "%s/%s", path, files[j]);
+                SDL_RemovePath(file);
             }
+            SDL_free(files);
+            SDL_RemovePath(path);
         }
-        snprintf(path, sizeof(path), "%s/texture-cache/TEST", tmpdir); SDL_RemovePath(path);
-        snprintf(path, sizeof(path), "%s/texture-cache", tmpdir); SDL_RemovePath(path);
-        snprintf(path, sizeof(path), "%s/texture-cache-v2.cfg", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/textures-cache/schema_v1", tmpdir); SDL_RemovePath(path);
+        snprintf(path, sizeof(path), "%s/textures-cache", tmpdir); SDL_RemovePath(path);
         SDL_RemovePath(tmpdir);
         free(textures);
         free(terrain);

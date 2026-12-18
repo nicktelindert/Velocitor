@@ -1,10 +1,4 @@
-/* The terrain atlas and sky loader: single level tile textures (64x64
-   original `orig_` or 256x256 4x AI upscaled `up_`) are compressed in memory
-   to BC7 via bc7enc, cached per level as individual .dds files, and packed
-   directly into split BC7 GPU atlas textures capped at 8192x8192. On the GPU
-   path volumetric fog runs in a shader, so each texture row occupies a single
-   atlas row (no 16x fog-row duplication); the legacy software fallback keeps
-   TV_FOG_LEVELS fog rows per texture row. */
+/* Shared BC7 tiles assembled into terrain arrays or software fog atlases. */
 #include "terrain_atlas.h"
 #include "model_render.h"
 #include "texture.h"
@@ -23,12 +17,6 @@ enum { TV_ATLAS_MAX_BUDGET = 8192 };
 static float terrain_atlas_cell = TV_TILE_SIZE;
 static TvTerrainProgressFn atlas_progress_fn;
 static void *atlas_progress_userdata;
-static int atlas_skip_pbr;
-
-void tv_terrain_atlas_set_skip_pbr(int skip)
-{
-    atlas_skip_pbr = skip ? 1 : 0;
-}
 
 void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata)
 {
@@ -38,7 +26,7 @@ void tv_terrain_atlas_set_progress(TvTerrainProgressFn fn, void *userdata)
 
 static void report_atlas_progress(const char *stage, int current, int total)
 {
-    if (atlas_progress_fn) atlas_progress_fn(stage, current, total, atlas_progress_userdata);
+    if (SDL_IsMainThread() && atlas_progress_fn) atlas_progress_fn(stage, current, total, atlas_progress_userdata);
 }
 
 float tv_terrain_atlas_cell(void)
@@ -50,6 +38,7 @@ void tv_terrain_atlas_free(TvTerrainAtlas *atlas)
 {
     int i, count;
     if (!atlas) return;
+    if (atlas->extra_references) { --atlas->extra_references; return; }
     if (atlas->array_device) {
         if (atlas->normal_array)
             SDL_ReleaseGPUTexture(atlas->array_device, atlas->normal_array);
@@ -297,12 +286,15 @@ static SDL_Surface *build_grid_indices(const TvTerrain *terrain, const size_t *i
     return grid;
 }
 
-static void tile_cache_name(const TvTerrain *terrain, size_t index, char out[48])
+static TvPoolEntry *open_tile(const TvTerrain *terrain, size_t i, int mode, int fog)
 {
-    if (index < TV_MAX_TEXTURES && terrain->texture_names[index][0] != '\0')
-        snprintf(out, 48, "%s", terrain->texture_names[index]);
-    else
-        snprintf(out, 48, "tile_%03zu", index);
+    /* The software fallback bakes a level-specific fog table into the pixels. */
+    if (fog || i >= TV_MAX_TEXTURES || !terrain->texture_names[i][0]) return NULL;
+    const unsigned char *native = terrain->texture_sources[i];
+    return tv_pool_open(terrain->texture_names[i], mode, TV_TILE,
+                        native ? native : terrain->textures + i * 4096,
+                        native ? 65536 : 4096, terrain->palette,
+                        mode == 2 ? 512 : mode ? 256 : 64);
 }
 
 static void free_bc7_tiles(TvBc7Image *tiles, size_t count)
@@ -356,8 +348,7 @@ typedef struct {
     SDL_Surface *upscaled;
     SDL_Surface *pass2_out;
     TvBc7Image *tiles;
-    const char *level_name;
-    const char *prefix;
+    TvPoolEntry **entries;
     int ok;
 } AtlasEncodeJob;
 
@@ -412,12 +403,8 @@ static int SDLCALL atlas_encode_batch_worker(void *data)
             job->ok = 0;
             break;
         }
-        if ((job->ultra ? job->pass2_out != NULL : job->upscaled != NULL)
-            && job->level_name && *job->level_name) {
-            char name[48];
-            tile_cache_name(job->terrain, idx, name);
-            tv_texture_cache_store_bc7(job->level_name, job->prefix, name, &job->tiles[idx]);
-        }
+        if (job->ultra ? job->pass2_out != NULL : job->upscaled != NULL)
+            tv_pool_put(job->entries[idx], 0, &job->tiles[idx]);
         SDL_DestroySurface(tile_surface);
     }
     SDL_DestroySurface(job->pass2_out);
@@ -431,7 +418,7 @@ static int SDLCALL atlas_encode_batch_worker(void *data)
    Original (0) caches 64x64 (`orig_`), High (1) caches 256x256 1-pass 4x AI
    (`up_`), Ultra (2) caches 512x512 2-pass 4x AI downsampled from 1024x1024
    (`ultra_`). Falls back cleanly to original (`orig_`) if level-4x is absent. */
-static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level_name,
+static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, TvPoolEntry **entries,
                                      int fog_enabled, int *ai_textures)
 {
     const size_t count = terrain->texture_count;
@@ -447,7 +434,6 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
         const int ultra = (*ai_textures >= 2);
         const int p1_cell = TV_TILE_SIZE * 4;
         const int cell = ultra ? TV_TILE_SIZE * 8 : p1_cell;
-        const char *prefix = ultra ? "ultra_" : "up_";
         const int mips = tv_bc7_mip_count(cell, cell);
         missing = (size_t *)malloc(count * sizeof(*missing));
         if (!missing) {
@@ -456,9 +442,8 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             return NULL;
         }
         for (size_t i = 0; i < count; ++i) {
-            char name[48];
-            tile_cache_name(terrain, i, name);
-            if (!tv_texture_cache_load_bc7(level_name, prefix, name, &tiles[i])
+
+            if (!tv_pool_get(entries[i], 0, &tiles[i])
                 || tiles[i].width != cell || tiles[i].height != cell
                 || tiles[i].mip_levels != mips) {
                 tv_bc7_free(&tiles[i]);
@@ -472,6 +457,10 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             free(missing);
             missing = NULL;
             *ai_textures = 0;
+            for (size_t i = 0; i < count; ++i) {
+                tv_pool_close(entries[i]);
+                entries[i] = open_tile(terrain, i, 0, fog_enabled);
+            }
         } else if (missing_count > 0) {
             const int pad = tv_terrain_atlas_strip_pad();
             const int stride = tv_terrain_atlas_strip_stride();
@@ -547,8 +536,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
                     .upscaled = upscaled,
                     .pass2_out = pass2_out,
                     .tiles = tiles,
-                    .level_name = level_name,
-                    .prefix = prefix,
+                    .entries = entries,
                     .ok = 0
                 };
                 prev_done = offset + in_batch;
@@ -589,9 +577,8 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
             return NULL;
         }
         for (size_t i = 0; i < count; ++i) {
-            char name[48];
-            tile_cache_name(terrain, i, name);
-            if (tv_texture_cache_load_bc7(level_name, "orig_", name, &tiles[i])
+
+            if (tv_pool_get(entries[i], 0, &tiles[i])
                 && tiles[i].width == cell && tiles[i].height == cell
                 && tiles[i].mip_levels == mips) {
                 continue;
@@ -606,8 +593,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
                 free_bc7_tiles(tiles, count);
                 return NULL;
             }
-            if (level_name && *level_name)
-                tv_texture_cache_store_bc7(level_name, "orig_", name, &tiles[i]);
+            tv_pool_put(entries[i], 0, &tiles[i]);
             report_atlas_progress("PREPARING TERRAIN", (int)(i + 1), (int)count);
         }
         SDL_DestroySurface(tile_surface);
@@ -616,38 +602,19 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, const char *level
     return tiles;
 }
 
-static const char *pbr_cache_prefix(int ai_textures, TvAiPbrMap map)
-{
-    static const char *const kOrigPrefixes[TV_AI_PBR_COUNT] = {
-        "orig_norm_", "orig_rough_", "orig_height_"
-    };
-    static const char *const kUpPrefixes[TV_AI_PBR_COUNT] = {
-        "up_norm_", "up_rough_", "up_height_"
-    };
-    static const char *const kUltraPrefixes[TV_AI_PBR_COUNT] = {
-        "ultra_norm_", "ultra_rough_", "ultra_height_"
-    };
-    if (map < 0 || map >= TV_AI_PBR_COUNT) return NULL;
-    return ai_textures >= 2 ? kUltraPrefixes[map]
-         : ai_textures == 1 ? kUpPrefixes[map] : kOrigPrefixes[map];
-}
-
 static void fill_pbr_strip_cell(SDL_Surface *strip, const SDL_Surface *tile,
                                 unsigned cell_idx, int cell, int pad)
 {
     fill_padded_strip_cell(strip, tile, cell_idx, cell, pad);
 }
 
-/* Loads or generates one optional PBR 2D texture array (normal, roughness, or
-   height) for the active tile set (`orig_` or `up_`). Returns NULL cleanly if
-   cache misses exist and the corresponding SPAN model is absent. */
+/* Missing SPAN models leave the corresponding GPU array unset. */
 static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain *terrain,
-                                         const char *level_name, int ai_textures, int cell,
+                                         TvPoolEntry **entries, int cell,
                                          const TvBc7Image *albedo_tiles,
                                          SDL_Surface **decoded_albedo, TvAiPbrMap map)
 {
     const char *pbr_env = getenv("TV_AI_PBR");
-    const char *prefix = pbr_cache_prefix(ai_textures, map);
     const size_t count = terrain->texture_count;
     const int mips = tv_bc7_mip_count(cell, cell);
     TvBc7Image *pbr_tiles = NULL;
@@ -655,7 +622,7 @@ static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain
     size_t missing_count = 0;
     SDL_GPUTexture *gpu_array = NULL;
 
-    if ((pbr_env && !strcmp(pbr_env, "0")) || !prefix || count == 0) return NULL;
+    if ((pbr_env && !strcmp(pbr_env, "0")) || count == 0) return NULL;
 
     pbr_tiles = (TvBc7Image *)calloc(count, sizeof(*pbr_tiles));
     missing = (size_t *)malloc(count * sizeof(*missing));
@@ -666,9 +633,7 @@ static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain
     }
 
     for (size_t i = 0; i < count; ++i) {
-        char name[48];
-        tile_cache_name(terrain, i, name);
-        if (!tv_texture_cache_load_bc7(level_name, prefix, name, &pbr_tiles[i])
+        if (!tv_pool_get(entries[i], 1 + map, &pbr_tiles[i])
             || pbr_tiles[i].width != cell || pbr_tiles[i].height != cell
             || pbr_tiles[i].mip_levels != mips) {
             tv_bc7_free(&pbr_tiles[i]);
@@ -751,11 +716,7 @@ static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain
                         ? tv_bc7_encode_surface_normal_mips(tile_surface, &pbr_tiles[idx])
                         : tv_bc7_encode_surface_linear_mips(tile_surface, &pbr_tiles[idx]);
                 }
-                if (ok && level_name && *level_name) {
-                    char name[48];
-                    tile_cache_name(terrain, idx, name);
-                    tv_texture_cache_store_bc7(level_name, prefix, name, &pbr_tiles[idx]);
-                }
+                if (ok) tv_pool_put(entries[idx], 1 + map, &pbr_tiles[idx]);
                 SDL_DestroySurface(tile_surface);
                 report_atlas_progress(pbr_stage, (int)(offset + c + 1), (int)missing_count);
                 if (!ok) {
@@ -773,7 +734,11 @@ static SDL_GPUTexture *prepare_pbr_array(SDL_Renderer *renderer, const TvTerrain
     }
     free(missing);
 
-    TvGpuBc7Layer *layers = (TvGpuBc7Layer *)malloc(count * sizeof(*layers));
+    if (!renderer) {
+        free_bc7_tiles(pbr_tiles, count);
+        return NULL;
+    }
+    TvGpuBc7Layer *layers = malloc(count * sizeof(*layers));
     if (layers) {
         SDL_GPUDevice *unused_device = NULL;
         for (size_t i = 0; i < count; ++i) {
@@ -805,8 +770,53 @@ static void plan_splits(int columns, int fog_rows, int budget, int cell,
     *split_count_y = (fog_rows + *cells_per_split_y - 1) / *cells_per_split_y;
 }
 
+void tv_warm_terrain(TvTerrain *terrain, TvWarmup *job)
+{
+    TvTerrain *one = malloc(sizeof(*one));
+    if (!one) return;
+    *one = *terrain;
+    one->texture_count = 1;
+    for (size_t i = 0; i < terrain->texture_count && tv_warm_next(job); ++i) {
+        one->textures = terrain->textures + 4096 * i;
+        one->texture_sources[0] = terrain->texture_sources[i];
+        SDL_strlcpy(one->texture_names[0], terrain->texture_names[i], sizeof(one->texture_names[0]));
+        int mode = job->preset;
+        TvPoolEntry *entry = open_tile(one, 0, mode, 0);
+        if (!tv_pool_first_visit(entry)) { tv_pool_close(entry); continue; }
+        TvBc7Image *tile = prepare_bc7_tiles(one, &entry, 0, &mode);
+        SDL_Surface *decoded = NULL;
+        if (tile) {
+            for (int map = 0; map < TV_AI_PBR_COUNT; ++map)
+                prepare_pbr_array(NULL, one, &entry, tile->width, tile, &decoded, map);
+            SDL_DestroySurface(decoded);
+            free_bc7_tiles(tile, 1);
+        }
+        tv_pool_close(entry);
+    }
+    free(one);
+}
+
+static TvTerrainAtlas *build_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                   int fog_enabled, TvPoolEntry **entries, int ai_textures);
+
+static void release_array(void *bundle)
+{
+    tv_terrain_atlas_free(bundle);
+}
+
 TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
-                                 int fog_enabled, const char *level_name, int ai_textures)
+                                 int fog_enabled, int ai_textures)
+{
+    TvPoolEntry **entries = calloc(terrain->texture_count, sizeof(*entries));
+    if (!entries) return NULL;
+    TvTerrainAtlas *atlas = build_atlas(renderer, terrain, fog_enabled, entries, ai_textures);
+    for (size_t i = 0; i < terrain->texture_count; ++i) tv_pool_close(entries[i]);
+    free(entries);
+    return atlas;
+}
+
+static TvTerrainAtlas *build_atlas(SDL_Renderer *renderer, const TvTerrain *terrain,
+                                   int fog_enabled, TvPoolEntry **entries, int ai_textures)
 {
     SDL_PropertiesID properties = SDL_GetRendererProperties(renderer);
     int max_texture_size = (int)SDL_GetNumberProperty(properties,
@@ -832,12 +842,22 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
     }
     if (ai_textures >= 2 && budget < TV_TILE_SIZE * 8) ai_textures = 1;
     if (ai_textures == 1 && budget < TV_TILE_SIZE * 4) {
-        fprintf(stderr, "AI texture atlas for %s exceeds the renderer limit; "
-                        "keeping the original textures\n", level_name ? level_name : "");
+        fprintf(stderr, "AI texture atlas exceeds renderer limit, using originals\n");
         ai_textures = 0;
     }
 
-    tiles = prepare_bc7_tiles(terrain, level_name, fog_enabled, &ai_textures);
+    for (size_t i = 0; i < terrain->texture_count; ++i)
+        entries[i] = open_tile(terrain, i, ai_textures, fog_enabled);
+    if (use_bc7) {
+        atlas = tv_pool_array(renderer, entries, terrain->texture_count);
+        if (atlas) {
+            ++atlas->extra_references;
+            terrain_atlas_cell = atlas->cell;
+            return atlas;
+        }
+    }
+prepare_tiles:
+    tiles = prepare_bc7_tiles(terrain, entries, fog_enabled, &ai_textures);
     if (!tiles) return NULL;
 
     cell = ai_textures >= 2 ? TV_TILE_SIZE * 8
@@ -874,30 +894,35 @@ TvTerrainAtlas *tv_terrain_atlas(SDL_Renderer *renderer, const TvTerrain *terrai
                                                              &atlas->array_device);
         free(layers);
         if (!atlas->array_texture) {
+            int retry = 0;
+            for (size_t i = 0; i < terrain->texture_count; ++i)
+                retry |= tv_pool_reject_upload(entries[i]);
             free_bc7_tiles(tiles, terrain->texture_count);
             free(atlas);
+            if (retry) goto prepare_tiles;
             return NULL;
         }
         atlas->array_layers = (int)terrain->texture_count;
         atlas->array_mips = mips;
 
-        /* Optional SPAN PBR 2D arrays (normal, roughness, height), cached per
-           tile under `orig_` or `up_` prefixes. Missing models leave their
-           array NULL so the shader falls back to neutral defaults. */
-        if (!atlas_skip_pbr) {
+        /* Optional SPAN maps share the albedo entry. */
+        {
             SDL_Surface **decoded = (SDL_Surface **)calloc(terrain->texture_count, sizeof(*decoded));
             if (decoded) {
-                atlas->normal_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,
+                atlas->normal_array = prepare_pbr_array(renderer, terrain, entries,
                                                         cell, tiles, decoded, TV_AI_PBR_NORMAL);
-                atlas->roughness_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,
+                atlas->roughness_array = prepare_pbr_array(renderer, terrain, entries,
                                                            cell, tiles, decoded, TV_AI_PBR_ROUGHNESS);
-                atlas->height_array = prepare_pbr_array(renderer, terrain, level_name, ai_textures,
+                atlas->height_array = prepare_pbr_array(renderer, terrain, entries,
                                                         cell, tiles, decoded, TV_AI_PBR_HEIGHT);
                 for (size_t i = 0; i < terrain->texture_count; ++i)
                     if (decoded[i]) SDL_DestroySurface(decoded[i]);
                 free(decoded);
             }
         }
+        if (atlas->normal_array && atlas->roughness_array && atlas->height_array
+            && tv_pool_register_array(renderer, entries, terrain->texture_count, atlas, release_array))
+            ++atlas->extra_references;
         free_bc7_tiles(tiles, terrain->texture_count);
         return atlas;
     }
@@ -1067,6 +1092,8 @@ int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *ren
     unsigned char pixels[4096], palette[768];
     const TvPodEntry *entry;
     SDL_Surface *surf = NULL;
+    TvPoolEntry *pool = NULL;
+    TvBc7Image cached = {0};
     int i, ok = 0;
     int mode = (ai_textures >= 2) ? 2 : (ai_textures == 1 ? 1 : 0);
     if (!tv_pod_read(path, &pod)) { fprintf(stderr, "Cannot open sky archive: %s\n", path); goto done; }
@@ -1088,6 +1115,7 @@ int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *ren
         terrain->star_sky = 1;
         tv_terrain_apply_sky_palette(terrain, palette);
         tv_terrain_skylight(terrain, pixels, palette);
+        if (!renderer) { ok = 1; goto done; }
         *sky = tv_texture_indexed(renderer, pixels, 64, 64, palette, 0, 1);
         ok = *sky != NULL;
         goto done;
@@ -1103,22 +1131,23 @@ int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *ren
     }
     terrain->star_sky = 0;
     tv_terrain_apply_sky_palette(terrain, palette);
+    unsigned char source_palette[768];
+    memcpy(source_palette, palette, sizeof palette);
     memcpy(palette + 240 * 3, palette + 192 * 3, 16 * 3);
     tv_terrain_skylight(terrain, pixels, palette);
-
-    if (mode > 0 && !tv_ai_scale_level_4x_available()) mode = 0;
+lookup_sky:
+    pool = tv_pool_open(sky_name, mode, TV_SKY, pixels, sizeof pixels, source_palette,
+                        mode == 2 ? 512 : mode ? 256 : 64);
+    if (!renderer && !tv_pool_first_visit(pool)) { ok = 1; goto done; }
+    if (renderer && (*sky = tv_pool_texture(pool, renderer))) { ok = 1; goto done; }
+prepare_sky:
     {
-        const int target = mode == 2 ? 512 : mode == 1 ? 256 : 64;
-        const char *prefix = mode == 2 ? "sky_ultra_" : mode == 1 ? "sky_up_" : "sky_orig_";
-        const char *sky_base = !SDL_strncasecmp(sky_name, "ART\\", 4) ? sky_name + 4 : sky_name;
-        TvBc7Image cached = {0};
-        if (mode > 0 && level_name && *level_name
-            && tv_texture_cache_load_bc7(level_name, prefix, sky_base, &cached)) {
-            if (cached.width == target && cached.height == target)
-                surf = tv_bc7_decode_surface(&cached);
-            tv_bc7_free(&cached);
-        }
-        if (!surf) {
+        if (!tv_pool_get(pool, 0, &cached)) {
+            if (mode && !tv_ai_scale_level_4x_available()) {
+                tv_pool_close(pool);
+                mode = 0;
+                goto lookup_sky;
+            }
             SDL_Surface *base = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
             if (!base) goto done;
             for (int y = 0; y < 64; ++y) {
@@ -1147,20 +1176,30 @@ int tv_sky_load_mode(const char *path, const char *level_name, SDL_Renderer *ren
                     SDL_DestroySurface(up2);
                     if (!surf) goto done;
                 }
-                if (level_name && *level_name) {
-                    TvBc7Image encoded = {0};
-                    if (tv_bc7_encode_surface(surf, &encoded)) {
-                        tv_texture_cache_store_bc7(level_name, prefix, sky_base, &encoded);
-                        tv_bc7_free(&encoded);
-                    }
-                }
             }
+            if (tv_bc7_encode_surface_mips(surf, &cached)) tv_pool_put(pool, 0, &cached);
         }
-        *sky = tv_gpu_texture_from_surface_mips(renderer, surf);
+        if (!renderer) { ok = cached.blocks != NULL; goto done; }
+        if (cached.blocks && tv_gpu_scene_get(renderer) && tv_gpu_supports_bc7(renderer))
+            *sky = tv_gpu_sdl_texture_from_bc7(renderer, cached.width, cached.height,
+                                                cached.mip_levels, cached.blocks, cached.size);
+        if (!*sky) {
+            if (!surf) surf = tv_bc7_decode_surface(&cached);
+            if (surf) *sky = tv_gpu_texture_from_surface_mips(renderer, surf);
+        }
+        if (!*sky && tv_pool_reject_upload(pool)) {
+            SDL_DestroySurface(surf);
+            surf = NULL;
+            tv_bc7_free(&cached);
+            goto prepare_sky;
+        }
+        tv_pool_register(pool, renderer, *sky);
         if (*sky) SDL_SetTextureScaleMode(*sky, SDL_SCALEMODE_LINEAR);
         ok = *sky != NULL;
     }
 done:
+    tv_pool_close(pool);
+    tv_bc7_free(&cached);
     if (surf) SDL_DestroySurface(surf);
     free(level.data);
     tv_pod_free(&pod);

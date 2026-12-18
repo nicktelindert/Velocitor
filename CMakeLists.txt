@@ -99,7 +99,7 @@ target_link_libraries(tvgpu PUBLIC PkgConfig::SDL3)
 # The AI 2x upscaler is the only scaling path; the xBRZ per-texture
 # enhancement and the FSR1 frame upscale both retired. (ncnn + the
 # Real-ESRGAN animevideov3 x2 model) runs once at load time.
-add_library(tvtexture src/engine/render/texture.c src/engine/render/ai_scale.cpp src/engine/render/bc7_cache.cpp)
+add_library(tvtexture src/engine/render/texture_pool.cpp src/engine/render/texture.c src/engine/render/ai_scale.cpp src/engine/render/bc7_cache.cpp)
 target_include_directories(tvtexture PUBLIC ${ENGINE_INCLUDE_DIRS})
 target_link_libraries(tvtexture PUBLIC PkgConfig::SDL3 PNG::PNG tvgpu ncnn bc7enc Threads::Threads)
 add_library(engine_particles src/engine/particle/particle.c)
@@ -188,6 +188,7 @@ set(VELOCITOR_SOURCES
     src/main.c
     src/app/app.c
     src/TV/game.c
+    src/TV/render/texture_warmup.c
     src/TV/install.c
     src/TV/updater.c
     src/engine/resources/iso9660.c

@@ -30,6 +30,7 @@ typedef struct {
 } TvVox;
 
 int tv_pod_set_overlay(const char *path);
+void tv_pod_thread_overlay(const char *path);
 const char *tv_pod_get_overlay(void);
 int tv_pod_read(const char *path, TvPod *pod);
 int tv_pod_read_raw(const char *path, TvPod *pod);

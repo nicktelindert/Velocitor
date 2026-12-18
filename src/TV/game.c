@@ -574,6 +574,8 @@ int tv_game_run(int argc, char **argv)
     int pod_argument = 0;
     const char *level_name = "ARTIC.LVL";
     TvCampaign campaign = {0};
+    TvWarmup warm = {0};
+    int choosing_episode = 0;
     TvModList mods = {0};
     char mods_dir[512] = "";
     TvEditor *editor = NULL;
@@ -920,6 +922,7 @@ int tv_game_run(int argc, char **argv)
         if (frontend_enabled || pilot_enabled) level_name = tv_campaign_current(&campaign)->level_name;
     }
 load_level:
+    SDL_SetAtomicInt(&warm.paused, 1);
     /* The menu needs no level: the first start loads only the ship-selection
        models; the level loads when a game starts. */
     menu_start = !menu_started && frontend_enabled && !pilot_enabled && !check_level;
@@ -1144,7 +1147,7 @@ load_level:
     }
     if (!menu_start) {
     if (!tv_sky_load_mode(path, level_name, renderer, terrain,
-                          editor_active ? 0 : front.texture_mode, &sky)) goto done;
+                          front.texture_mode, &sky)) goto done;
     PROFILE_STEP("level: sky loaded");
     terrain->light.enabled = skylight_enabled;
     if (!sunlight_enabled) terrain->light.sunlight = 0;
@@ -1158,7 +1161,7 @@ load_level:
         pickup_objects[i].definition = i;
         pickup_objects[i].strength = 1;
     }
-    tv_model_scene_set_cache_context(level_name, editor_active ? 0 : front.texture_mode);
+    tv_model_scene_set_texture_mode(front.texture_mode);
     pickup_models = tv_model_scene_create(startup_path, renderer, terrain, &pickup_object_list);
     if (!pickup_models) goto done;
     PROFILE_STEP("level: pickup models loaded");
@@ -1209,8 +1212,8 @@ load_level:
     effects = tv_effects_load(startup_path, path, renderer, terrain);
     if (!effects) goto done;
     PROFILE_STEP("level: effects loaded");
-    atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name,
-                             editor_active ? 0 : front.texture_mode);
+    atlas = tv_terrain_atlas(renderer, terrain, fog_enabled,
+                             front.texture_mode);
     if (!atlas) goto done;
     PROFILE_STEP("level: terrain atlas built");
     if (gpu_scene && gpu_terrain_enabled && !tv_upload_gpu_terrain(gpu_scene, terrain, atlas)) goto done;
@@ -1786,6 +1789,7 @@ load_level:
         health.invulnerable = 1;
     }
 run_loop:
+    SDL_SetAtomicInt(&warm.paused, 0);
 #ifdef TV_FLIGHT_CHECK
     if (record_path && !recording) {
         recording = tv_test_recording_open(record_path, renderer, audio, !pilot_enabled);
@@ -1795,6 +1799,26 @@ run_loop:
     chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
+        int choosing = front.screen == TV_FRONT_DIFFICULTY || front.screen == TV_FRONT_PILOT;
+        if (warm.thread && (warm.preset != front.texture_mode || front.screen == TV_FRONT_MAIN
+            || front.screen == TV_FRONT_PLAY || front.screen == TV_FRONT_EPISODES
+            || front.screen == TV_FRONT_CUSTOM_EPISODES)) SDL_SetAtomicInt(&warm.cancel, 1);
+        if (choosing && (!choosing_episode || warm.preset != front.texture_mode)) {
+            if (front.draft.is_custom && front.draft.custom_mod_index < mods.count) {
+                const TvModEpisode *mod = &mods.items[front.draft.custom_mod_index];
+                tv_warm_start(&warm, &mod->vox, path, mod->path, front.texture_mode);
+            } else if (front.draft.episode < TV_CAMPAIGN_MAX_EPISODES) {
+                TvCampaign base = {0};
+                const TvCampaign *selected = &campaign;
+                if (campaign.custom_standalone) {
+                    tv_campaign_load(save_fallback_dir, &base);
+                    selected = &base;
+                }
+                tv_warm_start(&warm, &selected->episodes[front.draft.episode], path, NULL, front.texture_mode);
+                tv_campaign_free(&base);
+            }
+        }
+        choosing_episode = choosing;
         SDL_Event event;
         const bool *keys;
         Uint64 now = SDL_GetPerformanceCounter();
@@ -2421,8 +2445,6 @@ run_loop:
                     if (editor) {
                         editor_active = 1;
                         editor_playtest = 0;
-                        tv_terrain_atlas_set_skip_pbr(1);
-                        tv_model_scene_set_skip_pbr(1);
                         tv_model_scene_set_load_all(1);
                         SDL_ShowCursor();
                         SDL_StartTextInput(window);
@@ -2527,6 +2549,7 @@ run_loop:
                         tv_flight_view_set_raytracing(front.raytracing_mode);
                         tv_flight_set_draw_distance(front.draw_distance);
                     }
+                    if (front.texture_mode != was_texture) SDL_SetAtomicInt(&warm.cancel, 1);
                     if (front.texture_mode != was_texture && atlas) {
                         /* The texture option applies immediately: the atlas
                            rebuilds and the GPU terrain re-uploads with the
@@ -2534,7 +2557,7 @@ run_loop:
                         LoadProgressState rebuild_prog = {renderer, "UPDATING TEXTURES", NULL, 0};
                         tv_terrain_atlas_set_progress(draw_loading_progress, &rebuild_prog);
                         TvTerrainAtlas *rebuilt = tv_terrain_atlas(renderer, terrain, fog_enabled,
-                                                              level_name, front.texture_mode);
+                                                              front.texture_mode);
                         tv_terrain_atlas_set_progress(NULL, NULL);
                         if (rebuilt) {
                             tv_terrain_atlas_free(atlas);
@@ -2557,7 +2580,7 @@ run_loop:
                                 "Could not switch the level textures. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
                         }
-                        tv_model_scene_set_cache_context(level_name, editor_active ? 0 : front.texture_mode);
+                        tv_model_scene_set_texture_mode(front.texture_mode);
                     }
                     if (audio && !tv_audio_set_volume(audio, front.sound_volume, front.music_volume)) goto done;
                     if ((front.resolution_width != was_res_w || front.resolution_height != was_res_h)
@@ -2871,8 +2894,6 @@ run_loop:
                 editor_playtest = 0;
                 editor_exit_guard = 0.4;
                 tv_pod_set_overlay(NULL);
-                tv_terrain_atlas_set_skip_pbr(0);
-                tv_model_scene_set_skip_pbr(0);
                 tv_model_scene_set_load_all(0);
                 SDL_StopTextInput(window);
                 SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_TEXT_INPUT);
@@ -2966,7 +2987,7 @@ run_loop:
             }
             if (ed_act == TV_EDITOR_REBUILD_ATLAS) {
                 tv_terrain_atlas_free(atlas);
-                atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, level_name, 0);
+                atlas = tv_terrain_atlas(renderer, terrain, fog_enabled, front.texture_mode);
                 if (atlas && gpu_scene && gpu_terrain_enabled)
                     tv_upload_gpu_terrain(gpu_scene, terrain, atlas);
                 tv_editor_bind_level(editor, terrain, atlas, gpu_scene, &objects, &mission, level_name, 0);
@@ -3891,6 +3912,7 @@ release_level:
         SDL_CloseGamepad(gamepad);
         gamepad = NULL;
     }
+    tv_warm_stop(&warm);
     tv_editor_destroy(editor);
     tv_updater_shutdown();
     tv_pod_set_overlay(NULL);

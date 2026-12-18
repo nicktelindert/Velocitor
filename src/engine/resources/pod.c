@@ -10,6 +10,9 @@
 #define POD_RECORD_SIZE 40
 
 static char pod_overlay_path[512];
+/* A background episode preview must never switch the active game VFS. */
+static _Thread_local const char *thread_overlay;
+void tv_pod_thread_overlay(const char *path) { thread_overlay = path; }
 
 static int ascii_strcasecmp(const char *a, const char *b)
 {
@@ -96,10 +99,11 @@ fail:
 int tv_pod_read(const char *path, TvPod *pod)
 {
     TvPod overlay = {0};
+    const char *active = thread_overlay ? thread_overlay : pod_overlay_path;
     size_t i;
     if (!tv_pod_read_raw(path, pod)) return 0;
-    if (!pod_overlay_path[0] || strcmp(path, pod_overlay_path) == 0) return 1;
-    if (!tv_pod_read_raw(pod_overlay_path, &overlay)) return 1;
+    if (!active[0] || strcmp(path, active) == 0) return 1;
+    if (!tv_pod_read_raw(active, &overlay)) return 1;
     for (i = 0; i < overlay.entry_count; ++i) {
         const TvPodEntry *src = &overlay.entries[i];
         size_t j;
@@ -149,8 +153,9 @@ int tv_pod_read_entry(const char *path, const TvPodEntry *entry,
     int ok;
     if (path == NULL || entry == NULL || buffer == NULL || buffer_size < entry->size)
         return 0;
-    if (entry->source_index == 1 && pod_overlay_path[0])
-        src_path = pod_overlay_path;
+    const char *active = thread_overlay ? thread_overlay : pod_overlay_path;
+    if (entry->source_index == 1 && active[0])
+        src_path = active;
 #if LONG_MAX < UINT32_MAX
     if (entry->offset > LONG_MAX) return 0;
 #endif

@@ -8,15 +8,15 @@ Velocitor converts original *Terminal Velocity* palette-based textures (`RAW` + 
 - **`ultra`** — Higher-tier upscaled textures converted to BC7 `.dds` with regenerated matching PBR maps.
 
 This document records:
-1. Why the current per-level cache design is suboptimal.
-2. The target shared texture-pool architecture.
+1. Why the previous per-level cache duplicated work.
+2. The shared texture-pool architecture.
 3. The detailed runtime lookup, generation, and episode-select warm-up flows.
 4. The technical rationale and trade-offs behind each design decision.
 
 ---
 
-## 2. Current Implementation (As-Is) & Problem Statement
-Currently, the texture cache is generated and stored **per level**.
+## 2. Previous Implementation & Problem Statement
+The old cache generated and stored textures **per level**. Velocitor now ignores those directories.
 
 ### Why This Breaks Down
 - **Shared biome pools:** *Terminal Velocity* does not author a unique texture set for every individual stage. Instead, textures are grouped into **shared biome/theme pools** (e.g., `Arctic`, `Canyon`, `Desert`, `Alien`) reused across multiple levels.
@@ -29,15 +29,30 @@ Currently, the texture cache is generated and stored **per level**.
 
 This section defines the exact runtime lifecycle for resolving a texture request across the in-memory cache, the shared on-disk BC7/DDS pool, and the conversion/upscaling pipeline.
 
+### Processing profiles
+
+The pool lives in `src/engine/render/texture_pool.cpp`. Schema 1 uses the following prefixes inside the asset key.
+
+| Prefix | Processing | Required files |
+| --- | --- | --- |
+| `material_` | Terrain tile with edge-aware padding | Albedo, normal, height, roughness |
+| `model_` | Opaque model or tunnel surface | Albedo, normal, height, roughness |
+| `masked_` | Model or tunnel cutout with transparency | Albedo, normal, height, roughness |
+| `sky_` | Periodic sky with palette correction | Albedo only |
+
+The four-file flow below describes materials. A sky uses the same lookup and storage functions with a single mipmapped BC7 image. The loader still applies sky colors and calculates lighting on every load. An empty `STARS.VOX` selects the procedural star field and bypasses the pool.
+
+When PBR generation is disabled or a model is unavailable, the renderer can use the available maps for the current load. Only complete material sets are published. Software rendering with baked fog bypasses the shared terrain pool because the fog table affects the pixels.
+
 ### 3.1 Inputs to a Lookup Request
 Every caller (level loader, renderer, or level editor) passes a structured request containing:
 - **`virtual_path`** — Normalized asset path (lowercase, forward slashes, e.g. `art/ice01.raw`).
 - **`preset`** — Active quality preset (`original`, `high`, or `ultra`).
 - **`raw_bytes`** — Uncompressed 256-color pixel buffer read from the active VFS layer (base `.POD` or custom episode `.POD` override).
 - **`palette_bytes`** — Associated `.ACT` palette buffer paired with the texture.
-- **`schema_version`** — Current `CACHE_SCHEMA_VERSION` constant.
+- **`profile`** — Processing profile from the table above. The pool supplies `CACHE_SCHEMA_VERSION` internally.
 
-> **Important:** Callers do **not** pass a level ID, episode name, or filesystem path. All cache scoping is derived from the asset bytes, preset, and schema version.
+> **Important:** Callers do **not** pass a level ID, episode name, or filesystem path. All cache scoping is derived from the virtual identifier, asset bytes, processing profile, preset and schema version.
 
 ---
 
@@ -45,13 +60,14 @@ Every caller (level loader, renderer, or level editor) passes a structured reque
 
 1. **Normalize Asset Identifier**
    - Lowercase `virtual_path`, convert `\` to `/`, strip leading slashes, and replace path separators with a safe flat key character (e.g., `art/ice01.raw` → `art__ice01`).
+   - Prefix the flattened name with the profile. Escape literal underscores so that asset names cannot collide with flattened directory separators.
    - Reject empty or malformed paths early with a logged error.
 
 2. **Compute Content Hash**
-   - Calculate a fast 64-bit non-cryptographic hash (e.g., **xxHash64** or **FNV-1a**) over:
+   - Calculate **FNV-1a 64** with unsigned 64-bit little-endian lengths over the following buffers.
      - `raw_bytes` (length + content)
      - `palette_bytes` (length + content)
-   - Including explicit lengths prevents accidental boundary collisions between pixel data and palette data.
+   - Use the effective material palette after applying the sky colors. For the sky itself use the original ACT before correction. Explicit lengths distinguish pixel and palette boundaries.
    - Format the hash as fixed-width lowercase hex (16 characters for 64-bit).
 
 3. **Construct Cache Key & Target Paths**
@@ -66,6 +82,8 @@ Every caller (level loader, renderer, or level editor) passes a structured reque
 4. **Layer 1: In-Memory Runtime Cache Check**
    - Look up `<key>` in the engine's active GPU/runtime texture map.
    - **Hit:** Return the existing GPU handle immediately (zero disk I/O).
+   - The runtime retains up to 128 SDL textures and the last complete terrain array bundle. Terrain arrays require identical ordered layer keys and the same renderer. Other layouts reuse individual BC7 tiles when assembling new arrays.
+   - Up to 128 MiB of idle BC7 images remain available in memory. Active batches pin their images until the last requester releases them.
    - **Miss:** Proceed to Step 5.
 
 5. **Layer 2: On-Disk Shared Pool Verification**
@@ -90,7 +108,7 @@ Every caller (level loader, renderer, or level editor) passes a structured reque
      - e.g. `<key>.dds.tmp.<pid_or_seq>`
    - Flush file buffers to disk before closing.
    - Verify the temporary file wrote cleanly (non-zero size, expected byte count).
-   - **Atomically rename** each `.tmp` file to its final `.dds` filename.
+   - **Atomically rename** each `.tmp` file to its final `.dds` filename. For a replacement, remove the old albedo before changing the siblings and publish the new albedo last. An interrupted material commit therefore leaves an incomplete set.
    - If any step fails, delete leftover `.tmp` files so the cache directory stays clean.
 
 8. **Register & Return**
@@ -117,8 +135,8 @@ Every caller (level loader, renderer, or level editor) passes a structured reque
 ### 3.4 Reference Pseudocode
 
 ```text
-function resolve_texture(virtual_path, preset, raw_bytes, palette_bytes):
-    asset_key   = normalize_key(virtual_path)
+function resolve_texture(virtual_path, profile, preset, raw_bytes, palette_bytes):
+    asset_key   = profile + "_" + normalize_key(virtual_path)
     source_hash = hash64(raw_bytes.len, raw_bytes, palette_bytes.len, palette_bytes)
     cache_key   = "schema_v" + CACHE_SCHEMA_VERSION + "/" + preset + "/" + asset_key + "_" + hex(source_hash)
 
@@ -138,7 +156,7 @@ function resolve_texture(virtual_path, preset, raw_bytes, palette_bytes):
     // Cache miss: generate full set
     rgba   = decode_paletted(raw_bytes, palette_bytes)
     albedo = (preset == "original") ? rgba : upscale(rgba, preset)
-    pbr    = generate_pbr_maps(albedo, preset)
+    pbr    = (profile == "sky") ? [] : generate_pbr_maps(albedo, preset)
     dds    = encode_bc7_dds_set(albedo, pbr)
 
     // Best-effort atomic persistence
@@ -162,6 +180,8 @@ function resolve_texture(virtual_path, preset, raw_bytes, palette_bytes):
 
 ### 3.6 Episode-Select Background Warm-Up (Pre-Transmission)
 Instead of prefetching the entire game blindly from the main menu, start a **scoped, low-priority cache warm-up** as soon as the player selects an **episode** (before the intro/briefing and **transmission** screens, ahead of actual level loading).
+
+The game starts a low-priority worker on entry to difficulty selection. The worker snapshots the episode list, preset and POD overlay. It visits skies, tiles, placed models and tunnels in campaign order and deduplicates by cache key. It pauses between assets during foreground level loading and resumes afterwards. GPU uploads stay on the renderer thread.
 
 - **Scoped queue:** Queue only the unique textures referenced by the selected episode's active VFS layer (including any custom `.POD` overrides), prioritized by the first level's biome pool.
 - **Same cache contract:** Warm-up workers run through the exact same `resolve_texture` key format (`schema_v<N>/<preset>/<asset_key>_<source_hash>`), DDS validation, and **write-to-temp + atomic rename** path.
