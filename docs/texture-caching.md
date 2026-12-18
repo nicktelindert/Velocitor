@@ -1,3 +1,30 @@
+# Texture Caching Architecture & Refactor Specification
+
+## 1. Overview & Goals
+Velocitor converts original *Terminal Velocity* palette-based textures (`RAW` + `ACT`) into **BC7-compressed `.dds` files** and generates matching PBR maps (**normal**, **height**, and **roughness**). The engine exposes three texture quality presets in the options menu:
+
+- **`original`** — Original resolution converted to BC7 `.dds` with generated PBR maps.
+- **`high`** — Upscaled textures converted to BC7 `.dds` with regenerated matching PBR maps.
+- **`ultra`** — Higher-tier upscaled textures converted to BC7 `.dds` with regenerated matching PBR maps.
+
+This document records:
+1. Why the current per-level cache design is suboptimal.
+2. The target shared texture-pool architecture.
+3. The detailed runtime lookup, generation, and episode-select warm-up flows.
+4. The technical rationale and trade-offs behind each design decision.
+
+---
+
+## 2. Current Implementation (As-Is) & Problem Statement
+Currently, the texture cache is generated and stored **per level**.
+
+### Why This Breaks Down
+- **Shared biome pools:** *Terminal Velocity* does not author a unique texture set for every individual stage. Instead, textures are grouped into **shared biome/theme pools** (e.g., `Arctic`, `Canyon`, `Desert`, `Alien`) reused across multiple levels.
+- **Redundant work & disk bloat:** Caching per level forces the engine to convert, upscale, and generate normal/height/roughness maps for the exact same assets repeatedly, wasting CPU/GPU time, loading time, and disk space.
+- **Level editor friction:** The built-in level editor frequently switches, reloads, and creates custom levels that reuse base biome pools. A per-level cache turns routine editing and testing into unnecessary regeneration work.
+
+---
+
 ## 3. Detailed Cache Lookup & Generation Flow
 
 This section defines the exact runtime lifecycle for resolving a texture request across the in-memory cache, the shared on-disk BC7/DDS pool, and the conversion/upscaling pipeline.
@@ -82,7 +109,7 @@ Every caller (level loader, renderer, or level editor) passes a structured reque
 | **Clean Miss** | Absent | None present | Decode → (upscale) → PBR → BC7 encode → atomic write → load | Yes (4 files) |
 | **Partial Miss** | Absent | 1–3 present | Log warning, regenerate full 4-file set to keep maps in sync | Yes (4 files) |
 | **Corrupt Entry** | Absent | Invalid header | Log warning, overwrite via temp + atomic rename | Yes (4 files) |
-| **Custom `.POD` Override** | Absent (new hash) | Miss (new hash) | Cached alongside base pool under its own hash; zero collision | Yes (4 files) |
+| **Custom `.POD` Override** | Absent (new hash) | Miss (new hash) | Cached alongside base pool under its own hash; no collision | Yes (4 files) |
 | **Write Failure (e.g. read-only / disk full)** | Absent | Miss | Log error, keep generated texture in memory for current session | No |
 
 ---
