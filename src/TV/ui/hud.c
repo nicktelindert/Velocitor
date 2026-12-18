@@ -444,7 +444,7 @@ void tv_hud_bind_actors(TvHudState *state, const TvFighter *fighters, const TvTa
    ring, including when the tunnel isn't listed in the surface route. */
 static const char *navigation_target(const TvHudState *state, double *bearing, double *distance)
 {
-    static const char *const names[] = {"TGT", "TUN", "CHK", "DUN", "EXIT", "BOS", "STR"};
+    static const char *const names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
     const TvFlightCamera *player = state->player;
     double dx, dy, dz;
     int type;
