@@ -203,17 +203,18 @@ jobs:
       - name: Configure and build Velocitor
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          # Only the game target: the test suite is POSIX-only (mkdtemp,
-          # dirent, unlink) and the zip packages the game alone. Two jobs
+          # Build only the game and Windows-compatible updater tests. Two jobs
           # max: the ncnn CPU kernels are multi-gigabyte compilation units
           # and the runner has 7 GB.
-          cmake --build build --target velocitor --parallel 2
+          cmake --build build --target velocitor updater_test update_helper_test --parallel 2
+          ctest --test-dir build -R '^(updater_test|update_helper_test)$' --output-on-failure
 
       - name: Assemble the package
         run: |
           mkdir -p package
-          cp build/velocitor.exe package/
+          cp build/velocitor.exe build/velocitor-update.exe package/
           cp -r assets package/assets
+          cp build/miniz-LICENSE.txt package/assets/
           cp src/version.txt package/version.txt
           # Bundle every non-system DLL dependency (SDL3, openmpt, png and the
           # UCRT64 runtime) so the zip runs on a plain Windows install. ntldd

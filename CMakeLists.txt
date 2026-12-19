@@ -237,6 +237,34 @@ target_sources(velocitor_check PRIVATE src/TV/gameplay/test_pilot.c src/TV/gamep
 target_include_directories(velocitor_check PRIVATE src/app src/editor)
 target_compile_definitions(velocitor_check PRIVATE TV_FLIGHT_CHECK)
 target_link_libraries(velocitor_check PRIVATE tvgame tvtexture engine_particles PkgConfig::SDL3 PkgConfig::OPENMPT ${TV_LIBM})
+if(WIN32)
+    # The helper must run while the game and its DLLs are being replaced.
+    # Link the archive reader statically and use only system DLLs.
+    FetchContent_Declare(miniz
+        URL https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.0.2
+        URL_HASH SHA256=c4b4c25a4eb81883448ff8924e6dba95c800094a198dc9ce66a292ac2ef8e018)
+    function(tv_add_miniz)
+        set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+        set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+        set(BUILD_SHARED_LIBS OFF)
+        FetchContent_MakeAvailable(miniz)
+        configure_file("${miniz_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/miniz-LICENSE.txt" COPYONLY)
+    endfunction()
+    tv_add_miniz()
+    add_executable(velocitor-update src/TV/update_helper.c)
+    target_link_libraries(velocitor-update PRIVATE miniz user32)
+    if(MINGW)
+        target_link_options(velocitor-update PRIVATE -municode -static)
+    endif()
+    add_executable(update_helper_test tests/update_helper_test.c src/TV/update_helper.c)
+    target_compile_definitions(update_helper_test PRIVATE TV_UPDATE_HELPER_TEST)
+    target_link_libraries(update_helper_test PRIVATE miniz)
+    add_test(NAME update_helper_test COMMAND update_helper_test)
+    foreach(target velocitor velocitor_check updater_test)
+        target_link_libraries(${target} PRIVATE winhttp)
+        add_dependencies(${target} velocitor-update)
+    endforeach()
+endif()
 add_test(NAME recording_cli COMMAND "${CMAKE_COMMAND}"
     "-DVELOCITOR=$<TARGET_FILE:velocitor_check>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/recording_cli.cmake")
 

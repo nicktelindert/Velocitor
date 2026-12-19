@@ -19,6 +19,7 @@ to redistribute and must not be bundled either.
 | --- | --- | --- |
 | SDL3 | zlib | [SDL license](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt) |
 | libopenmpt | BSD-3-Clause | [OpenMPT license](https://github.com/OpenMPT/openmpt/blob/master/LICENSE) |
+| miniz (Windows updater) | MIT | [miniz license](https://github.com/richgel999/miniz/blob/3.0.2/LICENSE) |
 | libpng | PNG Reference Library License | [libpng license](https://github.com/pnggroup/libpng/blob/libpng16/LICENSE) |
 | ncnn (vendored via FetchContent) | BSD-3-Clause | [ncnn license](https://github.com/Tencent/ncnn/blob/master/LICENSE) |
 | bc7enc (vendored via FetchContent) | MIT / Public Domain (Unlicense) | [bc7enc license](https://github.com/richgel999/bc7enc/blob/master/LICENSE) |
