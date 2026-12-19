@@ -62,12 +62,17 @@ typedef struct {
     float shadow_meta[4]; /* X: shadow quality (0/1/2), Y: 1/res, Z: strength, W: rt_mode */
 } SceneLightingUniform;
 
+typedef struct {
+    SDL_GPUGraphicsPipeline *opaque_pipeline, *pipeline, *flight_array_pipeline;
+    SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *cloud_pipeline, *sky_pipeline;
+} ScenePipelines;
+
 struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
-    SDL_GPUGraphicsPipeline *opaque_pipeline;
-    SDL_GPUGraphicsPipeline *pipeline, *flight_array_pipeline, *ao_pipeline, *composite_pipeline, *fog_pipeline;
-    SDL_GPUGraphicsPipeline *terrain_pipeline, *terrain_array_pipeline, *particle_pipeline, *cloud_pipeline, *sky_pipeline;
+    ScenePipelines main_pass;
+    SDL_GPUGraphicsPipeline *ao_pipeline, *composite_pipeline, *fog_pipeline;
+    SDL_GPUGraphicsPipeline *particle_pipeline;
     SDL_GPUGraphicsPipeline *shadow_pipeline, *rt_hybrid_pipeline, *rt_composite_pipeline;
     SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler, *nearest_mip_sampler, *repeat_linear_sampler, *repeat_surface_sampler;
     SDL_GPUTexture *depth, *normal, *material, *ao;
@@ -79,7 +84,7 @@ struct TvGpuScene {
     /* MSAA: the scene renders into multisample targets that resolve into
         the 1x textures; the depth also lands in an R32F colour target so the
         AO and fog passes keep a sampleable depth input. */
-    int msaa;
+    SDL_GPUSampleCount msaa;
     /* The anisotropic filtering level of the surface sampler: a quality
        raiser at every render mode (it resolves the AI 2x texture detail
        into sharper surfaces), with 0 = the pixel-exact nearest sampler. */
@@ -158,8 +163,8 @@ static SDL_Texture *wrap_texture(SDL_Renderer *renderer, SDL_GPUDevice *device,
     }
     if (!SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture),
                                            TEXTURE_OWNER_PROPERTY, gpu, release_texture, device)) {
+        /* SDL also invokes release_texture when registration fails. */
         SDL_DestroyTexture(texture);
-        SDL_ReleaseGPUTexture(device, gpu);
         return NULL;
     }
     return texture;
@@ -800,10 +805,8 @@ void tv_gpu_texture_attach_pbr(SDL_Texture *texture, SDL_GPUDevice *device,
     pbr->normal = normal_tex;
     pbr->roughness = roughness_tex;
     pbr->height = height_tex;
-    if (!SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture), PBR2D_PROPERTY,
-                                           pbr, release_pbr2d, NULL)) {
-        release_pbr2d(NULL, pbr);
-    }
+    SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(texture), PBR2D_PROPERTY,
+                                      pbr, release_pbr2d, NULL);
 }
 
 SDL_Texture *tv_gpu_texture_from_surface_mips(SDL_Renderer *renderer, SDL_Surface *surface)
@@ -940,21 +943,34 @@ static SDL_GPUGraphicsPipeline *postprocess_pipeline(SDL_GPUDevice *device, cons
     return postprocess_pipeline_mrt(device, code, code_size, samplers, &format, 1);
 }
 
-TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
+static SDL_GPUSampleCount lower_samples(SDL_GPUSampleCount count)
 {
-    TvGpuScene *scene = calloc(1, sizeof(*scene));
+    return count == SDL_GPU_SAMPLECOUNT_8 ? SDL_GPU_SAMPLECOUNT_4
+         : count == SDL_GPU_SAMPLECOUNT_4 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+}
+
+static void release_pipelines(SDL_GPUDevice *device, ScenePipelines *pass)
+{
+    if (pass->opaque_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->opaque_pipeline);
+    if (pass->pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->pipeline);
+    if (pass->flight_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->flight_array_pipeline);
+    if (pass->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->terrain_pipeline);
+    if (pass->terrain_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->terrain_array_pipeline);
+    if (pass->cloud_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->cloud_pipeline);
+    if (pass->sky_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pass->sky_pipeline);
+}
+
+/* Replace the complete main pass together. The 1x shadow and particle
+   pipelines, uploaded geometry and textures survive an MSAA downgrade. */
+static bool configure_pipelines(TvGpuScene *scene, SDL_GPUSampleCount requested)
+{
+    ScenePipelines next = {0};
     SDL_GPUShader *vertex = NULL, *fragment = NULL, *particle_fragment = NULL;
-    if (!scene) { SDL_SetError("Cannot allocate 3D renderer"); goto fail; }
-    scene->renderer = renderer;
-    scene->device = SDL_GetGPURendererDevice(renderer);
-    if (!scene->device) goto fail;
     vertex = create_gpu_shader(scene->device, tv_flight_vertex_shader, sizeof(tv_flight_vertex_shader),
                                SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     fragment = create_gpu_shader(scene->device, tv_flight_fragment_shader, sizeof(tv_flight_fragment_shader),
                                  SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
-    particle_fragment = create_gpu_shader(scene->device, tv_particle_frag_shader, sizeof(tv_particle_frag_shader),
-                                          SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
-    if (!vertex || !fragment || !particle_fragment) goto fail;
+    if (!vertex || !fragment) goto fail;
     SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = sizeof(TvGpuVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX
     };
@@ -981,20 +997,16 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     }, {.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT},
        {.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT},
        {.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM}};
-    /* MSAA comes from the persisted preset (see tv_gpu_scene_preset):
-       the sample count is validated against the device, with fallbacks. */
-    int msaa = render_preset.msaa_samples, anisotropy = render_preset.anisotropy;
-    if (msaa > SDL_GPU_SAMPLECOUNT_1) {
-        SDL_GPUSampleCount wanted = msaa, fallback = msaa == SDL_GPU_SAMPLECOUNT_8
-            ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_1;
-        if (!SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, wanted)) {
-            msaa = SDL_GPUTextureSupportsSampleCount(scene->device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-                                                     fallback) ? fallback : SDL_GPU_SAMPLECOUNT_1;
-            anisotropy = msaa > SDL_GPU_SAMPLECOUNT_1 ? anisotropy : 0;
-        }
+    /* Every attachment in the pass must support the same sample count. */
+    SDL_GPUSampleCount msaa = requested;
+    while (msaa > SDL_GPU_SAMPLECOUNT_1) {
+        bool supported = SDL_GPUTextureSupportsSampleCount(scene->device,
+                                                           SDL_GPU_TEXTUREFORMAT_D32_FLOAT, msaa);
+        for (size_t i = 0; supported && i < SDL_arraysize(colors); ++i)
+            supported = SDL_GPUTextureSupportsSampleCount(scene->device, colors[i].format, msaa);
+        if (supported) break;
+        msaa = lower_samples(msaa);
     }
-    scene->msaa = msaa;
-    scene->anisotropy = render_preset.anisotropy;
     SDL_GPUGraphicsPipelineCreateInfo pipeline = {
         .vertex_shader = vertex, .fragment_shader = fragment,
         .vertex_input_state = {&buffer, 1, attributes, SDL_arraysize(attributes)},
@@ -1007,11 +1019,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         },
         .target_info = {colors, SDL_arraysize(colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
     };
-    scene->pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    next.pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
     /* Some Vulkan backends apply the color blend to the depth and material
        attachments too. Opaque polygons must replace all four outputs. */
     colors[0].blend_state.enable_blend = false;
-    scene->opaque_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    next.opaque_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
     colors[0].blend_state.enable_blend = true;
     {
         SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
@@ -1020,11 +1032,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         if (!array_fragment) goto fail;
         SDL_GPUGraphicsPipelineCreateInfo array_info = pipeline;
         array_info.fragment_shader = array_fragment;
-        scene->flight_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
+        next.flight_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
         SDL_ReleaseGPUShader(scene->device, array_fragment);
     }
     /* Dynamic directional sun shadow map pipeline (depth-only with alpha cutout). */
-    {
+    if (!scene->shadow_pipeline) {
         SDL_GPUShader *sh_vert = create_gpu_shader(scene->device,
             tv_shadow_vert_shader, sizeof(tv_shadow_vert_shader),
             SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
@@ -1059,7 +1071,10 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     }
     /* Particles always draw after AO and fog into the 1x target, sampling
        depth_color so both native and MSAA presets produce identical shots. */
-    {
+    if (!scene->particle_pipeline) {
+        particle_fragment = create_gpu_shader(scene->device, tv_particle_frag_shader,
+            sizeof(tv_particle_frag_shader), SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
+        if (!particle_fragment) goto fail;
         SDL_GPUGraphicsPipelineCreateInfo particle_info = pipeline;
         particle_info.fragment_shader = particle_fragment;
         particle_info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
@@ -1071,7 +1086,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     }
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
-    SDL_ReleaseGPUShader(scene->device, particle_fragment); particle_fragment = NULL;
+    if (particle_fragment) SDL_ReleaseGPUShader(scene->device, particle_fragment);
     vertex = create_gpu_shader(scene->device, tv_terrain_vert_shader, sizeof(tv_terrain_vert_shader),
                                SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     fragment = create_gpu_shader(scene->device, tv_terrain_frag_shader, sizeof(tv_terrain_frag_shader),
@@ -1089,7 +1104,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     pipeline.vertex_shader = vertex;
     pipeline.fragment_shader = fragment;
     pipeline.vertex_input_state = (SDL_GPUVertexInputState){&terrain_buffer, 1, terrain_attributes, SDL_arraysize(terrain_attributes)};
-    scene->terrain_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
+    next.terrain_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
     {
         SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
             tv_terrain_array_frag_shader, sizeof(tv_terrain_array_frag_shader),
@@ -1097,7 +1112,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         if (!array_fragment) goto fail;
         SDL_GPUGraphicsPipelineCreateInfo array_info = pipeline;
         array_info.fragment_shader = array_fragment;
-        scene->terrain_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
+        next.terrain_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
         SDL_ReleaseGPUShader(scene->device, array_fragment);
     }
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
@@ -1132,7 +1147,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         };
         cloud_info.depth_stencil_state.enable_depth_write = false;
         cloud_info.target_info.color_target_descriptions = cloud_colors;
-        scene->cloud_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &cloud_info);
+        next.cloud_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &cloud_info);
     }
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
@@ -1163,14 +1178,38 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
             .vertex_shader = sky_vert, .fragment_shader = sky_frag,
             .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
             .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE},
-            .multisample_state = {.sample_count = scene->msaa},
+            .multisample_state = {.sample_count = msaa},
             .depth_stencil_state = {.enable_depth_test = false, .enable_depth_write = false},
             .target_info = {sky_colors, SDL_arraysize(sky_colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
         };
-        scene->sky_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &sky_info);
+        next.sky_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &sky_info);
         SDL_ReleaseGPUShader(scene->device, sky_vert);
         SDL_ReleaseGPUShader(scene->device, sky_frag);
     }
+    if (!next.pipeline || !next.opaque_pipeline || !next.flight_array_pipeline
+        || !next.terrain_pipeline || !next.terrain_array_pipeline || !next.cloud_pipeline
+        || !next.sky_pipeline || !scene->particle_pipeline || !scene->shadow_pipeline) goto fail;
+    release_pipelines(scene->device, &scene->main_pass);
+    scene->main_pass = next;
+    scene->msaa = msaa;
+    fprintf(stderr, "3D MSAA: requested %dx, using %dx\n", 1 << requested, 1 << msaa);
+    return true;
+fail:
+    cleanup_scene(scene, vertex, fragment, scene->device);
+    release_pipelines(scene->device, &next);
+    return false;
+}
+
+TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
+{
+    TvGpuScene *scene = calloc(1, sizeof(*scene));
+    if (!scene) { SDL_SetError("Cannot allocate 3D renderer"); goto fail; }
+    scene->renderer = renderer;
+    scene->device = SDL_GetGPURendererDevice(renderer);
+    if (!scene->device) goto fail;
+    if (!configure_pipelines(scene, render_preset.msaa_samples)) goto fail;
+    int anisotropy = render_preset.anisotropy;
+    scene->anisotropy = anisotropy;
     SDL_GPUSamplerCreateInfo sampler = {
         .min_filter = SDL_GPU_FILTER_NEAREST, .mag_filter = SDL_GPU_FILTER_NEAREST,
         .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
@@ -1240,10 +1279,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->rt_composite_pipeline = postprocess_pipeline(scene->device,
         tv_rt_composite_frag_shader, sizeof(tv_rt_composite_frag_shader),
         6, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-    if (!scene->pipeline || !scene->opaque_pipeline || !scene->flight_array_pipeline || !scene->particle_pipeline
-        || !scene->terrain_pipeline || !scene->terrain_array_pipeline
-        || !scene->cloud_pipeline || !scene->sky_pipeline || !scene->shadow_pipeline
-        || !scene->rt_hybrid_pipeline || !scene->rt_composite_pipeline
+    if (!scene->rt_hybrid_pipeline || !scene->rt_composite_pipeline
         || !scene->sampler || !scene->linear_sampler
         || !scene->surface_sampler || !scene->nearest_mip_sampler
         || !scene->repeat_linear_sampler || !scene->repeat_surface_sampler
@@ -1335,9 +1371,6 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     return scene;
 fail:
     gpu_error("Cannot create native 3D renderer");
-    if (scene && scene->device && particle_fragment)
-        SDL_ReleaseGPUShader(scene->device, particle_fragment);
-    cleanup_scene(scene, vertex, fragment, scene ? scene->device : NULL);
     tv_gpu_scene_destroy(scene);
     return NULL;
 }
@@ -1349,21 +1382,65 @@ void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *frag
     }
 }
 
+static void release_msaa_targets(TvGpuScene *scene)
+{
+    if (scene->color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->color_msaa);
+    if (scene->normal_msaa) SDL_ReleaseGPUTexture(scene->device, scene->normal_msaa);
+    if (scene->depth_color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->depth_color_msaa);
+    if (scene->material_msaa) SDL_ReleaseGPUTexture(scene->device, scene->material_msaa);
+    if (scene->depth_msaa) SDL_ReleaseGPUTexture(scene->device, scene->depth_msaa);
+    scene->color_msaa = scene->normal_msaa = scene->depth_color_msaa = NULL;
+    scene->material_msaa = scene->depth_msaa = NULL;
+}
+
+static bool allocate_msaa_targets(TvGpuScene *scene, int width, int height)
+{
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, .width = width, .height = height,
+        .layer_count_or_depth = 1, .num_levels = 1, .sample_count = scene->msaa
+    };
+    scene->color_msaa = SDL_CreateGPUTexture(scene->device, &info);
+    if (!scene->color_msaa) return false;
+    scene->material_msaa = SDL_CreateGPUTexture(scene->device, &info);
+    if (!scene->material_msaa) return false;
+    info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    scene->normal_msaa = SDL_CreateGPUTexture(scene->device, &info);
+    if (!scene->normal_msaa) return false;
+    info.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+    scene->depth_color_msaa = SDL_CreateGPUTexture(scene->device, &info);
+    if (!scene->depth_color_msaa) return false;
+    info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    scene->depth_msaa = SDL_CreateGPUTexture(scene->device, &info);
+    return scene->depth_msaa != NULL;
+}
+
+static void release_scene_targets(TvGpuScene *scene)
+{
+    release_msaa_targets(scene);
+    SDL_DestroyTexture(scene->color);
+    SDL_DestroyTexture(scene->composite);
+    SDL_DestroyTexture(scene->fogged);
+    if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
+    if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
+    if (scene->material) SDL_ReleaseGPUTexture(scene->device, scene->material);
+    if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
+    if (scene->depth_color) SDL_ReleaseGPUTexture(scene->device, scene->depth_color);
+    scene->color = scene->composite = scene->fogged = NULL;
+    scene->depth = scene->normal = scene->material = scene->ao = scene->depth_color = NULL;
+    scene->width = scene->height = 0;
+}
+
 void tv_gpu_scene_destroy(TvGpuScene *scene)
 {
     if (!scene) return;
     if (scene->renderer) SDL_FlushRenderer(scene->renderer);
     if (tv_gpu_scene_get(scene->renderer) == scene)
         SDL_ClearProperty(SDL_GetRendererProperties(scene->renderer), SCENE_PROPERTY);
-    SDL_DestroyTexture(scene->color);
-    SDL_DestroyTexture(scene->composite);
+    release_scene_targets(scene);
     SDL_DestroyTexture(scene->rt_out);
-    SDL_DestroyTexture(scene->fogged);
     SDL_DestroyTexture(scene->white);
-    if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
-    if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
-    if (scene->material) SDL_ReleaseGPUTexture(scene->device, scene->material);
-    if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
     if (scene->shadow_depth) SDL_ReleaseGPUTexture(scene->device, scene->shadow_depth);
     if (scene->rt_refl) SDL_ReleaseGPUTexture(scene->device, scene->rt_refl);
     if (scene->rt_gi) SDL_ReleaseGPUTexture(scene->device, scene->rt_gi);
@@ -1373,12 +1450,6 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->pbr2d_fallback_normal) SDL_ReleaseGPUTexture(scene->device, scene->pbr2d_fallback_normal);
     if (scene->pbr2d_fallback_roughness) SDL_ReleaseGPUTexture(scene->device, scene->pbr2d_fallback_roughness);
     if (scene->pbr2d_fallback_height) SDL_ReleaseGPUTexture(scene->device, scene->pbr2d_fallback_height);
-    if (scene->depth_color) SDL_ReleaseGPUTexture(scene->device, scene->depth_color);
-    if (scene->color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->color_msaa);
-    if (scene->normal_msaa) SDL_ReleaseGPUTexture(scene->device, scene->normal_msaa);
-    if (scene->depth_color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->depth_color_msaa);
-    if (scene->material_msaa) SDL_ReleaseGPUTexture(scene->device, scene->material_msaa);
-    if (scene->depth_msaa) SDL_ReleaseGPUTexture(scene->device, scene->depth_msaa);
     if (scene->buffer) SDL_ReleaseGPUBuffer(scene->device, scene->buffer);
     if (scene->terrain_index_buffer) SDL_ReleaseGPUBuffer(scene->device, scene->terrain_index_buffer);
     if (scene->terrain_index_transfer) SDL_ReleaseGPUTransferBuffer(scene->device, scene->terrain_index_transfer);
@@ -1391,14 +1462,8 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->nearest_mip_sampler) SDL_ReleaseGPUSampler(scene->device, scene->nearest_mip_sampler);
     if (scene->repeat_linear_sampler) SDL_ReleaseGPUSampler(scene->device, scene->repeat_linear_sampler);
     if (scene->repeat_surface_sampler) SDL_ReleaseGPUSampler(scene->device, scene->repeat_surface_sampler);
-    if (scene->opaque_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->opaque_pipeline);
-    if (scene->pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->pipeline);
-    if (scene->flight_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->flight_array_pipeline);
+    release_pipelines(scene->device, &scene->main_pass);
     if (scene->particle_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->particle_pipeline);
-    if (scene->terrain_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_pipeline);
-    if (scene->terrain_array_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->terrain_array_pipeline);
-    if (scene->cloud_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->cloud_pipeline);
-    if (scene->sky_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->sky_pipeline);
     if (scene->shadow_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->shadow_pipeline);
     if (scene->rt_hybrid_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rt_hybrid_pipeline);
     if (scene->rt_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->rt_composite_pipeline);
@@ -1418,6 +1483,15 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
         return gpu_error("Cannot begin 3D scene");
     }
     if (width != scene->width || height != scene->height) {
+        /* Retire the old targets before allocating the new set. At 8x the
+           multisample attachments alone take 192 bytes per pixel. */
+        if (scene->width) {
+            bool growing = (Uint64)width * height > (Uint64)scene->width * scene->height;
+            if (!SDL_FlushRenderer(scene->renderer)) return gpu_error("Cannot flush before resize");
+            release_scene_targets(scene);
+            if (growing && scene->msaa > SDL_GPU_SAMPLECOUNT_1 && !SDL_WaitForGPUIdle(scene->device))
+                return gpu_error("Cannot wait for GPU during resize");
+        }
         SDL_GPUTextureCreateInfo info = {
             .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
             .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
@@ -1441,66 +1515,29 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
         SDL_GPUTexture *depth_color = SDL_CreateGPUTexture(scene->device, &info);
         info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
         SDL_GPUTexture *material = SDL_CreateGPUTexture(scene->device, &info);
-        SDL_GPUTexture *color_msaa = NULL, *normal_msaa = NULL, *depth_color_msaa = NULL,
-            *material_msaa = NULL, *depth_msaa = NULL;
-        if (scene->msaa > 1) {
-            info.sample_count = scene->msaa;
-            info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-            info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-            color_msaa = SDL_CreateGPUTexture(scene->device, &info);
-            material_msaa = SDL_CreateGPUTexture(scene->device, &info);
-            info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-            normal_msaa = SDL_CreateGPUTexture(scene->device, &info);
-            info.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
-            depth_color_msaa = SDL_CreateGPUTexture(scene->device, &info);
-            info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
-            info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
-            depth_msaa = SDL_CreateGPUTexture(scene->device, &info);
-            info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-        }
         info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
         info.width = (width + 1) / 2; info.height = (height + 1) / 2;
         info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         SDL_GPUTexture *ao = SDL_CreateGPUTexture(scene->device, &info);
         if (!depth || !color || !composite || !fogged || !normal || !ao || !depth_color || !material
-            || (scene->msaa > 1 && (!color_msaa || !normal_msaa || !depth_color_msaa
-                                    || !material_msaa || !depth_msaa))
             || !SDL_SetTextureBlendMode(color, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
             || !SDL_SetTextureScaleMode(color, SDL_SCALEMODE_NEAREST)
             || !SDL_SetTextureBlendMode(composite, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
             || !SDL_SetTextureScaleMode(composite, SDL_SCALEMODE_NEAREST)
             || !SDL_SetTextureBlendMode(fogged, SDL_BLENDMODE_BLEND_PREMULTIPLIED)
             || !SDL_SetTextureScaleMode(fogged, SDL_SCALEMODE_NEAREST)) {
-            gpu_error("Cannot resize 3D targets");
+            fprintf(stderr, "Cannot resize 3D targets to %dx%d at %dx MSAA: %s\n",
+                    width, height, 1 << scene->msaa, SDL_GetError());
             if (depth) SDL_ReleaseGPUTexture(scene->device, depth);
             if (normal) SDL_ReleaseGPUTexture(scene->device, normal);
             if (material) SDL_ReleaseGPUTexture(scene->device, material);
             if (ao) SDL_ReleaseGPUTexture(scene->device, ao);
             if (depth_color) SDL_ReleaseGPUTexture(scene->device, depth_color);
-            if (color_msaa) SDL_ReleaseGPUTexture(scene->device, color_msaa);
-            if (normal_msaa) SDL_ReleaseGPUTexture(scene->device, normal_msaa);
-            if (depth_color_msaa) SDL_ReleaseGPUTexture(scene->device, depth_color_msaa);
-            if (material_msaa) SDL_ReleaseGPUTexture(scene->device, material_msaa);
-            if (depth_msaa) SDL_ReleaseGPUTexture(scene->device, depth_msaa);
             SDL_DestroyTexture(color);
             SDL_DestroyTexture(composite);
             SDL_DestroyTexture(fogged);
             return 0;
         }
-        if (scene->renderer) SDL_FlushRenderer(scene->renderer);
-        SDL_DestroyTexture(scene->color);
-        SDL_DestroyTexture(scene->composite);
-        SDL_DestroyTexture(scene->fogged);
-        if (scene->depth) SDL_ReleaseGPUTexture(scene->device, scene->depth);
-        if (scene->normal) SDL_ReleaseGPUTexture(scene->device, scene->normal);
-        if (scene->material) SDL_ReleaseGPUTexture(scene->device, scene->material);
-        if (scene->ao) SDL_ReleaseGPUTexture(scene->device, scene->ao);
-        if (scene->depth_color) SDL_ReleaseGPUTexture(scene->device, scene->depth_color);
-        if (scene->color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->color_msaa);
-        if (scene->normal_msaa) SDL_ReleaseGPUTexture(scene->device, scene->normal_msaa);
-        if (scene->depth_color_msaa) SDL_ReleaseGPUTexture(scene->device, scene->depth_color_msaa);
-        if (scene->material_msaa) SDL_ReleaseGPUTexture(scene->device, scene->material_msaa);
-        if (scene->depth_msaa) SDL_ReleaseGPUTexture(scene->device, scene->depth_msaa);
         scene->color = color;
         scene->composite = composite;
         scene->fogged = fogged;
@@ -1509,11 +1546,18 @@ int tv_gpu_scene_begin(TvGpuScene *scene, int width, int height)
         scene->material = material;
         scene->ao = ao;
         scene->depth_color = depth_color;
-        scene->color_msaa = color_msaa;
-        scene->normal_msaa = normal_msaa;
-        scene->depth_color_msaa = depth_color_msaa;
-        scene->material_msaa = material_msaa;
-        scene->depth_msaa = depth_msaa;
+        /* Keep the required 1x targets and retry only the optional attachments.
+           The lower setting sticks for this scene, leaving the saved preset intact. */
+        while (scene->msaa > SDL_GPU_SAMPLECOUNT_1 && !allocate_msaa_targets(scene, width, height)) {
+            fprintf(stderr, "Cannot allocate %dx MSAA at %dx%d: %s. Reducing MSAA.\n",
+                    1 << scene->msaa, width, height, SDL_GetError());
+            release_msaa_targets(scene);
+            if (!SDL_WaitForGPUIdle(scene->device)
+                || !configure_pipelines(scene, lower_samples(scene->msaa))) {
+                release_scene_targets(scene);
+                return gpu_error("Cannot reduce MSAA");
+            }
+        }
         scene->width = width; scene->height = height;
     }
     scene->vertex_count = scene->draw_count = 0;
@@ -2303,22 +2347,23 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         .store_op = SDL_GPU_STOREOP_STORE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE, .cycle = true
     };
-    if (scene->msaa > 1) {
+    if (scene->msaa > SDL_GPU_SAMPLECOUNT_1) {
         /* The multisample scene targets resolve into the 1x textures the
            postprocess passes sample; the depth itself is not needed after
            the pass (the particles draw inside it). */
         colors[0].texture = scene->color_msaa;
         colors[0].resolve_texture = native_texture(scene->color);
-        colors[0].store_op = SDL_GPU_STOREOP_RESOLVE;
         colors[1].texture = scene->normal_msaa;
         colors[1].resolve_texture = scene->normal;
-        colors[1].store_op = SDL_GPU_STOREOP_RESOLVE;
         colors[2].texture = scene->depth_color_msaa;
         colors[2].resolve_texture = scene->depth_color;
-        colors[2].store_op = SDL_GPU_STOREOP_RESOLVE;
         colors[3].texture = scene->material_msaa;
         colors[3].resolve_texture = scene->material;
-        colors[3].store_op = SDL_GPU_STOREOP_RESOLVE;
+        /* A previous viewport can still be sampling the resolved image. */
+        for (size_t i = 0; i < SDL_arraysize(colors); ++i) {
+            colors[i].store_op = SDL_GPU_STOREOP_RESOLVE;
+            colors[i].cycle_resolve_texture = true;
+        }
         depth.texture = scene->depth_msaa;
         depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
     }
@@ -2351,7 +2396,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
             native_texture(scene->sky_texture ? scene->sky_texture : scene->white),
             scene->repeat_surface_sampler
         };
-        SDL_BindGPUGraphicsPipeline(pass, scene->sky_pipeline);
+        SDL_BindGPUGraphicsPipeline(pass, scene->main_pass.sky_pipeline);
         SDL_BindGPUFragmentSamplers(pass, 0, &sky_sample, 1);
         SDL_PushGPUFragmentUniformData(commands, 0, &sky_uniforms, sizeof(sky_uniforms));
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
@@ -2381,11 +2426,11 @@ int tv_gpu_scene_end(TvGpuScene *scene)
                 .buffer = is_terrain ? scene->terrain_buffer
                         : draw->kind == DRAW_CLOUD ? scene->cloud_buffer : scene->buffer
             };
-            SDL_GPUGraphicsPipeline *pipe = opaque ? scene->opaque_pipeline : scene->pipeline;
-            if (draw->kind == DRAW_TERRAIN) pipe = scene->terrain_pipeline;
-            else if (draw->kind == DRAW_TERRAIN_ARRAY) pipe = scene->terrain_array_pipeline;
-            else if (draw->kind == DRAW_POLYGON_ARRAY) pipe = scene->flight_array_pipeline;
-            else if (draw->kind == DRAW_CLOUD) pipe = scene->cloud_pipeline;
+            SDL_GPUGraphicsPipeline *pipe = opaque ? scene->main_pass.opaque_pipeline : scene->main_pass.pipeline;
+            if (draw->kind == DRAW_TERRAIN) pipe = scene->main_pass.terrain_pipeline;
+            else if (draw->kind == DRAW_TERRAIN_ARRAY) pipe = scene->main_pass.terrain_array_pipeline;
+            else if (draw->kind == DRAW_POLYGON_ARRAY) pipe = scene->main_pass.flight_array_pipeline;
+            else if (draw->kind == DRAW_CLOUD) pipe = scene->main_pass.cloud_pipeline;
             SDL_BindGPUGraphicsPipeline(pass, pipe);
             SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
             if (is_terrain) {
@@ -2415,7 +2460,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         if (draw->kind == DRAW_CLOUD) {
             SDL_ScaleMode mode = SDL_SCALEMODE_NEAREST;
             SDL_GetTextureScaleMode(draw->texture, &mode);
-            draw_sampler = mode == SDL_SCALEMODE_NEAREST && scene->msaa <= 1
+            draw_sampler = mode == SDL_SCALEMODE_NEAREST && scene->msaa == SDL_GPU_SAMPLECOUNT_1
                          ? scene->sampler : scene->linear_sampler;
         }
         if (is_array) {

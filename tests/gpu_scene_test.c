@@ -1327,6 +1327,50 @@ static int check_bc7_atlas(SDL_Renderer *renderer, TvFlightCamera camera)
     return 1;
 }
 
+#ifdef TV_TEST_GPU_ALLOCATION_FAILURE
+/* Fail the last attachment so every retry must release a partial set. */
+static SDL_GPUSampleCount sample_limit = SDL_GPU_SAMPLECOUNT_8;
+static int rejected;
+static SDL_GPUSampleCount observed;
+SDL_GPUTexture *__real_SDL_CreateGPUTexture(SDL_GPUDevice *, const SDL_GPUTextureCreateInfo *);
+SDL_GPUTexture *__wrap_SDL_CreateGPUTexture(SDL_GPUDevice *device, const SDL_GPUTextureCreateInfo *info)
+{
+    if (info->width == 256 && info->sample_count > sample_limit
+        && info->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT) {
+        ++rejected;
+        SDL_SetError("Simulated GPU memory exhaustion");
+        return NULL;
+    }
+    SDL_GPUTexture *texture = __real_SDL_CreateGPUTexture(device, info);
+    if (texture && info->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT && info->height == 192)
+        observed = info->sample_count;
+    return texture;
+}
+
+static int check_msaa_fallback(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    /* check_composition ends at full size. The next smaller viewport and
+       subsequent growth exercise both downgrades on the same live scene. */
+    SDL_GPUSampleCount initial = observed;
+    sample_limit = SDL_GPU_SAMPLECOUNT_4;
+    CHECK(check_composition(renderer, camera));
+    CHECK(observed <= sample_limit);
+    CHECK(rejected == (initial > sample_limit));
+    SDL_GPUSampleCount intermediate = observed;
+    int first = rejected;
+    sample_limit = SDL_GPU_SAMPLECOUNT_1;
+    CHECK(check_composition(renderer, camera));
+    CHECK((rejected > first) == (intermediate > sample_limit));
+    int total = rejected;
+    CHECK(check_composition(renderer, camera));
+    CHECK(rejected == total);
+    CHECK(observed == SDL_GPU_SAMPLECOUNT_1);
+    printf("GPU MSAA: %d retries above 4x, %d more down to 1x\n", first, total - first);
+    sample_limit = SDL_GPU_SAMPLECOUNT_8;
+    return 1;
+}
+#endif
+
 int main(void)
 {
     SDL_Window *window = NULL;
@@ -1354,6 +1398,16 @@ int main(void)
         && check_depth(renderer, rotated) && check_ao(renderer, camera)
         && check_ao_corner(renderer, camera) && check_fog(renderer, camera, masked)
         && check_particles(renderer, camera) && check_bc7_atlas(renderer, camera);
+    for (int samples = SDL_GPU_SAMPLECOUNT_2; ok && samples <= SDL_GPU_SAMPLECOUNT_8; ++samples) {
+        tv_gpu_scene_destroy(scene);
+        tv_gpu_scene_preset(samples, 0);
+        scene = tv_gpu_scene_create(renderer);
+        camera.gpu = scene;
+        ok = scene && check_composition(renderer, camera);
+    }
+#ifdef TV_TEST_GPU_ALLOCATION_FAILURE
+    if (ok) ok = check_msaa_fallback(renderer, camera);
+#endif
 done:
     if (!ok) fprintf(stderr, "GPU scene test failed: %s\n", SDL_GetError());
     SDL_DestroyTexture(strip); SDL_DestroyTexture(masked);
