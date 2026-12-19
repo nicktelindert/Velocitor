@@ -73,8 +73,8 @@ static void read_level_music(const char *pod_path, const char *level_name,
 }
 
 /* Applies a widescreen display resolution: (0, 0) = borderless desktop
-   fullscreen; otherwise exact fullscreen mode if supported, or a centred
-   widescreen window of that size. */
+   fullscreen; otherwise exact fullscreen mode if supported, or a widescreen
+   window centred where the window system permits it. */
 static int apply_window_resolution(SDL_Window *window, int width, int height)
 {
     if (!window) return 1;
@@ -97,12 +97,17 @@ static int apply_window_resolution(SDL_Window *window, int width, int height)
         }
     }
     if (!SDL_SetWindowFullscreen(window, false)
-        || !SDL_SetWindowSize(window, width, height)
-        || !SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED)) {
+        || !SDL_SetWindowSize(window, width, height)) {
         fprintf(stderr, "Cannot switch window resolution to %dx%d: %s\n",
                 width, height, SDL_GetError());
         return 0;
     }
+    /* Wayland leaves placement to the compositor. A successful resize
+       remains valid even when another window system refuses centring. */
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (driver && strcmp(driver, "wayland") != 0
+        && !SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED))
+        fprintf(stderr, "Cannot centre resized window: %s\n", SDL_GetError());
     return 1;
 }
 
