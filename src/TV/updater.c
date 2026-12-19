@@ -7,8 +7,10 @@
 #include <string.h>
 
 #ifdef _WIN32
-#include <process.h>
+#include <stdint.h>
 #include <windows.h>
+#include <winhttp.h>
+#include <wchar.h>
 #else
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -125,33 +127,78 @@ int tv_updater_can_self_update(void)
 #endif
 }
 
+#ifdef _WIN32
+#define SWAP_NAME L".velocitor-swap.exe"
+
+static int installation_path(WCHAR *directory)
+{
+    DWORD length = GetModuleFileNameW(NULL, directory, MAX_PATH);
+    WCHAR *slash = length && length < MAX_PATH - 40 ? wcsrchr(directory, L'\\') : NULL;
+    if (!slash || _wcsicmp(slash + 1, L"velocitor.exe")) return 0;
+    slash[1] = 0;
+    return 1;
+}
+
+/* Proton does not ship curl.exe. Use the same HTTPS client for the release
+   check and the package, with certificate validation and no HTTP downgrade. */
+static int download_https(const char *url, HANDLE file, char *json, size_t limit)
+{
+    WCHAR wide[512], host[256];
+    URL_COMPONENTS parts = {.dwStructSize = sizeof(parts), .lpszHostName = host,
+                            .dwHostNameLength = 256, .dwUrlPathLength = (DWORD)-1};
+    HINTERNET session = NULL, connection = NULL, request = NULL;
+    DWORD status = 0, size = sizeof(status), count;
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    char buffer[32768];
+    size_t total = 0;
+    int ok = 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, -1, wide, 512)
+        || !WinHttpCrackUrl(wide, 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS)
+        return 0;
+    session = WinHttpOpen(L"Velocitor", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session || !WinHttpSetTimeouts(session, 4000, 5000, 5000, json ? 8000 : 30000)) goto done;
+    connection = WinHttpConnect(session, host, parts.nPort, 0);
+    if (!connection) goto done;
+    request = WinHttpOpenRequest(connection, L"GET", parts.lpszUrlPath, NULL,
+                                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!request || !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy))
+        || !WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0)
+        || !WinHttpReceiveResponse(request, NULL)
+        || !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                NULL, &status, &size, NULL) || status != 200) goto done;
+    for (;;) {
+        if (!WinHttpReadData(request, buffer, sizeof(buffer), &count)) goto done;
+        if (!count) break;
+        if (count > limit - total) goto done;
+        if (json) memcpy(json + total, buffer, count);
+        else {
+            DWORD written;
+            if (!WriteFile(file, buffer, count, &written, NULL) || written != count) goto done;
+        }
+        total += count;
+    }
+    if (json) json[total] = 0;
+    ok = total > 0;
+done:
+    if (!ok) fprintf(stderr, "Update request failed (HTTP %lu, Windows error %lu)\n",
+                     (unsigned long)status, (unsigned long)GetLastError());
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    if (session) WinHttpCloseHandle(session);
+    return ok;
+}
+#endif
+
 /* Fetches URL body into a newly allocated NUL-terminated buffer (max 256 KB). */
 static char *fetch_release_json(void)
 {
 #ifdef _WIN32
-    FILE *fp = _popen(
-        "curl.exe -fsSL --max-time 4 -H \"Accept: application/vnd.github+json\" "
-        "-H \"User-Agent: Velocitor\" "
-        "\"https://api.github.com/repos/nicktelindert/Velocitor/releases/latest\"", "rb");
-    if (!fp) return NULL;
-    size_t cap = 16384, len = 0;
-    char *buf = malloc(cap);
-    if (!buf) { _pclose(fp); return NULL; }
-    for (;;) {
-        if (len + 4096 >= cap) {
-            if (cap >= 262144) break;
-            cap *= 2;
-            char *grown = realloc(buf, cap);
-            if (!grown) { free(buf); _pclose(fp); return NULL; }
-            buf = grown;
-        }
-        size_t n = fread(buf + len, 1, cap - len - 1, fp);
-        len += n;
-        if (n == 0) break;
+    char *buf = malloc(262145);
+    if (buf && !download_https(GITHUB_LATEST_URL, NULL, buf, 262144)) {
+        free(buf);
+        return NULL;
     }
-    int status = _pclose(fp);
-    if (status != 0 || len == 0) { free(buf); return NULL; }
-    buf[len] = '\0';
     return buf;
 #else
     int fds[2];
@@ -214,6 +261,14 @@ static struct {
 static int SDLCALL check_thread_fn(void *userdata)
 {
     (void)userdata;
+#ifdef _WIN32
+    /* The helper cannot remove its own running executable on Windows. */
+    WCHAR copy[MAX_PATH];
+    if (installation_path(copy)) {
+        wcscat(copy, SWAP_NAME);
+        DeleteFileW(copy);
+    }
+#endif
     char *json = fetch_release_json();
     if (json) {
         TvUpdateInfo info;
@@ -283,54 +338,42 @@ int tv_updater_apply(const TvUpdateInfo *info, char *error_out, size_t error_siz
         return 0;
     }
 #ifdef _WIN32
-    {
-        char temp_dir[MAX_PATH], zip_path[MAX_PATH], script_path[MAX_PATH], exe_path[MAX_PATH], install_dir[MAX_PATH];
-        char cmd[2048];
-        if (!GetTempPathA(sizeof(temp_dir), temp_dir)
-            || !GetModuleFileNameA(NULL, exe_path, sizeof(exe_path))) {
-            if (error_out && error_size) SDL_strlcpy(error_out, "Cannot resolve executable path.", error_size);
-            return 0;
-        }
-        SDL_strlcpy(install_dir, exe_path, sizeof(install_dir));
-        char *slash = strrchr(install_dir, '\\');
-        if (slash) *slash = '\0';
-        snprintf(zip_path, sizeof(zip_path), "%svelocitor-update.zip", temp_dir);
-        snprintf(script_path, sizeof(script_path), "%svelocitor-update.ps1", temp_dir);
-        snprintf(cmd, sizeof(cmd), "curl.exe -fL --max-time 120 -o \"%s\" \"%s\"",
-                 zip_path, info->download_url);
-        if (system(cmd) != 0) {
-            remove(zip_path);
-            if (error_out && error_size) SDL_strlcpy(error_out, "Failed to download update archive.", error_size);
-            return 0;
-        }
-        FILE *fp = fopen(script_path, "wb");
-        if (!fp) {
-            remove(zip_path);
-            if (error_out && error_size) SDL_strlcpy(error_out, "Cannot create update script.", error_size);
-            return 0;
-        }
-        fprintf(fp,
-                "Wait-Process -Id %lu -ErrorAction SilentlyContinue\r\n"
-                "Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\r\n"
-                "Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue\r\n"
-                "Start-Process -FilePath '%s'\r\n",
-                (unsigned long)GetCurrentProcessId(), zip_path, install_dir, zip_path, exe_path);
-        fclose(fp);
-        snprintf(cmd, sizeof(cmd),
-                 "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\"",
-                 script_path);
-        STARTUPINFOA si = {.cb = sizeof(si)};
-        PROCESS_INFORMATION pi = {0};
-        if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-            remove(zip_path);
-            remove(script_path);
-            if (error_out && error_size) SDL_strlcpy(error_out, "Cannot launch updater script.", error_size);
-            return 0;
-        }
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-        return 1;
+    WCHAR directory[MAX_PATH], archive[MAX_PATH], helper[MAX_PATH], copy[MAX_PATH], cmd[2 * MAX_PATH];
+    const char *error = "Cannot resolve the Velocitor installation directory.";
+    if (!installation_path(directory)) goto failed;
+    swprintf(helper, MAX_PATH, L"%lsvelocitor-update.exe", directory);
+    swprintf(copy, MAX_PATH, L"%ls" SWAP_NAME, directory);
+    error = "Cannot write to the Velocitor installation directory.";
+    if (!GetTempFileNameW(directory, L"vup", 0, archive)) goto failed;
+    HANDLE file = CreateFileW(archive, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) goto cleanup;
+    int downloaded = download_https(info->download_url, file, NULL, 512u * 1024 * 1024);
+    if (!CloseHandle(file) || !downloaded) {
+        error = "Failed to download the Windows update archive.";
+        goto cleanup;
     }
+    /* Run a copy so the update can replace the installed helper too. */
+    error = "Cannot start velocitor-update.exe. Check the installation and write permissions.";
+    if (!CopyFileW(helper, copy, TRUE)) goto cleanup;
+    HANDLE parent = OpenProcess(SYNCHRONIZE, TRUE, GetCurrentProcessId());
+    if (!parent) goto remove_copy;
+    swprintf(cmd, 2 * MAX_PATH, L"\"%ls\" %llu \"%ls\"", copy,
+             (unsigned long long)(uintptr_t)parent, wcsrchr(archive, L'\\') + 1);
+    STARTUPINFOW si = {.cb = sizeof(si)};
+    PROCESS_INFORMATION pi = {0};
+    BOOL started = CreateProcessW(copy, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, directory, &si, &pi);
+    CloseHandle(parent);
+    if (!started) goto remove_copy;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+remove_copy:
+    DeleteFileW(copy);
+cleanup:
+    DeleteFileW(archive);
+failed:
+    if (error_out && error_size) SDL_strlcpy(error_out, error, error_size);
+    return 0;
 #else
     {
         const char *appimage = SDL_getenv("APPIMAGE");

@@ -434,6 +434,41 @@ static int draw_powerup_timer(const TvHud *hud, SDL_Renderer *renderer,
     return 1;
 }
 
+void tv_hud_bind_actors(TvHudState *state, const TvFighter *fighters, const TvTank *tanks)
+{
+    state->fighters = fighters;
+    state->tanks = tanks;
+}
+
+/* Inside a tunnel the radar, distance and label all refer to the final
+   ring, including when the tunnel isn't listed in the surface route. */
+static const char *navigation_target(const TvHudState *state, double *bearing, double *distance)
+{
+    static const char *const names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
+    const TvFlightCamera *player = state->player;
+    double dx, dy, dz;
+    int type;
+    if (state->tunnel_active) {
+        type = 4;
+        dx = state->tunnel_exit_x - player->x;
+        dy = state->tunnel_exit_y - player->y;
+        dz = state->tunnel_exit_z - player->z;
+    } else {
+        if (state->waypoint >= state->mission->waypoint_count) return NULL;
+        const TvWaypoint *point = &state->mission->waypoints[state->waypoint];
+        double x, y, z;
+        if (!tv_route_target_position(point, state->objects, state->fighters, state->tanks, &x, &y, &z))
+            return NULL;
+        type = point->type;
+        dx = wrap_delta(x - player->x);
+        dy = type == 1 ? y - player->y : 0;
+        dz = wrap_delta(z - player->z);
+    }
+    *bearing = atan2(dx, dz) - player->yaw;
+    *distance = 16 * hypot(hypot(dx, dz), dy);
+    return (unsigned)type < SDL_arraysize(names) ? names[type] : "---";
+}
+
 static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *state,
                      int width, int height)
 {
@@ -448,7 +483,6 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
         {1523, 29, 502, 48},   /* the shield */
         {1523, 100, 502, 47},  /* the throttle */
     };
-    static const char *const names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
     static const char *const guns[] = {"PAC", "ION", "RTL", "MAM", "SAD", "SWT", "DAM"};
     const float sx = width / (float)TV_WIDE_W, sy = height / (float)TV_WIDE_H;
     /* The radar's dial: the centre and the radius in the artwork's pixels;
@@ -458,28 +492,16 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
     BarView radar = {dial_x * sx - 282 * unit, dial_y * sy - 30 * unit, unit, unit};
     const float text_kx = 9.0f * sx, text_ky = 9.0f * sy;
     char buf[32];
-    double target_x = 0, target_y = 0, target_z = 0;
-    int has_target, x, length, throttle;
+    double bearing, distance;
+    const char *target;
+    int x, length, throttle;
     size_t i;
 
     if (!SDL_RenderTexture(renderer, hud->wide_hud, NULL,
                            &(SDL_FRect){0, 0, (float)width, (float)height})) return 0;
     /* The radar content on the baked dial. */
-    has_target = state->waypoint < state->mission->waypoint_count
-        && tv_route_target_position(&state->mission->waypoints[state->waypoint],
-                                    state->objects, state->fighters, state->tanks,
-                                    &target_x, &target_y, &target_z);
-    if (state->tunnel_active) {
-        target_x = state->tunnel_exit_x;
-        target_y = state->tunnel_exit_y;
-        target_z = state->tunnel_exit_z;
-    }
-    if (has_target) {
-        double dx = target_x - state->player->x;
-        double dz = target_z - state->player->z;
-        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
-        if (!nav_marker(hud, renderer, &radar, atan2(dx, dz) - state->player->yaw)) return 0;
-    }
+    target = navigation_target(state, &bearing, &distance);
+    if (target && !nav_marker(hud, renderer, &radar, bearing)) return 0;
     for (i = 0; !state->tunnel_active && i < state->objects->object_count; ++i) {
         const TvObject *obj = &state->objects->objects[i];
         const TvObjectDefinition *def = &state->objects->definitions[obj->definition];
@@ -556,19 +578,13 @@ static int wide_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState 
     if (!bar_text_at(renderer, display[0].x * sx, display[0].y * sy, text_kx, text_ky,
                      display[0].w * sx / text_kx / 2 + .5f, display[0].h * sy / text_ky / 2 - 2.5f, buf))
         return 0;
-    if (has_target) {
-        const TvWaypoint *waypoint = &state->mission->waypoints[state->waypoint];
-        double dx = target_x - state->player->x;
-        double dz = target_z - state->player->z;
-        double dy = (waypoint->type == 1 || state->tunnel_active) ? target_y - state->player->y : 0;
-        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
-        snprintf(buf, sizeof(buf), "%.0f", 16 * hypot(hypot(dx, dz), dy));
+    if (target) {
+        snprintf(buf, sizeof(buf), "%.0f", distance);
         if (!bar_text_at(renderer, display[1].x * sx, display[1].y * sy, text_kx, text_ky,
                          display[1].w * sx / text_kx / 2 + .5f, display[1].h * sy / text_ky / 2 - 2.5f, buf)
             || !bar_text_at(renderer, display[2].x * sx, display[2].y * sy, text_kx, text_ky,
                             display[2].w * sx / text_kx / 2 + .5f, display[2].h * sy / text_ky / 2 - 2.5f,
-                            waypoint->type >= 0 && waypoint->type <= 6
-                            ? names[waypoint->type] : "---"))
+                            target))
             return 0;
     } else {
         if (!bar_text_at(renderer, display[1].x * sx, display[1].y * sy, text_kx, text_ky,
@@ -620,8 +636,8 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     int step = 0;
 #define HUD_STEP(s) do { step = (s); } while (0)
     size_t i;
-    double target_x = 0, target_y = 0, target_z = 0;
-    int has_target;
+    double bearing, distance;
+    const char *target;
     char buf[32];
     BarView view, radar;
     if (!hud) return 1;
@@ -641,15 +657,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         view.x = (width - ui_width) / 2;
         radar = view;
     }
-    has_target = state->waypoint < state->mission->waypoint_count
-                  && tv_route_target_position(&state->mission->waypoints[state->waypoint],
-                                              state->objects, state->fighters, state->tanks,
-                                              &target_x, &target_y, &target_z);
-    if (state->tunnel_active) {
-        target_x = state->tunnel_exit_x;
-        target_y = state->tunnel_exit_y;
-        target_z = state->tunnel_exit_z;
-    }
+    target = navigation_target(state, &bearing, &distance);
     /* The radar content is drawn first: the status bar goes over it, so only
        the dial interior shows through the transparent hole in the bitmap. */
     HUD_STEP(1);
@@ -657,12 +665,7 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
         SDL_FRect dial = {bar_x(&radar, 254), bar_y(&radar, 7), 57 * radar.kx, 47 * radar.ky};
         if (!color(hud, renderer, 44) || !SDL_RenderFillRect(renderer, &dial)) goto error;
     }
-    if (has_target) {
-        double dx = target_x - state->player->x;
-        double dz = target_z - state->player->z;
-        double bearing;
-        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
-        bearing = atan2(dx, dz) - state->player->yaw;
+    if (target) {
         HUD_STEP(2);
         if (!nav_marker(hud, renderer, &radar, bearing)) goto error;
     }
@@ -744,17 +747,11 @@ int tv_hud_draw(const TvHud *hud, SDL_Renderer *renderer, const TvHudState *stat
     if (!color(hud, renderer, 63)) goto error;
     snprintf(buf, sizeof(buf), "%d,%d", (int)floor(state->player->x), (int)floor(state->player->z));
     if (!bar_text(renderer, &view, 66, 6, buf)) goto error;
-    if (has_target) {
-        const TvWaypoint *waypoint = &state->mission->waypoints[state->waypoint];
-        double dx = target_x - state->player->x;
-        double dz = target_z - state->player->z;
-        double dy = (waypoint->type == 1 || state->tunnel_active) ? target_y - state->player->y : 0;
-        static const char *names[] = {"TGT", "TUN", "CHK", "DUN", "XIT", "BOS", "STR"};
-        if (!state->tunnel_active) { dx = wrap_delta(dx); dz = wrap_delta(dz); }
-        snprintf(buf, sizeof(buf), "%.0f", 16 * hypot(hypot(dx, dz), dy));
+    if (target) {
+        snprintf(buf, sizeof(buf), "%.0f", distance);
         if (!bar_text(renderer, &view, 56, 17, buf)
             || !bar_text(renderer, &view, 52, 28,
-                         waypoint->type >= 0 && waypoint->type <= 6 ? names[waypoint->type] : "---"))
+                         target))
             goto error;
     } else {
         if (!bar_text(renderer, &view, 56, 17, "---")

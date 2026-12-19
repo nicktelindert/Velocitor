@@ -3,6 +3,8 @@
 
 #include "flight.h"
 #include "tunnel.h"
+#include "texture_warmup.h"
+void tv_warm_tunnels(const TvTerrain *terrain, const char *level, TvWarmup *job);
 #include "model.h"
 #include "weapon.h"
 

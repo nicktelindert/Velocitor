@@ -31,7 +31,7 @@ int tv_updater_poll(TvUpdateInfo *out);
 
 /* Downloads and installs the update described by `info`. On Linux AppImage
    this atomically replaces the AppImage and execs the new binary (never
-   returning on success). On Windows it launches the swap-and-relaunch script
+   returning on success). On Windows it launches the swap-and-relaunch helper
    and returns 1 so the caller exits immediately. Returns 0 on failure. */
 int tv_updater_apply(const TvUpdateInfo *info, char *error_out, size_t error_size);
 

@@ -16,6 +16,7 @@ typedef struct {
     unsigned char heights[TV_MAP_SIZE * TV_MAP_SIZE];
     float *smooth_heights;
     int smooth_enabled;
+    int bounded; /* Editor only. Flight uses periodic sampling. */
     unsigned char tiles[TV_MAP_SIZE * TV_MAP_SIZE];
     unsigned char palette[256 * 3];
     unsigned char fog[TV_FOG_LEVELS * TV_PALETTE_SIZE];

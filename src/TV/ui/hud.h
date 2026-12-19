@@ -27,6 +27,8 @@ typedef struct {
     double tunnel_exit_x, tunnel_exit_y, tunnel_exit_z;
 } TvHudState;
 
+void tv_hud_bind_actors(TvHudState *state, const TvFighter *fighters, const TvTank *tanks);
+
 /* The original status bar from the startup archive. */
 TvHud *tv_hud_load(const char *path, SDL_Renderer *renderer);
 /* The flight HUD style: 0 = classic (the whole status bar centred in the

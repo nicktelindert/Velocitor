@@ -284,9 +284,13 @@ int tv_frontend_load(TvFrontend *f, const char *startup, const char *path,
     SDL_strlcpy(f->briefing_file, briefing, sizeof(f->briefing_file));
     if (SDL_strcasecmp(briefing, "null.txt")) {
         if (!tv_resource_name(name, "DATA\\", briefing)
-            || !tv_read_text(path, &data, name, &text)
-            || !tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
-            || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) goto done;
+            || !tv_read_text(path, &data, name, &text)) goto done;
+        if (!tv_next_line(&text, f->briefing_model, sizeof(f->briefing_model))
+            || !tv_next_line(&text, f->briefing_texture, sizeof(f->briefing_texture))) {
+            SDL_strlcpy(f->briefing_model, "globe.bin", sizeof(f->briefing_model));
+            SDL_strlcpy(f->briefing_texture, "mark32.raw", sizeof(f->briefing_texture));
+            text.position = 0;
+        }
         f->briefing = read_body(&text, f->profile.callsign[0] ? f->profile.callsign : "Ice Man", 1);
     } else f->briefing = calloc(1, 1);
     free(text.data);

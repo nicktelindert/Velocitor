@@ -181,6 +181,25 @@ double tv_afterburner_step(TvAfterburner *burner, double throttle, int held, int
     return TV_FLIGHT_AFTERBURNER_SPEED;
 }
 
+/* Keep the wrapped renderer and collision coordinates intact. Count net
+   travel across seams, allowing one full map width either side of START. */
+int tv_flight_limit_custom_area(TvFlightOffset *offset, const TvFlightCamera *previous,
+                                TvFlightCamera *camera)
+{
+    double x = offset->x + remainder(camera->x - previous->x, TV_MAP_SIZE);
+    double z = offset->z + remainder(camera->z - previous->z, TV_MAP_SIZE);
+    int hit_x = fabs(x) > TV_MAP_SIZE, hit_z = fabs(z) > TV_MAP_SIZE;
+    if (hit_x) {
+        camera->x = previous->x;
+        camera->yaw = -camera->yaw;
+    } else offset->x = x;
+    if (hit_z) {
+        camera->z = previous->z;
+        camera->yaw = 3.141592653589793 - camera->yaw;
+    } else offset->z = z;
+    return hit_x || hit_z;
+}
+
 TvFlightCamera tv_flight_spawn(const TvMission *mission, const TvTerrain *terrain)
 {
     TvFlightCamera camera = {0};

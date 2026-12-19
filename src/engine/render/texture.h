@@ -4,6 +4,7 @@
 #include "tv_data.h"
 #include "terrain.h"
 #include "bc7_cache.h"
+#include "texture_pool.h"
 #include <SDL3/SDL.h>
 
 /* Texture settings persistence, the indexed-texture upload and the PNG
@@ -38,13 +39,6 @@ int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
                              int raytracing_mode,
                              int resolution_width, int resolution_height,
                              int draw_distance);
-/* Single-tile BC7 (.dds) texture cache under <texture-dir>/texture-cache/<level>/:
-   prefix is "orig_" for Original 64x64 tiles, "up_" for High 256x256 tiles,
-   and "ultra_" for Ultra 512x512 2-pass tiles. */
-int tv_texture_cache_load_bc7(const char *level_name, const char *prefix,
-                              const char *tile_name, TvBc7Image *out);
-int tv_texture_cache_store_bc7(const char *level_name, const char *prefix,
-                               const char *tile_name, const TvBc7Image *image);
 int tv_texture_start(void);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int mips);

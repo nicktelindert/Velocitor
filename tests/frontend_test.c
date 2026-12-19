@@ -158,6 +158,12 @@ static int pilot_setup_tests(void)
     key(&f, SDLK_RETURN); key(&f, SDLK_Y);
     CHECK(f.screen == TV_FRONT_EPISODES && f.has_game);
     key(&f, SDLK_UP);
+    CHECK(f.selection == 3);
+    key(&f, SDLK_RETURN);
+    CHECK(f.screen == TV_FRONT_CUSTOM_EPISODES);
+    key(&f, SDLK_ESCAPE);
+    CHECK(f.screen == TV_FRONT_EPISODES && f.selection == 3);
+    key(&f, SDLK_UP);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_DIFFICULTY && f.draft.episode == 2 && f.selection == 1);
     key(&f, SDLK_DOWN); key(&f, SDLK_DOWN); key(&f, SDLK_RETURN);
@@ -192,7 +198,7 @@ static int pilot_setup_tests(void)
     key(&f, SDLK_TAB);
     for (int n = 0; n < 9; ++n) key(&f, SDLK_BACKSPACE);
     text_input(&f, "Ace_One");
-    SDL_FRect b = tv_frontend_button(1280, 720, 0, 3);
+    SDL_FRect b = tv_frontend_button(1280, 720, 0, 2);
     SDL_Event event = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN};
     event.button.button = SDL_BUTTON_LEFT;
     event.button.x = b.x + b.w / 2; event.button.y = b.y + b.h / 2;
@@ -240,7 +246,7 @@ static int state_tests(void)
     tv_frontend_step(&f, 4 * TV_GAME_SECOND);
     CHECK(f.screen == TV_FRONT_MAIN);
     key(&f, SDLK_UP);
-    CHECK(f.selection == 4);
+    CHECK(f.selection == 5);
     key(&f, SDLK_DOWN);
     CHECK(!f.selection);
     key(&f, SDLK_UP);
@@ -675,6 +681,14 @@ static int render_size(int width, int height, int vulkan, const char *output)
         if (i == TV_FRONT_CREDITS) f.scroll = 260; /* mid-scroll capture */
         f.report_object = 0;
         f.debrief = (TvDebrief){10, 12, 0, 1};
+        f.gamepad_active = 1;
+        CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
+        if (i == TV_FRONT_PILOT) {
+            f.osk_open = 1;
+            CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
+            f.osk_open = 0;
+        }
+        f.gamepad_active = 0;
         CHECK(tv_frontend_draw(&f, renderer, NULL, NULL));
         CHECK(tv_render_read_rgba(renderer, NULL, surface->pixels, surface->pitch));
         nonblack = 0;
@@ -713,8 +727,8 @@ static int render_size(int width, int height, int vulkan, const char *output)
         key(&f, SDLK_SPACE);
     }
     f.screen = TV_FRONT_MAIN;
-    for (i = 0; i < 5; ++i) {
-        SDL_FRect b = tv_frontend_button(width, height, i, 5);
+    for (i = 0; i < 6; ++i) {
+        SDL_FRect b = tv_frontend_button(width, height, i, 6);
         SDL_Event e;
         SDL_zero(e);
         e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
@@ -777,6 +791,39 @@ int main(int argc, char **argv)
 #else
     setenv("TV_AI_SCALE", "0", 1);
 #endif
+    TvFrontend input = {0};
+    SDL_Event event = { .type = SDL_EVENT_GAMEPAD_ADDED };
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active);
+    event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+    event.gaxis.value = 1400;
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active);
+    event.gaxis.value = -22000;
+    tv_frontend_track_input(&input, &event);
+    CHECK(input.gamepad_active);
+    SDL_zero(event);
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    tv_frontend_track_input(&input, &event);
+    CHECK(input.gamepad_active);
+    event.motion.xrel = 2;
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active);
+    event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    tv_frontend_track_input(&input, &event);
+    CHECK(input.gamepad_active);
+    input.screen = TV_FRONT_PILOT;
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_WEST, NULL) && input.osk_open);
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_SOUTH, NULL));
+    CHECK(!strcmp(input.draft.name, "A"));
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_START, NULL));
+    CHECK(input.selection == 1 && input.osk_open);
+    CHECK(tv_frontend_osk_move(&input, -1, 0));
+    CHECK(tv_frontend_osk_button(&input, SDL_GAMEPAD_BUTTON_SOUTH, NULL));
+    CHECK(!strcmp(input.draft.callsign, "J"));
+    event.type = SDL_EVENT_KEY_DOWN;
+    tv_frontend_track_input(&input, &event);
+    CHECK(!input.gamepad_active && !input.osk_open);
     CHECK(!state_tests());
     CHECK(!level_selection_tests());
     CHECK(!save_load_frontend_tests());

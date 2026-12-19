@@ -3,7 +3,11 @@
 #include <stdlib.h>
 
 const char *const tv_game_projectile_models[TV_PROJECTILE_MODELS] = {
-    "BRADMIS.BIN"
+    "BRADMIS.BIN",
+    "FRAG1.BIN",
+    "FRAG2.BIN",
+    "FRAG3.BIN",
+    "CHUNK.BIN"
 };
 
 void tv_game_apply_difficulty(TvObjects *objects, TvDifficulty difficulty)

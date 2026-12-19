@@ -17,6 +17,12 @@ void tv_effects_projectiles(TvEffects *effects, const TvPlayerWeapon *weapon,
 /* The cloud layer only exists outdoors; tunnel rendering passes zero. */
 int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer,
                     const TvFlightCamera *camera, int clouds);
+typedef struct {
+    double x, y, z, yaw, pitch, roll;
+    size_t model_index;
+} TvDebrisPose;
+
+size_t tv_effects_collect_debris(const TvEffects *effects, TvDebrisPose *out, size_t max_count);
 int tv_effects_draw_enemy(const TvEffects *effects, SDL_Renderer *renderer, const TvFlightCamera *camera,
                           const TvFighterShot *shot, const TvTerrain *terrain);
 typedef struct {

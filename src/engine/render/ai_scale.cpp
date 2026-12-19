@@ -17,6 +17,8 @@
 
 #include <math.h>
 #include <new>
+#include <mutex>
+static std::mutex model_init;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +102,7 @@ static void configure_net_device(ncnn::Net *model)
 
 static int ai_init(void)
 {
+    std::lock_guard<std::mutex> lock(model_init);
     if (ui_ready) return 1;
     if (ui_failed) return 0;
     if (!ai_gpu_init()) { ui_failed = 1; return 0; }
@@ -120,6 +123,7 @@ static int ai_init(void)
 /* Loads the genuine level 4x model (one pass, the output kept at 4x). */
 static int level_4x_init(void)
 {
+    std::lock_guard<std::mutex> lock(model_init);
     if (level_net_4x) return 1;
     if (level_net_4x_failed) return 0;
     if (!ai_gpu_init()) return 0;
@@ -141,6 +145,7 @@ static int level_4x_init(void)
 
 static int pbr_init(TvAiPbrMap map)
 {
+    std::lock_guard<std::mutex> lock(model_init);
     if (map < 0 || map >= TV_AI_PBR_COUNT) return 0;
     if (pbr_nets[map]) return 1;
     if (pbr_failed[map]) return 0;
@@ -228,17 +233,36 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model, int scale)
     SDL_Surface *result;
     unsigned char *alpha = NULL, *alpha2 = NULL;
     int width, height;
+    int all_opaque = 1;
     width = surface->w;
     height = surface->h;
     if (width <= 0 || height <= 0 || width > TV_AI_MAX_INPUT_SIDE
         || height > TV_AI_MAX_INPUT_SIDE) return NULL;
     /* The alpha channel travels separately: the model sees RGB only, and
        the mask (the HUD dial interior, the notice transparency) scales with
-       the Catmull-Rom kernel instead. */
-    alpha = (unsigned char *)malloc((size_t)width * height);
-    if (!alpha) return NULL;
-    for (int i = 0; i < width * height; ++i)
-        alpha[i] = ((const unsigned char *)surface->pixels)[(size_t)i * 4 + 3];
+       the Catmull-Rom kernel instead. Skip the CPU resample when every
+       texel is already opaque. */
+    {
+        const unsigned char *pixels = (const unsigned char *)surface->pixels;
+        for (int y = 0; y < height && all_opaque; ++y) {
+            const unsigned char *row = pixels + (size_t)y * (size_t)surface->pitch;
+            for (int x = 0; x < width; ++x) {
+                if (row[(size_t)x * 4 + 3] != 255) {
+                    all_opaque = 0;
+                    break;
+                }
+            }
+        }
+        if (!all_opaque) {
+            alpha = (unsigned char *)malloc((size_t)width * height);
+            if (!alpha) return NULL;
+            for (int y = 0; y < height; ++y) {
+                const unsigned char *row = pixels + (size_t)y * (size_t)surface->pitch;
+                for (int x = 0; x < width; ++x)
+                    alpha[(size_t)y * width + x] = row[(size_t)x * 4 + 3];
+            }
+        }
+    }
     /* The model takes 3-channel [0,1] input; from_pixels converts RGBA to
        packed RGB and the normalisation scales it. */
     in = ncnn::Mat::from_pixels((const unsigned char *)surface->pixels,
@@ -305,8 +329,10 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model, int scale)
                 out.w, out.h, width * scale, height * scale);
         goto fail;
     }
-    alpha2 = scale_alpha(alpha, width, height, scale);
-    if (!alpha2) goto fail;
+    if (!all_opaque) {
+        alpha2 = scale_alpha(alpha, width, height, scale);
+        if (!alpha2) goto fail;
+    }
     result = SDL_CreateSurface(width * scale, height * scale, SDL_PIXELFORMAT_RGBA32);
     if (!result) goto fail;
     {
@@ -315,8 +341,16 @@ static SDL_Surface *ai_run(SDL_Surface *surface, ncnn::Net *model, int scale)
     }
     out.to_pixels((unsigned char *)result->pixels, ncnn::Mat::PIXEL_RGB2RGBA,
                   (size_t)result->pitch);
-    for (size_t i = 0; i < (size_t)width * scale * height * scale; ++i)
-        ((unsigned char *)result->pixels)[i * 4 + 3] = alpha2[i];
+    if (alpha2) {
+        unsigned char *dst = (unsigned char *)result->pixels;
+        int out_w = width * scale, out_h = height * scale;
+        for (int y = 0; y < out_h; ++y) {
+            unsigned char *row = dst + (size_t)y * (size_t)result->pitch;
+            const unsigned char *arow = alpha2 + (size_t)y * out_w;
+            for (int x = 0; x < out_w; ++x)
+                row[(size_t)x * 4 + 3] = arow[x];
+        }
+    }
     free(alpha);
     free(alpha2);
     return result;
