@@ -3,9 +3,7 @@ game_slug: terminal-velocity
 version: GOG + Velocitor (Native Linux)
 slug: terminal-velocity-gog-velocitor
 runner: linux
-# GOG Game IDs: 1289070799 = Boosted Edition (current GOG store), 1207659136 = Legacy DOS
-gogid: 1289070799
-
+# For the Lutris web editor, paste the contents of script: starting at files:.
 script:
   files:
     - goginstaller: "N/A:Select the GOG.com Terminal Velocity installer (.exe)"
@@ -13,11 +11,17 @@ script:
         filename: velocitor.AppImage
         url: https://github.com/nicktelindert/Velocitor/releases/latest/download/velocitor-x86_64.appimage
   game:
+    # Keep the Boosted Edition ID in the web script as well as local installs.
+    # The legacy DOS listing (1207659136) also offers a Linux .sh installer.
+    gogid: 1289070799
     exe: $GAMEDIR/velocitor.AppImage
     working_dir: $GAMEDIR
   system:
     env:
       TV_DATA_OVERRIDE: $GAMEDIR/data
+      # Keep SDL preferences, saves, mods and the AppImage workspace local to this install.
+      XDG_DATA_HOME: $GAMEDIR/user
+      XDG_CACHE_HOME: $GAMEDIR/cache
   installer:
     # Velocitor imports DOS or Boosted Edition data from TV/ on first launch.
     - extract:
