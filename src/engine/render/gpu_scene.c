@@ -1207,6 +1207,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->renderer = renderer;
     scene->device = SDL_GetGPURendererDevice(renderer);
     if (!scene->device) goto fail;
+    /* SDL's GPU renderer overrides the device default to one frame.
+       Restore two once at scene startup, as changing this drains the queue. */
+    if (!SDL_SetGPUAllowedFramesInFlight(scene->device, 2)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Cannot enable two frames in flight: %s", SDL_GetError());
+    }
     if (!configure_pipelines(scene, render_preset.msaa_samples)) goto fail;
     int anisotropy = render_preset.anisotropy;
     scene->anisotropy = anisotropy;
