@@ -202,76 +202,86 @@ void main()
     vec3 world_N_pbr = normalize(rt.cam_right.xyz * N_pbr.x + rt.cam_up.xyz * N_pbr.y + rt.cam_fwd.xyz * N_pbr.z);
     vec3 R_world = normalize(rt.cam_right.xyz * R_view.x + rt.cam_up.xyz * R_view.y + rt.cam_fwd.xyz * R_view.z);
 
+    float roughness = clamp(mat.w, 0.14, 1.0);
     float jitter = ign(vec2(out_size));
 
-    /* --- 1. Screen-Space Reflections (SSR) --- */
-    vec3 ssr_col = vec3(0.0);
-    float ssr_weight = 0.0;
-    if (R_view.z > -0.70) {
-        int ssr_steps = high ? 32 : 18;
-        vec3 ray_orig = view_pos + N_geo * (0.035 + view_pos.z * 0.008);
-        float step_len = (0.09 + view_pos.z * 0.014) * (high ? 0.85 : 1.15);
-        float t = step_len * (0.35 + 0.65 * jitter);
-        vec3 prev_p = ray_orig;
+    /* --- 1. Screen-Space Reflections (SSR) ---
+       Matte surfaces (roughness > 0.80) have negligible reflection weight in
+       rt_composite.frag; skip the expensive 32-step SSR + 22-step heightfield
+       march and fall back directly to the analytical sky/ground reflection. */
+    vec3 refl_col;
+    if (roughness > 0.80) {
+        refl_col = eval_sky(R_world);
+    } else {
+        vec3 ssr_col = vec3(0.0);
+        float ssr_weight = 0.0;
+        if (R_view.z > -0.70) {
+            int ssr_steps = high ? 32 : 18;
+            vec3 ray_orig = view_pos + N_geo * (0.035 + view_pos.z * 0.008);
+            float step_len = (0.09 + view_pos.z * 0.014) * (high ? 0.85 : 1.15);
+            float t = step_len * (0.35 + 0.65 * jitter);
+            vec3 prev_p = ray_orig;
 
-        for (int i = 0; i < 32; ++i) {
-            if (i >= ssr_steps) break;
-            vec3 p = ray_orig + R_view * t;
-            if (p.z <= 0.06 || p.z > max_dist * 1.4) break;
-            vec2 suv = view_to_uv(p);
-            if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
+            for (int i = 0; i < 32; ++i) {
+                if (i >= ssr_steps) break;
+                vec3 p = ray_orig + R_view * t;
+                if (p.z <= 0.06 || p.z > max_dist * 1.4) break;
+                vec2 suv = view_to_uv(p);
+                if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
 
-            float sd = textureLod(depth_image, suv, 0.0).r;
-            if (sd > 0.0) {
-                float scene_z = 0.001 / sd;
-                float dz = p.z - scene_z;
-                float thick = max(0.18, step_len * 1.45 + scene_z * 0.028);
-                if (dz > 0.0 && dz < thick) {
-                    /* Binary refinement between prev_p and p. */
-                    vec3 a = prev_p, b = p;
-                    vec2 hit_uv = suv;
-                    float hit_err = dz;
-                    for (int ref_i = 0; ref_i < 4; ++ref_i) {
-                        vec3 mid = 0.5 * (a + b);
-                        vec2 muv = view_to_uv(mid);
-                        float md = textureLod(depth_image, muv, 0.0).r;
-                        if (md > 0.0 && mid.z > (0.001 / md)) {
-                            b = mid;
-                            hit_uv = muv;
-                            hit_err = mid.z - (0.001 / md);
-                        } else {
-                            a = mid;
+                float sd = textureLod(depth_image, suv, 0.0).r;
+                if (sd > 0.0) {
+                    float scene_z = 0.001 / sd;
+                    float dz = p.z - scene_z;
+                    float thick = max(0.18, step_len * 1.45 + scene_z * 0.028);
+                    if (dz > 0.0 && dz < thick) {
+                        /* Binary refinement between prev_p and p. */
+                        vec3 a = prev_p, b = p;
+                        vec2 hit_uv = suv;
+                        float hit_err = dz;
+                        for (int ref_i = 0; ref_i < 4; ++ref_i) {
+                            vec3 mid = 0.5 * (a + b);
+                            vec2 muv = view_to_uv(mid);
+                            float md = textureLod(depth_image, muv, 0.0).r;
+                            if (md > 0.0 && mid.z > (0.001 / md)) {
+                                b = mid;
+                                hit_uv = muv;
+                                hit_err = mid.z - (0.001 / md);
+                            } else {
+                                a = mid;
+                            }
                         }
+                        if (hit_err < thick * 0.70) {
+                            vec2 edge = min(hit_uv, vec2(1.0) - hit_uv);
+                            float ef = smoothstep(0.0, 0.065, min(edge.x, edge.y));
+                            float back_fade = smoothstep(-0.70, -0.15, R_view.z);
+                            ssr_col = srgb_to_hdr(textureLod(color_image, hit_uv, 0.0).rgb);
+                            ssr_weight = ef * back_fade;
+                        }
+                        break;
                     }
-                    if (hit_err < thick * 0.70) {
-                        vec2 edge = min(hit_uv, vec2(1.0) - hit_uv);
-                        float ef = smoothstep(0.0, 0.065, min(edge.x, edge.y));
-                        float back_fade = smoothstep(-0.70, -0.15, R_view.z);
-                        ssr_col = srgb_to_hdr(textureLod(color_image, hit_uv, 0.0).rgb);
-                        ssr_weight = ef * back_fade;
-                    }
-                    break;
                 }
+                prev_p = p;
+                step_len *= high ? 1.13 : 1.19;
+                t += step_len;
             }
-            prev_p = p;
-            step_len *= high ? 1.13 : 1.19;
-            t += step_len;
         }
-    }
 
-    vec3 refl_col = ssr_col;
-    if (ssr_weight < 0.995) {
-        vec3 fallback = trace_heightfield(world_pos, world_N_geo, R_world, jitter, high);
-        refl_col = mix(fallback, ssr_col, ssr_weight);
+        refl_col = ssr_col;
+        if (ssr_weight < 0.995) {
+            vec3 fallback = trace_heightfield(world_pos, world_N_geo, R_world, jitter, high);
+            refl_col = mix(fallback, ssr_col, ssr_weight);
+        }
     }
     refl_out = vec4(refl_col, 1.0);
 
     /* --- 2. 1-Bounce GI & Emissive Bounce --- */
     vec3 gi_accum = vec3(0.0);
+    bool far_gi = view_pos.z > max_dist * 0.55;
 
     /* 2a. Local Heightfield & Emissive Terrain Bounce (Lava, Snow, Sand, Caves). */
     if (rt.cam_right.w > 0.5 && rt.proj_info.w < 1.5) {
-        int hf_dirs = high ? 8 : 6;
+        int hf_dirs = far_gi ? 4 : (high ? 8 : 6);
         float base_ang = jitter * 6.2831853;
         bool is_cave = rt.proj_info.w > 0.5;
         vec3 down_bounce = vec3(0.0);
@@ -286,7 +296,7 @@ void main()
             if (dy < -0.04 && dy > -10.0) {
                 float cos_r = max(-world_N_pbr.y, 0.0);
                 float wrap_em = max(-world_N_pbr.y * 0.65 + 0.35, 0.0);
-                vec3 lin_a = pow(max(al0.rgb, vec3(0.0)), vec3(2.2));
+                vec3 lin_a = al0.rgb * al0.rgb;
                 float ny = sqrt(max(1.0 - hd0.g * hd0.g - hd0.b * hd0.b, 0.0));
                 vec3 hn = normalize(vec3(hd0.g, ny, hd0.b));
                 float lit_t = is_cave ? 0.30 : (0.28 + 0.72 * max(dot(hn, rt.sun_world.xyz), 0.0) * clamp(hd0.a, 0.0, 1.0));
@@ -311,7 +321,7 @@ void main()
                 vec3 dir = delta * inversesqrt(d2);
                 float cos_r = max(dot(world_N_pbr, dir), 0.0);
                 float wrap_em = max(dot(world_N_pbr, dir) * 0.65 + 0.35, 0.0);
-                vec3 lin_a = pow(max(al.rgb, vec3(0.0)), vec3(2.2));
+                vec3 lin_a = al.rgb * al.rgb;
                 float ny = sqrt(max(1.0 - hd.g * hd.g - hd.b * hd.b, 0.0));
                 vec3 hn = normalize(vec3(hd.g, ny, hd.b));
                 float lit_t = is_cave ? 0.30 : (0.28 + 0.72 * max(dot(hn, rt.sun_world.xyz), 0.0) * clamp(hd.a, 0.0, 1.0));
@@ -324,7 +334,7 @@ void main()
 
     /* 2b. Screen-Space 1-Bounce GI (cliffs, buildings, tunnel walls & explosions). */
     {
-        int ss_dirs = high ? 8 : 6;
+        int ss_dirs = far_gi ? 4 : (high ? 8 : 6);
         float base_ang = (jitter + 0.37) * 6.2831853;
         vec2 ss_rad = clamp(vec2(1.85) / (2.0 * rt.proj_info.xy * max(view_pos.z, 0.35)),
                             vec2(0.025), vec2(0.14));

@@ -1,5 +1,7 @@
 #version 450
 
+layout(early_fragment_tests) in;
+
 layout(set = 2, binding = 0) uniform sampler2DArray image;
 layout(set = 2, binding = 1) uniform sampler2DArray normal_map;
 layout(set = 2, binding = 2) uniform sampler2DArray roughness_map;
@@ -64,8 +66,12 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
                  vec3 V, vec3 T, vec3 B, vec3 n, float view_z,
                  float local_mean, float border_fade, out float out_rel_h)
 {
+    float dist_fade = smoothstep(12.0, 2.5, view_z);
+    if (dist_fade < 0.01) {
+        out_rel_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
+        return base_uv;
+    }
     float NdotV = dot(V, n);
-    float dist_fade = smoothstep(22.0, 3.0, view_z);
     /* Fade POM cleanly at grazing angles and use offset-limited view tangent
        so textures never warp/swim when skimming low over mountain crests. */
     float scale = 0.042 * dist_fade * smoothstep(0.28, 0.68, NdotV) * border_fade;
@@ -86,7 +92,7 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         return base_uv;
     }
 
-    int steps = int(mix(6.0, 12.0, dist_fade));
+    int steps = int(mix(4.0, 8.0, dist_fade));
     float layer_step = 1.0 / float(steps);
     vec2 uv_step = max_shift * layer_step;
     vec2 cur_uv = base_uv;
@@ -95,7 +101,7 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
     vec2 prev_uv = cur_uv;
     float prev_diff = cur_h - cur_depth;
 
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (i >= steps || cur_depth >= cur_h) break;
         prev_uv = cur_uv;
         prev_diff = cur_h - cur_depth;
@@ -115,9 +121,10 @@ float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
                          float start_h, float local_mean, float border_fade,
                          vec3 L, vec3 T, vec3 B, vec3 n, float view_z)
 {
+    float fade = smoothstep(12.0, 3.0, view_z) * border_fade;
+    if (fade < 0.01) return 1.0;
     float NdotL = dot(L, n);
-    float fade = smoothstep(22.0, 4.0, view_z) * border_fade;
-    if (NdotL <= 0.08 || fade < 0.01) return 1.0;
+    if (NdotL <= 0.08) return 1.0;
     float edge = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
     float max_allowed = min(0.055, max(edge - 0.004, 0.0) * 0.75);
     if (max_allowed < 0.0005) return 1.0;
@@ -128,8 +135,8 @@ float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
         max_step *= (max_allowed / step_len);
 
     float shadow = 0.0;
-    for (int i = 1; i <= 4; ++i) {
-        float t = float(i) * 0.25;
+    for (int i = 1; i <= 3; ++i) {
+        float t = float(i) * (1.0 / 3.0);
         vec2 suv = sample_uv + max_step * t;
         float h = sample_rel_height(suv, layer, duv1, duv2, local_mean);
         float ray_h = start_h + t * 0.55;
@@ -206,7 +213,7 @@ float eval_sun_shadow(vec3 view_pos, vec3 n_geo, vec3 L)
     float bias = 0.0014 + 0.0018 * (1.0 - ndl);
     float texel = scene.shadow_meta.y;
     float lit = 0.0;
-    if (scene.shadow_meta.x > 1.5) {
+    if (scene.shadow_meta.x > 1.5 && view_pos.z < 7.5) {
         for (int oy = -1; oy <= 1; ++oy) {
             for (int ox = -1; ox <= 1; ++ox) {
                 float d = texture(shadow_map, suv + vec2(ox, oy) * (texel * 1.15)).r;
@@ -295,7 +302,6 @@ void main()
     float mat_r = 0.82;
     if (!enhanced) {
         color = texture(image, uv) * tint;
-        if (color.a == 0.0) discard;
     } else {
         vec2 duv1 = dFdx(uv.xy);
         vec2 duv2 = dFdy(uv.xy);
@@ -348,7 +354,6 @@ void main()
             lava_grad *= lava_molten * lava_fade;
         }
         vec4 tex = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
-        if (tex.a == 0.0) discard;
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
@@ -443,7 +448,5 @@ void main()
     }
 
     material_out = vec4(mat_n * 0.5 + 0.5, mat_r);
-    float depth = 0.001 / view.z;
-    gl_FragDepth = depth;
-    depth_out = depth;
+    depth_out = gl_FragCoord.z;
 }
