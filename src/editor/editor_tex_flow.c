@@ -1,4 +1,64 @@
 #include "editor_internal.h"
+#include <ctype.h>
+
+int editor_normalize_vfs_path(const char *in, char *out, size_t out_size)
+{
+    if (!in || !out || out_size < 2) return 0;
+    while (*in == '/' || *in == '\\') ++in;
+    size_t pos = 0;
+    for (const char *p = in; *p; ++p) {
+        char c = (*p == '\\') ? '/' : (char)toupper((unsigned char)*p);
+        if (c == '/' && pos > 0 && out[pos - 1] == '/') continue;
+        if (pos + 1 >= out_size) return 0;
+        out[pos++] = c;
+    }
+    out[pos] = '\0';
+    return pos > 0;
+}
+
+int editor_vfs_to_pod_path(const char *canonical, char *out, size_t out_size)
+{
+    char norm[64];
+    if (!editor_normalize_vfs_path(canonical, norm, sizeof(norm))) return 0;
+    size_t len = strlen(norm);
+    if (len + 1 > out_size) return 0;
+    for (size_t i = 0; i < len; ++i) out[i] = (norm[i] == '/') ? '\\' : norm[i];
+    out[len] = '\0';
+    return 1;
+}
+
+int editor_map_custom_tex_name(size_t slot, int tex_idx, const char *working_name, char out[33])
+{
+    if (!out || tex_idx < 0 || tex_idx > 99) return 0;
+    char base[64] = "";
+    if (working_name && working_name[0]) {
+        if (!editor_normalize_vfs_path(tex_base_name(working_name), base, sizeof(base))) return 0;
+    }
+    char canonical[64];
+    int old_slot = 0, old_index = 0;
+    if (slot > 1)
+        snprintf(canonical, sizeof(canonical), "ART/L%zuC%02d.RAW", slot, tex_idx);
+    else if (sscanf(base, "L%dC%d.RAW", &old_slot, &old_index) == 2)
+        snprintf(canonical, sizeof(canonical), "ART/CUST%02d.RAW", tex_idx);
+    else if (base[0])
+        snprintf(canonical, sizeof(canonical), "ART/%s", base);
+    else
+        snprintf(canonical, sizeof(canonical), "ART/CUST%02d.RAW", tex_idx);
+    return editor_vfs_to_pod_path(canonical, out, 33);
+}
+
+int editor_pod_has_collision(const TvPod *pod, const char *pod_path)
+{
+    if (!pod || !pod_path || !pod_path[0]) return 0;
+    char target[64], entry[64];
+    if (!editor_normalize_vfs_path(pod_path, target, sizeof(target))) return 0;
+    for (size_t i = 0; i < pod->entry_count; ++i) {
+        if (editor_normalize_vfs_path(pod->entries[i].name, entry, sizeof(entry)) &&
+            strcmp(target, entry) == 0)
+            return 1;
+    }
+    return 0;
+}
 
 void destroy_tex_previews(TvEditor *ed)
 {
@@ -191,5 +251,6 @@ static SDL_EnumerationResult SDLCALL load_custom_tex_cb(void *userdata, const ch
     snprintf(ed->terrain->texture_names[slot], sizeof(ed->terrain->texture_names[slot]), "ART\\%s", ce->name);
     ed->selected_texture = (int)slot;
     ed->texture_dirty = 1;
+    editor_mark_textures_dirty(ed);
     return SDL_ENUM_CONTINUE;
 }

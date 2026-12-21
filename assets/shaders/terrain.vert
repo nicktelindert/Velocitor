@@ -31,7 +31,7 @@ void main()
                 delta.y * camera.yaw_pitch.z + forward * camera.yaw_pitch.w);
     gl_Position = vec4(2.0 * camera.roll_projection.z * view.x / camera.dimensions.x,
                        2.0 * camera.roll_projection.z * view.y / camera.dimensions.y,
-                       view.z - camera.eye_near.w, view.z);
+                       0.001, view.z);
     float nf = normal_shadow.x * camera.yaw_pitch.x + normal_shadow.z * camera.yaw_pitch.y;
     float nr = normal_shadow.x * camera.yaw_pitch.y - normal_shadow.z * camera.yaw_pitch.x;
     float nu = normal_shadow.y * camera.yaw_pitch.w - nf * camera.yaw_pitch.z;

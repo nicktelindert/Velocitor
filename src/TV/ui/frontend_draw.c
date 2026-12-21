@@ -435,6 +435,7 @@ static void option_lines(const TvFrontend *f, char option[12][96], const char *i
     snprintf(option[7], 96, "MSAA: %dx", f->filter_msaa);
     snprintf(option[8], 96, "Anisotropy: %dx", f->filter_anisotropy);
     snprintf(option[9], 96, "Raytracing: %s", rt_labels[rt]);
+    snprintf(option[10], 96, "VSync: %s", f->vsync ? "On" : "Off");
     items[0] = option[0];
     items[1] = option[1];
     items[2] = option[2];
@@ -445,7 +446,8 @@ static void option_lines(const TvFrontend *f, char option[12][96], const char *i
     items[7] = option[7];
     items[8] = option[8];
     items[9] = option[9];
-    items[10] = "Controls";
+    items[10] = option[10];
+    items[11] = "Controls";
 }
 
 /* Reproduces the DOS front end (GAME.EXE 0x30590 / 0x30700): tight,
@@ -1204,7 +1206,7 @@ static int menu_content(const TvFrontend *f, char option[12][96], const char *it
         *title = "Options Menu";
         if (f->gamepad_active) *hint = "D-PAD: MOVE / CHANGE   A: SELECT   B: BACK";
         option_lines(f, option, items);
-        return 11;
+        return 12;
     case TV_FRONT_PLAY: {
         int count = 0;
         *title = "Play Game";

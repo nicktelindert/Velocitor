@@ -1,16 +1,16 @@
 #version 450
 
-/* 3D Perspective Sky, Cloud Deck & Above-the-Clouds Shader:
-   Matches original DOS TV/GAME.EXE (0x18a90 / 0x18b60 / 0x18610):
+/* 3D Volumetric Sky & Cloud Shader (Blueprint-Driven):
+   Uses the original level sky texture (sky_tex) as a macro coverage & color
+   blueprint to drive real 3D volumetric raymarched clouds with cumulus height
+   profiles, Beer-Lambert sunlight scattering, silver-lining forward scattering,
+   and an atmospheric sky dome visible through cloud gaps.
    - Space levels (star_only): full-sphere anti-aliased 3D starfield.
-   - Below clouds (cam_y < cloud_y): 3D perspective cloud ceiling plane at
-     y = cloud_y (8.0 tiles) using the upscaled seamless level sky texture,
-     smoothly blending into the level horizon color (palette[255]).
-   - Above clouds (cam_y >= cloud_y): 3D perspective cloud sea floor below
-     at y = cloud_y, atmospheric horizon gradient band (palette[255] ->
-     palette[240]) above the horizon, clear upper sky dome (palette[240]),
-     subtle solar disc/glow, and 3D upper-atmosphere stars on dark-zenith
-     levels (e.g. LAVA where palette[240] == 0,0,0). */
+   - Below clouds (cam_y < cloud_y): volumetric 3D cloud deck overhead with
+     lit sunward edges, shadowed undersides, and sky/sun peeking through gaps.
+   - Above clouds (cam_y >= cloud_y): volumetric 3D cloud sea below and clear
+     atmospheric sky dome + solar disc/corona (+ stars on dark-zenith levels)
+     overhead. */
 
 layout(set = 2, binding = 0) uniform sampler2D sky_tex;
 
@@ -21,7 +21,7 @@ layout(set = 3, binding = 0) uniform SkyParams {
     vec4 cam_up;       /* xyz: world up, w: sun weight [0..1] */
     vec4 cam_fwd;      /* xyz: world forward, w: flags (bit0=star_only, bit1=draw_stars) */
     vec4 sun_world;    /* xyz: unit world sun dir, w: cloud_mist [0..1] */
-    vec4 zenith_col;   /* rgb: palette[240] sRGB 0..1, w: unused */
+    vec4 zenith_col;   /* rgb: palette[240] sRGB 0..1, w: elapsed time (s) for cloud drift */
     vec4 horizon_col;  /* rgb: palette[255] sRGB 0..1, w: unused */
 } sky;
 
@@ -44,6 +44,58 @@ vec3 hash33(vec3 p)
     return fract((p.xxy + p.yxx) * p.zyx);
 }
 
+/* Deterministic interleaved gradient noise to remove raymarch banding cleanly. */
+float ign(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+/* Smooth 3D value noise for fluffy volumetric cumulus shapes. */
+float vnoise3(vec3 p)
+{
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+
+    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
+
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+/* 4-octave 3D fBM with domain rotation per octave so clouds never look grid-aligned. */
+float cloud_fbm3(vec3 p)
+{
+    float v = 0.0;
+    float amp = 0.52;
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 4; ++i) {
+        v += amp * vnoise3(p);
+        p.xz = rot * p.xz * 2.04 + vec2(17.3, 9.1);
+        p.y = p.y * 2.08 + 5.7;
+        amp *= 0.48;
+    }
+    return v;
+}
+
+/* Henyey-Greenstein phase function for realistic forward-scattered silver linings. */
+float hg_phase(float cos_theta, float g)
+{
+    float g2 = g * g;
+    return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(1.0 + g2 - 2.0 * g * cos_theta, 0.05), 1.5));
+}
+
 /* Crisp, shimmer-free 3D directional starfield projected onto a cube sphere. */
 vec3 eval_stars(vec3 dir)
 {
@@ -60,7 +112,6 @@ vec3 eval_stars(vec3 dir)
         face = dir.z >= 0.0 ? 4.0 : 5.0;
         fuv = dir.xy / max(ad.z, 1e-5);
     }
-    /* Map [-1, 1] -> [0, grid] with two layered densities for natural depth. */
     vec3 total = vec3(0.0);
     for (int layer = 0; layer < 2; ++layer) {
         float grid = layer == 0 ? 72.0 : 128.0;
@@ -84,23 +135,145 @@ vec3 eval_stars(vec3 dir)
     return min(total, vec3(1.0));
 }
 
-vec3 sample_cloud_plane(vec2 hit_xz, float tile_scale)
+/* Atmospheric sky dome behind the clouds (horizon -> zenith + sun + stars). */
+vec3 eval_sky_dome(vec3 dir, vec3 horizon, vec3 zenith, vec3 sun_dir, float sun_w, bool draw_stars)
 {
-    vec2 uv1 = hit_xz / tile_scale;
-    /* Subtle rotated macro-octave breaks up regular grid tiling from high
-       altitude while keeping the primary cloud structure crisp. */
-    vec2 uv2 = vec2(hit_xz.y, -hit_xz.x) / (tile_scale * 2.85) + vec2(0.31, 0.57);
-    vec2 dx1 = clamp(dFdx(uv1), vec2(-0.45), vec2(0.45));
-    vec2 dy1 = clamp(dFdy(uv1), vec2(-0.45), vec2(0.45));
-    vec2 dx2 = clamp(dFdx(uv2), vec2(-0.45), vec2(0.45));
-    vec2 dy2 = clamp(dFdy(uv2), vec2(-0.45), vec2(0.45));
-    vec3 c1 = textureGrad(sky_tex, uv1, dx1, dy1).rgb;
-    vec3 c2 = textureGrad(sky_tex, uv2, dx2, dy2).rgb;
-    vec3 blended = mix(c1, c2, 0.15);
-    /* Gently restore cloud depth/relief lost in the 16-entry VGA sky ramp
-       without shifting the level's authentic palette hue. */
+    float bright_zenith = max(zenith.r, max(zenith.g, zenith.b));
+    float elev = max(dir.y, 0.0);
+    float band_t = pow(smoothstep(0.0, 0.34, elev), 0.68);
+    vec3 deep_zenith = zenith * mix(1.0, 0.84, smoothstep(0.35, 0.95, elev));
+    vec3 col = mix(horizon, deep_zenith, band_t);
+    float sun_cos = max(dot(dir, sun_dir), 0.0);
+    if (sun_w > 0.0 && bright_zenith > 0.05) {
+        float hor_band = exp(-elev * 7.0);
+        float mie = pow(sun_cos, 5.0) * 0.14 * (0.35 + 0.65 * hor_band);
+        float corona = pow(sun_cos, 16.0) * 0.22 + pow(sun_cos, 96.0) * 0.36;
+        float disc = smoothstep(0.9986, 0.9996, sun_cos) * 0.90;
+        col = min(col + vec3(1.0, 0.95, 0.84) * ((mie + corona + disc) * sun_w), vec3(1.0));
+    }
+    if (draw_stars) {
+        float star_vis = smoothstep(0.06, 0.24, dir.y);
+        col = min(col + eval_stars(dir) * star_vis, vec3(1.0));
+    }
+    return col;
+}
+
+/* Evaluates volumetric cloud density at world position p using sky_tex as a
+   macro blueprint for coverage and tint, sculpted with 3D cumulus fBM. */
+float sample_cloud_density(vec3 p, float y_bot, float y_top, float tile_scale,
+                           float mean_lum, bool high_detail, out vec3 bp_col)
+{
+    float h = (p.y - y_bot) / max(y_top - y_bot, 0.01);
+    if (h <= 0.0 || h >= 1.0) {
+        bp_col = vec3(0.0);
+        return 0.0;
+    }
+    /* Cumulus vertical profile: flat buoyant base, billowy rounded tops. */
+    float height_profile = smoothstep(0.0, 0.16, h) * smoothstep(1.0, 0.22, h);
+
+    /* Slow steady directional wind drift (coherent across blueprint and 3D noise). */
+    vec2 drifted_xz = p.xz - vec2(0.18, 0.07) * sky.zenith_col.w;
+
+    /* Sample original sky texture as a soft macro blueprint (mip 1.0). */
+    vec2 bp_uv = drifted_xz / tile_scale;
+    bp_col = textureLod(sky_tex, bp_uv, 1.0).rgb;
+    float bp_lum = dot(bp_col, vec3(0.299, 0.587, 0.114));
+    /* Relative coverage around the level's own mean luminance so both bright
+       (Arctic/Desert) and dark (Lava/Alien) skies produce rich 3D clouds. */
+    float rel = (bp_lum - mean_lum) / max(mean_lum * 0.55, 0.12);
+    float coverage = clamp(0.48 + rel * 0.42, 0.10, 0.92);
+
+    /* 3D billowy cumulus noise remapped to [0..1] + cumulus height profile. */
+    vec3 np = vec3(drifted_xz * (6.5 / tile_scale), p.y * 0.85);
+    float raw_shape = high_detail ? cloud_fbm3(np) : (0.55 * vnoise3(np) + 0.45 * vnoise3(np * 2.05 + 7.1));
+    float billow = clamp((raw_shape - 0.24) / 0.48, 0.0, 1.0);
+    float base_d = billow * height_profile;
+    float threshold = 1.0 - coverage;
+    float d = smoothstep(threshold, threshold + 0.30, base_d);
+    return d * 1.55;
+}
+
+/* Raymarch the 3D volumetric cloud layer between [y_bot, y_top]. */
+void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
+                             float tile_scale, vec3 sun_dir, float sun_w,
+                             vec3 horizon, vec3 zenith, bool above_deck,
+                             out vec3 cloud_rgb, out float cloud_alpha, out float hit_dist)
+{
+    cloud_rgb = vec3(0.0);
+    cloud_alpha = 0.0;
+    hit_dist = 512.0;
+
+    if (abs(dir.y) < 0.0008) return;
+    float t0 = (y_bot - cam_pos.y) / dir.y;
+    float t1 = (y_top - cam_pos.y) / dir.y;
+    float t_enter = min(t0, t1);
+    float t_exit = max(t0, t1);
+    if (t_exit <= 0.05) return;
+
+    float t_start = max(t_enter, 0.05);
+    float max_march = above_deck ? 150.0 : 135.0;
+    float t_end = min(t_exit, max_march);
+    if (t_end <= t_start) return;
+
+    hit_dist = t_start;
     vec3 mean_col = textureLod(sky_tex, vec2(0.5), 10.0).rgb;
-    return clamp(mean_col + (blended - mean_col) * 1.35, vec3(0.0), vec3(1.0));
+    float mean_lum = max(dot(mean_col, vec3(0.299, 0.587, 0.114)), 0.06);
+    float bright_zenith = max(zenith.r, max(zenith.g, zenith.b));
+    float eff_sun_w = bright_zenith > 0.05 ? max(sun_w, 0.25) : max(sun_w, 0.15);
+
+    const int STEPS = 14;
+    float dt = (t_end - t_start) / float(STEPS);
+    float jitter = ign(gl_FragCoord.xy);
+    float t = t_start + dt * jitter;
+
+    float sun_cos = dot(dir, sun_dir);
+    float phase = mix(hg_phase(sun_cos, 0.58), hg_phase(sun_cos, -0.20), 0.25);
+    float silver_boost = clamp(phase * 3.8, 0.25, 2.2);
+
+    vec3 accum = vec3(0.0);
+    float transmittance = 1.0;
+
+    for (int i = 0; i < STEPS; ++i) {
+        if (transmittance < 0.025) break;
+        vec3 p = cam_pos + dir * t;
+        vec3 bp_col;
+        float d = sample_cloud_density(p, y_bot, y_top, tile_scale, mean_lum, true, bp_col);
+        if (d > 0.003) {
+            /* Two-tap directional light march toward sun for 3D self-shadowing
+               (both on cloud undersides and in valleys between cumulus tops). */
+            vec3 unused_col;
+            float d_sun = sample_cloud_density(p + sun_dir * 0.45, y_bot, y_top, tile_scale,
+                                               mean_lum, false, unused_col) * 0.65
+                        + sample_cloud_density(p + sun_dir * 1.15, y_bot, y_top, tile_scale,
+                                               mean_lum, false, unused_col) * 0.85;
+            float h = clamp((p.y - y_bot) / max(y_top - y_bot, 0.01), 0.0, 1.0);
+            float beer = exp(-d_sun * 1.9);
+            /* Powder effect brightens billowy cloud edges against the sun. */
+            float powder = 1.0 - exp(-d * 2.2);
+            float sun_energy = beer * mix(0.55, 1.0, powder) * silver_boost;
+
+            /* Derive authentic lit & shadowed cloud colors from the blueprint + level palette,
+               keeping highlights unclipped so cloud tops retain sculpted 3D relief. */
+            vec3 lit_tint = mix(bp_col, max(bp_col, horizon), 0.22);
+            vec3 shadow_tint = mix(bp_col * 0.36 + zenith * 0.14, horizon * 0.32, 0.25);
+            float top_ambient = mix(0.22, 0.88, h);
+            vec3 sun_col = bright_zenith > 0.05 ? vec3(1.0, 0.95, 0.86) : (horizon * 1.25 + vec3(0.16, 0.07, 0.03));
+            vec3 local_lit = mix(shadow_tint, lit_tint, clamp(top_ambient * 0.48 + beer * 0.52, 0.0, 1.0))
+                           + lit_tint * sun_col * (sun_energy * 0.24 * eff_sun_w);
+            /* Soft highlight shoulder prevents bright cloud tops from clipping flat. */
+            vec3 over = max(local_lit - vec3(0.80), vec3(0.0));
+            local_lit = min(local_lit, vec3(0.80)) + over / (vec3(1.0) + over * 2.5);
+
+            float step_sigma = d * dt * 0.55;
+            float step_trans = exp(-step_sigma);
+            accum += transmittance * (1.0 - step_trans) * local_lit;
+            transmittance *= step_trans;
+        }
+        t += dt;
+    }
+
+    cloud_alpha = clamp(1.0 - transmittance, 0.0, 1.0);
+    cloud_rgb = accum;
 }
 
 void main()
@@ -126,54 +299,39 @@ void main()
         float sun_w = sky.cam_up.w;
         vec3 zenith = sky.zenith_col.rgb;
         vec3 horizon = sky.horizon_col.rgb;
-        float bright_zenith = max(zenith.r, max(zenith.g, zenith.b));
-        float sun_cos = max(dot(dir, sky.sun_world.xyz), 0.0);
+
+        /* 3D cloud deck thickness centered around cloud_y. */
+        float y_bot = cloud_y - 0.5;
+        float y_top = cloud_y + 2.5;
 
         if (cam_y < cloud_y) {
-            /* Below the cloud deck: perspective ceiling plane at y = cloud_y. */
             if (dir.y > 0.0005) {
-                float t = clamp((cloud_y - cam_y) / dir.y, 0.05, 512.0);
-                vec2 hit_xz = sky.cam_cloud.xz + dir.xz * t;
-                vec3 cloud_col = sample_cloud_plane(hit_xz, tile_scale);
-                float h_fade = smoothstep(0.0, 0.055, dir.y) * exp(-t * 0.0032);
-                out_rgb = mix(horizon, cloud_col, h_fade);
-                if (sun_w > 0.0 && bright_zenith > 0.05) {
-                    float glow = pow(sun_cos, 10.0) * 0.14 * sun_w * smoothstep(0.0, 0.15, dir.y);
-                    out_rgb = min(out_rgb + vec3(1.0, 0.94, 0.82) * glow, vec3(1.0));
-                }
+                vec3 sky_bg = eval_sky_dome(dir, horizon, zenith, sky.sun_world.xyz, sun_w, draw_stars);
+                vec3 c_rgb;
+                float c_alpha, c_dist;
+                march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot, y_top, tile_scale,
+                                        sky.sun_world.xyz, sun_w, horizon, zenith, false,
+                                        c_rgb, c_alpha, c_dist);
+                vec3 composed = sky_bg * (1.0 - c_alpha) + c_rgb;
+                float h_fade = smoothstep(0.0, 0.06, dir.y) * exp(-c_dist * 0.0045);
+                out_rgb = mix(horizon, composed, h_fade);
             } else {
                 out_rgb = horizon;
             }
         } else {
-            /* Above the cloud deck (GAME.EXE 0x18610):
-               - Below horizon: sunlit 3D cloud sea floor at y = cloud_y.
-               - Above horizon: atmospheric horizon gradient (palette[255] ->
-                 palette[240]) up to the clear upper sky dome, plus stars on
-                 black-zenith levels (LAVA). */
             if (dir.y < -0.0005) {
-                float t = clamp((cloud_y - cam_y) / dir.y, 0.05, 512.0);
-                vec2 hit_xz = sky.cam_cloud.xz + dir.xz * t;
-                vec3 cloud_col = sample_cloud_plane(hit_xz, tile_scale);
-                if (sun_w > 0.0 && bright_zenith > 0.05) {
-                    /* Sunlit cloud tops seen from above. */
-                    float top_lit = 1.03 + 0.08 * sun_w * (0.4 + 0.6 * pow(sun_cos, 4.0));
-                    cloud_col = min(cloud_col * top_lit, vec3(1.0));
-                }
-                float h_fade = smoothstep(0.0, 0.055, -dir.y) * exp(-t * 0.0032);
-                out_rgb = mix(horizon, cloud_col, h_fade);
+                /* Below horizon when above clouds: volumetric 3D cloud sea over deep atmospheric base. */
+                vec3 sea_base = mix(horizon * 0.62, textureLod(sky_tex, vec2(0.5), 10.0).rgb * 0.48, 0.55);
+                vec3 c_rgb;
+                float c_alpha, c_dist;
+                march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot - 1.2, y_top - 0.6, tile_scale,
+                                        sky.sun_world.xyz, sun_w, horizon, zenith, true,
+                                        c_rgb, c_alpha, c_dist);
+                vec3 composed = sea_base * (1.0 - c_alpha) + c_rgb;
+                float h_fade = smoothstep(0.0, 0.06, -dir.y) * exp(-c_dist * 0.0045);
+                out_rgb = mix(horizon, composed, h_fade);
             } else {
-                float band_t = pow(smoothstep(0.0, 0.28, max(dir.y, 0.0)), 0.72);
-                out_rgb = mix(horizon, zenith, band_t);
-                if (sun_w > 0.0 && bright_zenith > 0.05) {
-                    float corona = pow(sun_cos, 14.0) * 0.20 + pow(sun_cos, 96.0) * 0.35;
-                    float disc = smoothstep(0.9986, 0.9996, sun_cos) * 0.85;
-                    out_rgb = min(out_rgb + vec3(1.0, 0.96, 0.86) * ((corona + disc) * sun_w),
-                                  vec3(1.0));
-                }
-                if (draw_stars) {
-                    float star_vis = smoothstep(0.06, 0.24, dir.y);
-                    out_rgb = min(out_rgb + eval_stars(dir) * star_vis, vec3(1.0));
-                }
+                out_rgb = eval_sky_dome(dir, horizon, zenith, sky.sun_world.xyz, sun_w, draw_stars);
             }
         }
 
@@ -184,7 +342,7 @@ void main()
         }
     }
 
-    color = vec4(out_rgb, 1.0);
+    color = vec4(clamp(out_rgb, vec3(0.0), vec3(1.0)), 1.0);
     normal = vec4(0.0);
     depth_out = 0.0;
     material_out = vec4(0.5, 0.5, 0.0, 1.0);

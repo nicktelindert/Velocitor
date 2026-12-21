@@ -9,7 +9,7 @@ void tv_warm_tunnels(const TvTerrain *terrain, const char *level, TvWarmup *job)
 #include "weapon.h"
 
 #define TV_TUNNEL_GAME_SECOND TV_GAME_SECOND
-enum { TV_TUNNEL_MAX_SEGMENTS = 90, TV_TUNNEL_EVENT_LIMIT = 256 };
+enum { TV_TUNNEL_MAX_SEGMENTS = 512, TV_TUNNEL_EVENT_LIMIT = 256 };
 
 typedef struct {
     TvTunnelPortals portals;

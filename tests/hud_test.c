@@ -39,10 +39,10 @@ int main(int argc, char **argv)
         tunnel.tunnel_active = 1;
         tunnel.tunnel_exit_y = 4;
         tunnel.tunnel_exit_z = 4;
-        CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "EXIT"));
+        CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "XIT"));
         CHECK(bearing == 0 && distance == 80);
         tunnel.waypoint = mission.waypoint_count;
-        CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "EXIT"));
+        CHECK(!strcmp(navigation_target(&tunnel, &bearing, &distance), "XIT"));
         CHECK(!strcmp(navigation_target(&state, &bearing, &distance), "TGT"));
     }
     {

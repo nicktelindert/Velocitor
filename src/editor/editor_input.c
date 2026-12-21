@@ -301,10 +301,21 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
                     }
                 }
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
+                if (!had_dun && ed->mission->waypoint_count >= EDITOR_MAX_WAYPOINTS) {
+                    set_status(ed, "Waypoint limit (25) reached");
+                    ed->placing_dun = 0;
+                    return 1;
+                }
                 flatten_ground_under(ed->terrain, px, pz, 2);
+                editor_mark_terrain_dirty(ed);
                 sync_terrain_gpu(ed);
                 double py = tv_terrain_height(ed->terrain, px, pz) + 2.0;
-                add_waypoint(ed->mission, 3, px, py, pz, "DUN", -1);
+                if (!add_waypoint(ed->mission, 3, px, py, pz, "DUN", -1)) {
+                    set_status(ed, "Waypoint limit (25) reached");
+                    ed->placing_dun = 0;
+                    return 1;
+                }
+                editor_mark_entities_dirty(ed);
                 push_undo(ed);
                 ed->placing_dun = 0;
                 set_status(ed, had_dun ? "Replaced previous DUN endpoint!" : "DUN endpoint placed!");
@@ -318,9 +329,14 @@ int tv_editor_handle_event(TvEditor *ed, const SDL_Event *ev)
             } else if (ed->placing_tunnel == 2 && ed->has_hit && ed->terrain) {
                 double px = ed->hit_tx + 0.5, pz = ed->hit_tz + 0.5;
                 double py = tv_terrain_height(ed->terrain, px, pz);
+                if (ed->mission && ed->mission->waypoint_count + 2 > EDITOR_MAX_WAYPOINTS) {
+                    set_status(ed, "Waypoint limit (25) reached");
+                    ed->placing_tunnel = 0;
+                    return 1;
+                }
                 if (!add_linked_tunnel(ed, ed->pending_tunnel_in[0], ed->pending_tunnel_in[1],
                                        ed->pending_tunnel_in[2], px, py, pz)) {
-                    set_status(ed, "Choose an exit 4 to 90 tiles away");
+                    set_status(ed, "Choose an exit at least 4 tiles away inside map bounds");
                     return 1;
                 }
                 editor_change_mode(ed, TV_EDITOR_MODE_TUNNEL);

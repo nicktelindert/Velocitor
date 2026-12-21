@@ -348,6 +348,10 @@ static int state_tests(void)
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 2);
     CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.raytracing_mode == 0);
     key(&f, SDLK_DOWN);
+    CHECK(f.vsync == 1);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.vsync == 0);
+    CHECK(key(&f, SDLK_RETURN) == TV_FRONT_SETTINGS && f.vsync == 1);
+    key(&f, SDLK_DOWN);
     key(&f, SDLK_RETURN);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_editable == 1 && f.controls_tab == 0);
     /* Rebind Pitch Up (row 0) from UP to I, and verify listening cancels on ESC. */
@@ -391,9 +395,9 @@ static int state_tests(void)
     CHECK(f.controls.keys[TV_ACT_PITCH_UP] == SDL_SCANCODE_UP);
     CHECK(f.controls.pad[TV_ACT_FIRE] == TV_PAD_RT);
     CHECK(f.controls.invert_pitch == 0);
-    /* ESC returns to Options on Controls row (10). */
+    /* ESC returns to Options on Controls row (11). */
     key(&f, SDLK_ESCAPE);
-    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 10);
+    CHECK(f.screen == TV_FRONT_OPTIONS && f.selection == 11);
     key(&f, SDLK_DOWN);
     key(&f, SDLK_F1);
     CHECK(f.screen == TV_FRONT_CONTROLS && f.controls_parent == TV_FRONT_OPTIONS && f.controls_editable == 0);

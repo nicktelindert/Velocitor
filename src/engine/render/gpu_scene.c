@@ -50,6 +50,7 @@ typedef struct {
     SDL_GPUTexture *gpu_texture;
     Uint32 first, count;
     int kind;
+    int has_alpha;
 } Draw;
 
 typedef struct {
@@ -208,6 +209,29 @@ void tv_gpu_scene_set_raytracing(int mode)
 int tv_gpu_scene_raytracing(void)
 {
     return render_preset.raytracing_mode;
+}
+
+int tv_gpu_scene_set_vsync(SDL_Renderer *renderer, SDL_Window *window, int enabled)
+{
+    if (!renderer) return 0;
+    SDL_GPUDevice *device = SDL_GetGPURendererDevice(renderer);
+    if (enabled) {
+        if (!SDL_SetRenderVSync(renderer, 1)) return 0;
+        if (device && window) {
+            SDL_SetGPUSwapchainParameters(device, window,
+                                          SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                          SDL_GPU_PRESENTMODE_VSYNC);
+        }
+        return 1;
+    }
+    if (!SDL_SetRenderVSync(renderer, 0)) return 0;
+    if (device && window
+        && SDL_WindowSupportsGPUPresentMode(device, window, SDL_GPU_PRESENTMODE_IMMEDIATE)) {
+        SDL_SetGPUSwapchainParameters(device, window,
+                                      SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                      SDL_GPU_PRESENTMODE_IMMEDIATE);
+    }
+    return 1;
 }
 
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface)
@@ -1104,6 +1128,8 @@ static bool configure_pipelines(TvGpuScene *scene, SDL_GPUSampleCount requested)
     pipeline.vertex_shader = vertex;
     pipeline.fragment_shader = fragment;
     pipeline.vertex_input_state = (SDL_GPUVertexInputState){&terrain_buffer, 1, terrain_attributes, SDL_arraysize(terrain_attributes)};
+    pipeline.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
+    pipeline.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     next.terrain_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &pipeline);
     {
         SDL_GPUShader *array_fragment = create_gpu_shader(scene->device,
@@ -1115,6 +1141,7 @@ static bool configure_pipelines(TvGpuScene *scene, SDL_GPUSampleCount requested)
         next.terrain_array_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &array_info);
         SDL_ReleaseGPUShader(scene->device, array_fragment);
     }
+    pipeline.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
     SDL_ReleaseGPUShader(scene->device, vertex); vertex = NULL;
     SDL_ReleaseGPUShader(scene->device, fragment); fragment = NULL;
     /* Cloud deck pipeline: draws inside the scene pass before fog with write
@@ -1179,7 +1206,11 @@ static bool configure_pipelines(TvGpuScene *scene, SDL_GPUSampleCount requested)
             .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
             .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE},
             .multisample_state = {.sample_count = msaa},
-            .depth_stencil_state = {.enable_depth_test = false, .enable_depth_write = false},
+            .depth_stencil_state = {
+                .compare_op = SDL_GPU_COMPAREOP_EQUAL,
+                .enable_depth_test = true,
+                .enable_depth_write = false
+            },
             .target_info = {sky_colors, SDL_arraysize(sky_colors), SDL_GPU_TEXTUREFORMAT_D32_FLOAT, true}
         };
         next.sky_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &sky_info);
@@ -1207,6 +1238,11 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->renderer = renderer;
     scene->device = SDL_GetGPURendererDevice(renderer);
     if (!scene->device) goto fail;
+    /* SDL's GPU renderer overrides the device default to one frame.
+       Restore two once at scene startup, as changing this drains the queue. */
+    if (!SDL_SetGPUAllowedFramesInFlight(scene->device, 2)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Cannot enable two frames in flight: %s", SDL_GetError());
+    }
     if (!configure_pipelines(scene, render_preset.msaa_samples)) goto fail;
     int anisotropy = render_preset.anisotropy;
     scene->anisotropy = anisotropy;
@@ -1813,7 +1849,15 @@ static int queue_polygon(TvGpuScene *scene, SDL_Texture *texture,
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
     if (!draw || draw->kind != kind || draw->texture != texture || draw->gpu_texture != NULL) {
         draw = &scene->draws[scene->draw_count++];
-        *draw = (Draw){texture, NULL, (Uint32)scene->vertex_count, 0, kind};
+        *draw = (Draw){texture, NULL, (Uint32)scene->vertex_count, 0, kind, 0};
+    }
+    if (!draw->has_alpha) {
+        for (size_t i = 0; i < count; ++i) {
+            if (vertices[i].color[3] < 1.f) {
+                draw->has_alpha = 1;
+                break;
+            }
+        }
     }
     for (size_t i = 1; i + 1 < count; ++i) {
         scene->vertices[scene->vertex_count++] = vertices[0];
@@ -1860,7 +1904,7 @@ int tv_gpu_scene_polygon_array(TvGpuScene *scene, SDL_GPUTexture *array_texture,
     Draw *draw = scene->draw_count ? &scene->draws[scene->draw_count - 1] : NULL;
     if (!draw || draw->kind != DRAW_POLYGON_ARRAY || draw->gpu_texture != array_texture) {
         draw = &scene->draws[scene->draw_count++];
-        *draw = (Draw){NULL, array_texture, (Uint32)scene->vertex_count, 0, DRAW_POLYGON_ARRAY};
+        *draw = (Draw){NULL, array_texture, (Uint32)scene->vertex_count, 0, DRAW_POLYGON_ARRAY, 0};
     }
     for (size_t i = 1; i + 1 < count; ++i) {
         scene->vertices[scene->vertex_count++] = vertices[0];
@@ -2028,7 +2072,7 @@ int tv_gpu_scene_clouds(TvGpuScene *scene, SDL_Texture *texture, const TvGpuTerr
     }
     scene->cloud_camera = *camera;
     scene->cloud_camera_set = 1;
-    scene->draws[scene->draw_count++] = (Draw){texture, NULL, 0, scene->cloud_vertex_count, DRAW_CLOUD};
+    scene->draws[scene->draw_count++] = (Draw){texture, NULL, 0, scene->cloud_vertex_count, DRAW_CLOUD, 1};
     return 1;
 }
 
@@ -2062,7 +2106,7 @@ static int queue_terrain_tile(TvGpuScene *scene, SDL_Texture *texture, SDL_GPUTe
         draw->count += vertices_per_tile;
     } else {
         scene->draws[scene->draw_count++] = (Draw){
-            texture, gpu_texture, (Uint32)scene->terrain_index_count, vertices_per_tile, kind
+            texture, gpu_texture, (Uint32)scene->terrain_index_count, vertices_per_tile, kind, 0
         };
     }
     for (unsigned v = 0; v < vertices_per_tile; ++v)
@@ -2212,6 +2256,41 @@ static void compute_shadow_matrix(const TvGpuHybridRt *rt, int shadow_res,
     row2[1] = -(cu[0] * lx + cu[1] * ly + cu[2] * lz) * inv_2z;
     row2[2] = -(cf[0] * lx + cf[1] * ly + cf[2] * lz) * inv_2z;
     row2[3] = 0.5f - oz * inv_2z;
+}
+
+static void draw_sky_in_pass(const TvGpuScene *scene, SDL_GPUCommandBuffer *commands,
+                             SDL_GPURenderPass *pass)
+{
+    const TvGpuSky *sk = &scene->sky;
+    int flags = (sk->star_only ? 1 : 0) | (sk->draw_stars ? 2 : 0);
+    struct {
+        float proj_size[4];
+        float cam_cloud[4];
+        float cam_right[4];
+        float cam_up[4];
+        float cam_fwd[4];
+        float sun_world[4];
+        float zenith_col[4];
+        float horizon_col[4];
+    } sky_uniforms = {
+        {scene->width / (2.0f * sk->focal), scene->height / (2.0f * sk->focal),
+         (float)scene->width, (float)scene->height},
+        {sk->camera_pos[0], sk->camera_pos[1], sk->camera_pos[2], sk->cloud_altitude},
+        {sk->right[0], sk->right[1], sk->right[2], sk->tile_scale > 0.0f ? sk->tile_scale : 20.0f},
+        {sk->up[0], sk->up[1], sk->up[2], sk->sun_weight},
+        {sk->forward[0], sk->forward[1], sk->forward[2], (float)flags},
+        {sk->sun_world[0], sk->sun_world[1], sk->sun_world[2], sk->cloud_mist},
+        {sk->zenith[0], sk->zenith[1], sk->zenith[2], scene->lighting.light_meta[3]},
+        {sk->horizon[0], sk->horizon[1], sk->horizon[2], 0.0f}
+    };
+    SDL_GPUTextureSamplerBinding sky_sample = {
+        native_texture(scene->sky_texture ? scene->sky_texture : scene->white),
+        scene->repeat_surface_sampler
+    };
+    SDL_BindGPUGraphicsPipeline(pass, scene->main_pass.sky_pipeline);
+    SDL_BindGPUFragmentSamplers(pass, 0, &sky_sample, 1);
+    SDL_PushGPUFragmentUniformData(commands, 0, &sky_uniforms, sizeof(sky_uniforms));
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 }
 
 int tv_gpu_scene_end(TvGpuScene *scene)
@@ -2369,55 +2448,26 @@ int tv_gpu_scene_end(TvGpuScene *scene)
     }
     pass = SDL_BeginGPURenderPass(commands, colors, SDL_arraysize(colors), &depth);
     if (!pass) goto done;
-    if (scene->sky_active) {
-        const TvGpuSky *sk = &scene->sky;
-        int flags = (sk->star_only ? 1 : 0) | (sk->draw_stars ? 2 : 0);
-        struct {
-            float proj_size[4];
-            float cam_cloud[4];
-            float cam_right[4];
-            float cam_up[4];
-            float cam_fwd[4];
-            float sun_world[4];
-            float zenith_col[4];
-            float horizon_col[4];
-        } sky_uniforms = {
-            {scene->width / (2.0f * sk->focal), scene->height / (2.0f * sk->focal),
-             (float)scene->width, (float)scene->height},
-            {sk->camera_pos[0], sk->camera_pos[1], sk->camera_pos[2], sk->cloud_altitude},
-            {sk->right[0], sk->right[1], sk->right[2], sk->tile_scale > 0.0f ? sk->tile_scale : 20.0f},
-            {sk->up[0], sk->up[1], sk->up[2], sk->sun_weight},
-            {sk->forward[0], sk->forward[1], sk->forward[2], (float)flags},
-            {sk->sun_world[0], sk->sun_world[1], sk->sun_world[2], sk->cloud_mist},
-            {sk->zenith[0], sk->zenith[1], sk->zenith[2], 0.0f},
-            {sk->horizon[0], sk->horizon[1], sk->horizon[2], 0.0f}
-        };
-        SDL_GPUTextureSamplerBinding sky_sample = {
-            native_texture(scene->sky_texture ? scene->sky_texture : scene->white),
-            scene->repeat_surface_sampler
-        };
-        SDL_BindGPUGraphicsPipeline(pass, scene->main_pass.sky_pipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0, &sky_sample, 1);
-        SDL_PushGPUFragmentUniformData(commands, 0, &sky_uniforms, sizeof(sky_uniforms));
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-    }
+    int sky_pending = scene->sky_active;
     SDL_GPUTexture *shadow_tex = run_shadow ? scene->shadow_depth : native_texture(scene->white);
     int bound_kind = -1, bound_opaque = 0;
     for (size_t i = 0; i < scene->draw_count; ++i) {
         const Draw *draw = &scene->draws[i];
         if (draw->kind == DRAW_PARTICLE || draw->kind == DRAW_SHADOW_ONLY) continue;
+        int is_blended = (draw->kind == DRAW_CLOUD);
         int opaque = 0;
-        if (run_rt && draw->kind == DRAW_POLYGON) {
-            SDL_BlendMode mode;
-            if (SDL_GetTextureBlendMode(draw->texture, &mode) && mode == SDL_BLENDMODE_NONE) {
-                opaque = 1;
-                for (Uint32 j = 0; j < draw->count; ++j) {
-                    if (scene->vertices[draw->first + j].color[3] < 1.f) {
-                        opaque = 0;
-                        break;
-                    }
-                }
-            }
+        if (draw->kind == DRAW_POLYGON) {
+            SDL_BlendMode mode = SDL_BLENDMODE_BLEND;
+            int no_blend = SDL_GetTextureBlendMode(draw->texture, &mode) && mode == SDL_BLENDMODE_NONE;
+            is_blended = !no_blend || draw->has_alpha;
+            if (run_rt && no_blend && !draw->has_alpha) opaque = 1;
+        }
+        /* Draw sky with depth EQUAL 0.0 right before the first blended draw or
+           cloud deck so opaque terrain and models reject occluded sky pixels. */
+        if (sky_pending && is_blended) {
+            draw_sky_in_pass(scene, commands, pass);
+            sky_pending = 0;
+            bound_kind = -1;
         }
         if (bound_kind != draw->kind || bound_opaque != opaque) {
             bound_opaque = opaque;
@@ -2503,6 +2553,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         else
             SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
     }
+    if (sky_pending) draw_sky_in_pass(scene, commands, pass);
     SDL_EndGPURenderPass(pass);
     if (scene->ao_focal > 0) {
         float projection[4] = {scene->width / (2 * scene->ao_focal),

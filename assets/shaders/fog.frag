@@ -48,7 +48,10 @@ void main()
         if (sky_fog_scale > 0.001) {
             float distance = depth > 0.0 ? min(length(view) * (0.001 / depth), color_distance.w)
                                         : color_distance.w * sky_fog_scale;
-            float step_length = distance / 32.0;
+            int steps = depth > 0.0
+                ? clamp(int(ceil(distance * 0.65)), 8, 32)
+                : clamp(int(ceil(distance * 0.35)), 8, 16);
+            float step_length = distance / float(steps);
             float cosine = dot(world_ray, sun.xyz);
             const float g = 0.35;
             float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosine, 1.5);
@@ -56,6 +59,7 @@ void main()
             vec3 scattering = vec3(0.0);
             float transmittance = 1.0;
             for (int i = 0; i < 32; ++i) {
+                if (i >= steps || transmittance < 0.005) break;
                 vec3 point = camera_density.xyz + world_ray * ((float(i) + 0.5) * step_length);
                 float extinction = density(point);
                 float segment = exp(-extinction * step_length);

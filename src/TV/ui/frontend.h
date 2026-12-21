@@ -76,6 +76,8 @@ typedef struct {
     int filter_msaa, filter_anisotropy;
     /* Optional hybrid raytracing: 0 = Off, 1 = Medium, 2 = High. */
     int raytracing_mode;
+    /* VSync: 1 = On (Mailbox with FIFO fallback), 0 = Off (Immediate). */
+    int vsync;
     /* Optional AI texture quality: 0 = Original (64x64), 1 = High (256x256),
        2 = Ultra (512x512, 2-pass AI downsampled from 1024x1024). */
     int texture_mode;
