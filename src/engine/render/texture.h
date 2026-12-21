@@ -34,11 +34,13 @@ int tv_raytracing_mode_load(void);
 void tv_resolution_load(int *width, int *height);
 /* Outdoor terrain & object draw distance in tiles (8/10/16/24/32, default 10). */
 int tv_draw_distance_load(void);
+/* VSync setting: 1 = On (Mailbox with automatic FIFO fallback), 0 = Off. */
+int tv_vsync_load(void);
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
                              int filter_msaa, int filter_anisotropy,
                              int raytracing_mode,
                              int resolution_width, int resolution_height,
-                             int draw_distance);
+                             int draw_distance, int vsync);
 int tv_texture_start(void);
 SDL_Texture *tv_texture_indexed(SDL_Renderer *renderer, const unsigned char *source, int width, int height,
                                 const unsigned char palette[768], int masked, int mips);

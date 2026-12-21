@@ -211,6 +211,29 @@ int tv_gpu_scene_raytracing(void)
     return render_preset.raytracing_mode;
 }
 
+int tv_gpu_scene_set_vsync(SDL_Renderer *renderer, SDL_Window *window, int enabled)
+{
+    if (!renderer) return 0;
+    SDL_GPUDevice *device = SDL_GetGPURendererDevice(renderer);
+    if (enabled) {
+        if (!SDL_SetRenderVSync(renderer, 1)) return 0;
+        if (device && window) {
+            SDL_SetGPUSwapchainParameters(device, window,
+                                          SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                          SDL_GPU_PRESENTMODE_VSYNC);
+        }
+        return 1;
+    }
+    if (!SDL_SetRenderVSync(renderer, 0)) return 0;
+    if (device && window
+        && SDL_WindowSupportsGPUPresentMode(device, window, SDL_GPU_PRESENTMODE_IMMEDIATE)) {
+        SDL_SetGPUSwapchainParameters(device, window,
+                                      SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                      SDL_GPU_PRESENTMODE_IMMEDIATE);
+    }
+    return 1;
+}
+
 SDL_Texture *tv_gpu_texture_from_surface(SDL_Renderer *renderer, SDL_Surface *surface)
 {
     TvGpuScene *scene = tv_gpu_scene_get(renderer);

@@ -193,14 +193,14 @@ static void remove_ai_leftovers(void)
 static int read_setting_line(char option[32], unsigned line)
 {
     char *path = state.directory ? join_path(state.directory, TEXTURE_SETTING) : NULL;
-    char rows[8][32] = {{0}};
+    char rows[10][32] = {{0}};
     FILE *file;
     unsigned count = 0;
     int legacy = 0;
     if (!path) return 0;
     file = fopen(path, "rb");
     if (file) {
-        while (count < 8 && fgets(rows[count], sizeof(rows[0]), file)) ++count;
+        while (count < 10 && fgets(rows[count], sizeof(rows[0]), file)) ++count;
         fclose(file);
     }
     free(path);
@@ -334,17 +334,29 @@ int tv_draw_distance_load(void)
     return dist;
 }
 
+/* Persisted VSync setting: 1 = On (default), 0 = Off. */
+int tv_vsync_load(void)
+{
+    char option[32];
+    int vsync = 1;
+    if (!read_setting_line(option, 8)) return vsync;
+    if (!strcmp(option, "off\n") || !strcmp(option, "0\n")) vsync = 0;
+    else if (!strcmp(option, "on\n") || !strcmp(option, "1\n") || !strcmp(option, "\n")) vsync = 1;
+    else fprintf(stderr, "Invalid vsync setting in %s\n", TEXTURE_SETTING);
+    return vsync;
+}
+
 int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
                              int filter_msaa, int filter_anisotropy,
                              int raytracing_mode,
                              int resolution_width, int resolution_height,
-                             int draw_distance)
+                             int draw_distance, int vsync)
 {
     /* Without an initialised texture directory there is nothing to persist;
        the session keeps the modes. */
     static const char *const tex_names[3] = {"original", "high", "ultra"};
     static const char *const rt_names[3] = {"off", "medium", "high"};
-    char res_buf[32], value[224];
+    char res_buf[32], value[256];
     if (!state.directory) return 1;
     if (texture_mode < 0 || texture_mode > 2) texture_mode = 0;
     if (raytracing_mode < 0 || raytracing_mode > 2) raytracing_mode = 0;
@@ -356,13 +368,14 @@ int tv_texture_settings_save(int ui_mode, int hud_mode, int texture_mode,
     if (draw_distance != 8 && draw_distance != 10 && draw_distance != 16
         && draw_distance != 24 && draw_distance != 32)
         draw_distance = 10;
-    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n",
+    snprintf(value, sizeof(value), "%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n%s\n",
              ui_mode ? "stretch" : "original",
              hud_mode ? "wide" : "classic",
              tex_names[texture_mode],
              filter_msaa, filter_anisotropy,
              rt_names[raytracing_mode],
-             res_buf, draw_distance);
+             res_buf, draw_distance,
+             vsync ? "on" : "off");
     return save_setting(TEXTURE_SETTING, value);
 }
 
