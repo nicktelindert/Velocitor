@@ -20,6 +20,11 @@ The engine reuses parts of the core game renderer to draw the heightmap. In norm
   - Disable toroidal wrap-around in editor camera clamping, overlay markers, and terrain raycasting so creators always see true map boundaries and never accidentally paint or place entities across a wrapped seam.
 - **Gameplay / Playtest parity:** Terrain renders seamlessly across map edges. Custom episodes and **Playtest** allow one map width in each direction from START (a 512×512 tile area). Crossing the outer boundary turns the ship back and shows `MISSION BOUNDARY`. Save loads and tunnel exits use the copy nearest START. Original campaign flight remains unrestricted.
 
+### VFS Path & Case Normalization
+- **Canonical internal form:** Internally, normalize all virtual asset paths to forward slashes (`/`) and uppercase DOS 8.3 filenames before VFS lookups, deduplication, or hashing.
+- **Archive export mapping:** Translate canonical internal paths to the expected `.POD` directory layout (`ART\`, `DATA\`, `LEVELS\`) during export in `editor_pod_io`.
+- **Custom art slot mapping & collisions:** Map working-set names (`CUSTxx.RAW`) to `ART\L<slot>C<xx>.RAW` when `slot > 1`. When saving in `Add to Existing` mode, verify that generated slot-prefixed names do not collide with existing entries in the target `.pod` archive.
+
 ---
 
 ## 2. Target Module Layout (Refactoring `editor.c`)
@@ -27,20 +32,31 @@ The current `editor.c` proof-of-concept mixes UI, input, procedural generation, 
 
 | Module | Responsibility | Notes on Current `editor.c` Extraction |
 | :--- | :--- | :--- |
-| `editor_core` | State, mode switching, undo/redo history, action queue (`TV_EDITOR_*`) | Replace raw `TerrainSnapshot` array handling with clean snapshot helpers |
+| `editor_core` | Single source of truth for state, mode switching, undo/redo snapshots, `loaded_mod_index`/`loaded_slot` ownership, dirty-flags, playtest data handoff, and action queue (`TV_EDITOR_*`) | Replace raw `TerrainSnapshot` array handling with clean snapshot helpers |
 | `editor_input` | SDL3 event translation, quarter-turn camera controls, bounded raycasting, brush strokes | Decouple `nk_window_is_any_hovered` / input gating from sculpting math |
 | `editor_terrain` | Theme presets, `periodic_fbm` generator, auto-tiling, plateau flattening, terrain guardrails | Isolate `assign_theme_textures`, `stamp_themed_structures`, and theme classification |
 | `editor_entities` | Object placement/removal, mission route generation, waypoint/DUN/tunnel linking | Keep `TvMission` & `TvObjects` mutations behind explicit helpers |
 | `editor_tunnels` | Tunnel anchor/segment graph (`pinned` vs `interpolated`), cave state, closure validation | Isolate `.TDF`/`.TNL` generation and exit-guardrail checks |
-| `editor_pod_io` | `.POD` v1 writer, `.VOX`/`.LVL`/`.DEF`/`.NAV`/`.TDF` serialization, slot append/overwrite | Isolate `write_episode_pod`, `build_empty_tunnel_files`, `find_def_objects_offset` |
+| `editor_pod_io` | `.POD` v1 writer, `.VOX`/`.LVL`/`.DEF`/`.NAV`/`.TDF` serialization, slot append/overwrite, atomic staging writes | Isolate `write_episode_pod`, `build_empty_tunnel_files`, `find_def_objects_offset` |
 | `editor_tex_flow` | `.PNG`/`.BMP` import, palette quantization, custom texture naming, cache requests | Replace ad-hoc `rebuild_tex_previews` & `TV_EDITOR_REBUILD_ATLAS` coupling |
 | `editor_ui` | Nuklear panels (`Terrain`, `Texture`, `Entity`, `Mission`, `Episode`, `Load`, `Tunnel`) | Read-only view over editor state + emitted actions |
+
+### State Ownership, Dirty-Flags & Playtest Data Contract
+- **Read-only UI boundary:** `editor_ui` reads a read-only view of editor state and emits `TV_EDITOR_*` actions. Mutations to `TvMission`, `TvObjects`, terrain buffers, or tunnel graphs are executed strictly through `editor_core` and domain helpers.
+- **Domain dirty-flags:** Track unsaved/rebuild state independently via `terrain_dirty`, `entities_dirty`, `tunnels_dirty`, `textures_dirty`, and `episode_meta_dirty` to avoid unnecessary atlas rebuilds or full saves.
+- **Snapshot & mod ownership (`editor_core`):** `editor_core` owns the undo/redo snapshot helpers, `loaded_mod_index`, and `loaded_slot`, and resets or transfers them explicitly when switching between `New Episode`, `Add to Existing`, and `Load`.
+- **Playtest data handoff:** When entering **Playtest**, `editor_core` provides the active session data snapshot so runtime playtest mutations do not pollute the editor undo/redo stack. Returning to the editor restores the active sub-mode (`Terrain` or `Tunnel`); existing playtest cleanup handles temporary runtime entities and projectiles.
 
 ---
 
 ## 3. Editor Tabs & Detailed Functional Specification
 
 The editor uses a Nuklear immediate-mode panel over SDL3 (`TvNkSdl3`), active exclusively in Editor mode, plus persistent bottom/header actions (`Undo (Ctrl+Z)`, `Redo (Ctrl+Y)`, `Playtest`, `Exit Editor`, and the live tile/height/status readout).
+
+### Limits, Validation & Atomic Saves
+- **Waypoint & target limit:** Maximum **25 waypoints** per mission route. Because mission targets are registered as waypoints, this caps targets simultaneously. When at 25 waypoints, reject new additions with a clear status message (do not silently drop or truncate existing entries).
+- **Tunnel size limit:** No separate hard cap on tunnel count or length beyond the natural bounds of the 256×256 terrain grid.
+- **Atomic `.POD` & manifest writes:** Write updated `.pod` archives and manifests via temporary staging files and atomic rename where supported. On any write or serialization failure, leave the previous valid `.pod` intact and surface an error status.
 
 ### Xbox controller
 
@@ -85,7 +101,7 @@ In **Episode → New Episode**, move the cursor over the title, filename, briefi
 
 ### Tab 3: `Entity`
 - **Category Filters:** `All`, `Targets`, `Powerup`, `Enemies`, and `Props`.
-- **Options:** `Auto-target (Targets only)` checkbox (automatically registers newly placed targets as mission waypoints).
+- **Options:** `Auto-target (Targets only)` checkbox (automatically registers newly placed targets as mission waypoints, subject to the 25-waypoint limit).
 - **Actions:** `Undo Entity` (removes last placed object and updates mission references) and `Clear Entities` (resets objects and waypoints to `START`).
 - **Object Browser with Thumbnails:** Renders visual thumbnails alongside each entity entry (`[TGT]`, `[ENM]`, `[PWR]`, `[PRP]`) so creators see what they are placing. Filters out internal/unsupported entries (`JUMP-PNT.BIN`, `CUBE.BIN`, bosses handled separately).
 - **Placement Controls:** **Left-click** on map to place; **Right-click** on map to remove nearest entity.
@@ -99,19 +115,33 @@ In **Episode → New Episode**, move the cursor over the title, filename, briefi
   - The generator levels target pads after placing scenery and saves object and waypoint heights from the finished terrain.
 - **Marker Placement:** `Spawn` (sets camera position as `START`), `+ Nav` (checkpoint), `Add DUN` / `Cancel DUN` (unique mission endpoint kept at the end of the route), and `+ Tunnel` / `Cancel` (2-step placement: Entrance -> Exit).
 - **Placed Objects List:** Lists placed entities; clicking an entry promotes it to a mission target (`[T]`).
-- **Mission Route List:** Ordered waypoint list (`[START]`, `[TARGET #id]`, `[TUN-IN]`, `[TUN-OUT]`, `[NAV]`, `[DUN]`, `[BOSS]`); clicking an entry removes it.
+- **Mission Route List:** Ordered waypoint list (`[START]`, `[TARGET #id]`, `[TUN-IN]`, `[TUN-OUT]`, `[NAV]`, `[DUN]`, `[BOSS]`); clicking an entry removes it. Maximum 25 entries.
 
 ### Tab 5: `Tunnel` (Tunnel & Cave Editor Mode)
 - **Activation:**
   - Automatically entered when the user manually places a matching **Tunnel Exit** (`TUNNEL OUT`).
   - Not automatically entered after procedural generation; accessible anytime a complete tunnel exists via the `Tunnel` tab or the **bottom-right Terrain / Tunnel Mode toggle**.
-- **Transparent Terrain & Picking:** Terrain renders semi-transparently (still non-wrapping). Raycasts ignore the terrain and pick exclusively against tunnel nodes, segments, cave walls/floors, and subterranean entities.
+- **Top-Down View & Picking:** Uses a top-down viewport with semi-transparent, non-wrapping terrain. Raycasts ignore the terrain and pick exclusively against tunnel elements/segments, pinned/interpolated nodes, cave chambers, obstacles, and subterranean entities.
 - **Anchor-Based Editing & Controls:**
   - Repeating baseline tunnel element matched to the active theme links `TUNNEL IN` to `TUNNEL OUT` immediately.
   - **`pinned` nodes** (endpoints, cave portals, and user-dropped nodes) stay fixed; **`interpolated` nodes** recompute by adding/removing discrete segments to match distance (never stretching meshes).
   - Grid-snapped dragging (1 tunnel element per step) in both XZ and vertical Y.
-- **Theme Guardrails:** Clamps slope, turn angles, and cross-sections to theme limits. Applies coherent **texture groups** from reference levels so faces never mix incompatible textures.
-- **Cave Editing (when supported by theme):** Placing a cave auto-connects to the nearest tunnel path by distance. Creators can edit cave walls/floor (using theme texture groups) and place subterranean entities inside chamber bounds.
+- **Theme-Matched Texture Groups (Whole-Element Application):**
+  - Instead of painting individual faces manually, the `Tunnel` tab exposes **theme-valid texture groups** curated from reference levels. Each group bundles a matching set of textures for the **entire tunnel element** (floor, walls, and ceiling) so incompatible textures are never mixed.
+  - **Top-down painting:** Selecting a texture group lets creators apply it directly in the top-down view:
+    - **Left-click** on a tunnel element (or drag across segments) to assign the active texture group to those elements.
+    - **Apply to Entire Tunnel** button to restyle all segments in the active tunnel chain at once.
+    - Group previews reflect the active theme and filter out groups belonging to other planet themes.
+- **Tunnel Obstacles:**
+  - The `Tunnel` tab includes a theme-filtered **Obstacle Palette** (e.g., pillars, gates, barriers, or rock/strut formations supported by the active theme's `.TNL`/`.LVL` geometry).
+  - **Left-click** inside a tunnel segment or cave chamber in top-down view to place an obstacle snapped to that segment's bounds and orientation; **Right-click** removes the nearest obstacle.
+  - Obstacles remain confined to the inner cross-section of their host segment/chamber and move or remove cleanly if the underlying segment is reshaped or deleted.
+- **Free Enemy Placement in Tunnels:**
+  - Creators can place theme-matched enemies **freely anywhere inside tunnel segments and cave chambers** using the top-down view (not locked to waypoints or chamber centers).
+  - Placement clamps the entity's XZ position inside the segment/chamber wall bounds and defaults Y to a navigable clearance height inside that element (adjustable with vertical drag where needed).
+  - **Right-click** removes the nearest subterranean enemy or obstacle.
+- **Theme Guardrails:** Clamps slope, turn angles, and cross-sections to theme limits.
+- **Cave Editing (when supported by theme):** Placing a cave auto-connects to the nearest tunnel path by distance. Creators can apply theme texture groups to cave walls/floor and place obstacles or subterranean enemies inside chamber bounds.
 - **Exit Guardrail (Mandatory):** Switching back to Terrain Mode is **blocked** unless:
   1. Every tunnel chain continuously links `TUNNEL IN` to `TUNNEL OUT` with no detached/open segments.
   2. Every cave has `walls_closed == true` and all portals are snapped cleanly.
@@ -195,3 +225,20 @@ custom.pod
     ├── LEVEL1-<slot>.TEX
     ├── LEVEL1-<slot>.TDF
     └── L<slot>T<n>.LVL
+```
+
+---
+## 7. Testing Strategy (Per-Module Split)
+Replace the single monolithic editor test with focused test suites aligned with the module layout in Section 2 so regressions map directly to the responsible module:
+
+| Test Suite | Target Module | Primary Verification Focus |
+| :--- | :--- | :--- |
+| `editor_core_test` | `editor_core` | Undo/redo snapshots, dirty-flags per domain, mode switching, `loaded_mod_index`/`loaded_slot` lifecycle, playtest snapshot isolation |
+| `editor_input_test` | `editor_input` | Quarter-turn camera mapping, non-wrapping `[0..255]` bounds clamping, raycast gating vs. UI hover |
+| `editor_terrain_test` | `editor_terrain` | Theme presets, `Alien` structural vs. natural pattern guardrails, brush startup defaults (`1`/`1`), plateau flattening |
+| `editor_entities_test` | `editor_entities` | Entity placement/removal, 25-waypoint/target cap enforcement, mission route ordering, `Generate Mission` invariants |
+| `editor_tunnels_test` | `editor_tunnels` | `pinned` vs. `interpolated` node recomputation, cave portal snapping, exit-guardrail blocking on open segments/walls |
+| `editor_pod_io_test` | `editor_pod_io` | Round-trip `.POD`/`.LVL`/`.DEF`/`.NAV`/`.TDF` serialization, VFS path/case normalization, atomic staging writes & rollback, slot append without overwriting narrative |
+| `editor_tex_flow_test` | `editor_tex_flow` | `.PNG`/`.BMP` quantization, `CUSTxx.RAW` -> `ART\L<slot>C<xx>.RAW` mapping, collision checks in `Add to Existing` |
+| `editor_ui_test` | `editor_ui` | Read-only view contract, emitted `TV_EDITOR_*` actions, narrative-locking state, conditional bottom-right Tunnel toggle |
+| `editor_tunnels_test` | `editor_tunnels` | `pinned` vs. `interpolated` node recomputation, whole-element theme texture-group assignment, tunnel obstacle placement/removal, free enemy placement clamping inside tunnel cave bounds, cave portal snapping, exit-guardrail blocking on open segments/walls |

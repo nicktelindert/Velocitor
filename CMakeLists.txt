@@ -352,11 +352,26 @@ foreach(target flight_test gpu_scene_test cinematic_test fighter_test tank_test
     target_include_directories(${target} PRIVATE ${TV_INCLUDE_DIRS})
 endforeach()
 
-add_executable(editor_test tests/editor_test.c src/editor/nk_sdl3.c ${TV_EDITOR_SOURCES}
+add_library(tveditor_test_lib STATIC src/editor/nk_sdl3.c ${TV_EDITOR_SOURCES}
     src/TV/gameplay/route.c src/TV/gameplay/transition.c src/TV/gameplay/fighter.c
     src/TV/gameplay/tunnel_flight.c src/TV/render/model_render.c)
-target_include_directories(editor_test PRIVATE src/editor)
-target_link_libraries(editor_test PRIVATE tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
-add_test(NAME editor_test COMMAND editor_test)
-set_tests_properties(editor_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+target_include_directories(tveditor_test_lib PUBLIC src/editor)
+target_link_libraries(tveditor_test_lib PUBLIC tvgame tvtexture PkgConfig::SDL3 PNG::PNG ${TV_LIBM})
+
+set(TV_EDITOR_TESTS
+    editor_core_test
+    editor_input_test
+    editor_terrain_test
+    editor_entities_test
+    editor_tunnels_test
+    editor_pod_io_test
+    editor_tex_flow_test
+    editor_ui_test
+)
+foreach(ed_test IN LISTS TV_EDITOR_TESTS)
+    add_executable(${ed_test} tests/${ed_test}.c)
+    target_link_libraries(${ed_test} PRIVATE tveditor_test_lib)
+    add_test(NAME ${ed_test} COMMAND ${ed_test})
+    set_tests_properties(${ed_test} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
+endforeach()

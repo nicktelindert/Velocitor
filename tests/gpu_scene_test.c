@@ -57,6 +57,19 @@ static int quad(SDL_Renderer *renderer, const TvFlightCamera *camera,
     return 1;
 }
 
+static int check_frames_in_flight(SDL_Renderer *renderer, TvFlightCamera camera)
+{
+    /* A readback waits for the GPU, so only check pixels after several presents. */
+    for (int frame = 0; frame < 6; ++frame) {
+        CHECK(begin(renderer, &camera));
+        CHECK(quad(renderer, &camera, NULL, 2, 2, frame % 2 ? green : red));
+        CHECK(tv_gpu_scene_end(camera.gpu));
+        if (frame == 5) CHECK(pixel(renderer, 128, 96, green));
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    return 1;
+}
+
 static int check_depth(SDL_Renderer *renderer, TvFlightCamera camera)
 {
     unsigned char first[256 * 192 * 4], second[sizeof(first)];
@@ -1391,7 +1404,8 @@ int main(void)
     TvFlightCamera rotated = camera;
     rotated.x = 255.9; rotated.y = 2; rotated.z = .05;
     rotated.yaw = .7; rotated.pitch = -.23; rotated.roll = .4;
-    ok = check_depth(renderer, camera)
+    ok = check_frames_in_flight(renderer, camera)
+        && check_depth(renderer, camera)
         && check_perspective(renderer, camera, strip)
         && check_mask(renderer, camera, masked) && check_portal(renderer, camera)
         && check_clipping(renderer, camera) && check_composition(renderer, camera)

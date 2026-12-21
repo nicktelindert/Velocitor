@@ -1101,6 +1101,7 @@ load_level:
     front.filter_anisotropy = tv_flight_view_filter_anisotropy();
     front.raytracing_mode = tv_flight_view_raytracing();
     front.draw_distance = tv_flight_draw_distance();
+    front.vsync = tv_vsync_load();
     tv_resolution_load(&front.resolution_width, &front.resolution_height);
     if (controls_dir[0]) tv_controls_load(controls_dir, &front.controls);
     front.desktop_width = desktop_width;
@@ -1118,7 +1119,11 @@ load_level:
             front.raytracing_mode = rt;
             tv_flight_view_set_raytracing(rt);
         }
+        mode = SDL_getenv("TV_VSYNC");
+        if (mode && *mode) front.vsync = !strcmp(mode, "on") || !strcmp(mode, "1");
     }
+    if (!check_performance)
+        tv_gpu_scene_set_vsync(renderer, window, front.vsync);
     if (!SDL_GetCurrentRenderOutputSize(renderer, &camera.width, &camera.height)) {
         fprintf(stderr, "Cannot read drawable size: %s\n", SDL_GetError()); goto done;
     }
@@ -2454,6 +2459,7 @@ run_loop:
                 int was_msaa = front.filter_msaa;
                 int was_anisotropy = front.filter_anisotropy;
                 int was_rt = front.raytracing_mode;
+                int was_vsync = front.vsync;
                 TvControlBindings was_controls = front.controls;
                 TvFrontendScreen was_screen = front.screen;
                 TvFrontendAction action;
@@ -2560,13 +2566,14 @@ run_loop:
                         || front.resolution_height != was_res_h
                         || front.filter_msaa != was_msaa
                         || front.filter_anisotropy != was_anisotropy
-                        || front.raytracing_mode != was_rt) {
+                        || front.raytracing_mode != was_rt
+                        || front.vsync != was_vsync) {
                         if (!tv_texture_settings_save(front.ui_mode, front.hud_mode,
                                                  front.texture_mode, front.filter_msaa,
                                                  front.filter_anisotropy,
                                                  front.raytracing_mode,
                                                  front.resolution_width, front.resolution_height,
-                                                 front.draw_distance)) {
+                                                 front.draw_distance, front.vsync)) {
                             front.texture_mode = was_texture;
                             front.ui_mode = was_ui;
                             front.hud_mode = was_hud;
@@ -2576,6 +2583,7 @@ run_loop:
                             front.filter_msaa = was_msaa;
                             front.filter_anisotropy = was_anisotropy;
                             front.raytracing_mode = was_rt;
+                            front.vsync = was_vsync;
                             if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Render setting unavailable",
                                 "Could not change the default render mode. The previous setting is still active.\n"
                                 "See the application log for details.", window)) goto done;
@@ -2583,6 +2591,8 @@ run_loop:
                         tv_flight_view_set_filter(front.filter_msaa, front.filter_anisotropy);
                         tv_flight_view_set_raytracing(front.raytracing_mode);
                         tv_flight_set_draw_distance(front.draw_distance);
+                        if (front.vsync != was_vsync)
+                            tv_gpu_scene_set_vsync(renderer, window, front.vsync);
                     }
                     if (front.texture_mode != was_texture) SDL_SetAtomicInt(&warm.cancel, 1);
                     if (front.texture_mode != was_texture && atlas) {

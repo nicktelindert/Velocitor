@@ -109,6 +109,8 @@ void tv_gpu_scene_preset(int msaa_samples, int anisotropy);
 /* Session hybrid raytracing quality preset: 0 = Off, 1 = Medium, 2 = High. */
 void tv_gpu_scene_set_raytracing(int mode);
 int tv_gpu_scene_raytracing(void);
+/* Applies VSync On (FIFO / display refresh rate) or Off (IMMEDIATE). */
+int tv_gpu_scene_set_vsync(SDL_Renderer *renderer, SDL_Window *window, int enabled);
 TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer);
 TvGpuScene *tv_gpu_scene_get(SDL_Renderer *renderer);
 void cleanup_scene(TvGpuScene *scene, SDL_GPUShader *vertex, SDL_GPUShader *fragment, SDL_GPUDevice *device);

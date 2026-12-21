@@ -212,7 +212,7 @@ void tv_frontend_init(TvFrontend *f, const TvObjects *objects)
         .resolution_width = 0, .resolution_height = 0,
         .draw_distance = TV_FLIGHT_TERRAIN_RADIUS,
         .ui_mode = 0, .hud_mode = 1, .filter_msaa = 8, .filter_anisotropy = 0,
-        .raytracing_mode = 0, .last_save_slot = -1, .score_rank = -1};
+        .raytracing_mode = 0, .vsync = 1, .last_save_slot = -1, .score_rank = -1};
     tv_controls_defaults(&f->controls);
     tv_scores_default(&f->scores);
     load_version(f);
@@ -378,7 +378,7 @@ static int item_count(const TvFrontend *f)
     case TV_FRONT_LEVELS: return f->test_campaign ? 4 : 0;
     /* The options grew by the two native-resolution filter lines (bug list
        3): MSAA and anisotropic filtering. */
-    case TV_FRONT_OPTIONS: return 11;
+    case TV_FRONT_OPTIONS: return 12;
     case TV_FRONT_CONTROLS:
         if (!f->controls_editable) return 0;
         return (f->controls_tab ? TV_PAD_ACTION_COUNT : TV_ACT_COUNT) + 2;
@@ -635,7 +635,9 @@ static TvFrontendAction choose(TvFrontend *f)
                 : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2;
         else if (f->selection == 9)  /* Hybrid raytracing: Off, Medium, High. */
             f->raytracing_mode = (f->raytracing_mode + 1) % 3;
-        else if (f->selection == 10) {
+        else if (f->selection == 10)  /* VSync: On (Mailbox/FIFO) or Off. */
+            f->vsync = !f->vsync;
+        else if (f->selection == 11) {
             open_controls_editor(f);
             return TV_FRONT_NONE;
         }
@@ -929,6 +931,7 @@ TvFrontendAction tv_frontend_event(TvFrontend *f, const SDL_Event *e, int w, int
                 ? (f->filter_anisotropy <= 0 ? 16 : f->filter_anisotropy <= 2 ? 0 : f->filter_anisotropy / 2)
                 : (f->filter_anisotropy >= 16 ? 0 : f->filter_anisotropy ? f->filter_anisotropy * 2 : 2);
         else if (f->selection == 9) f->raytracing_mode = (f->raytracing_mode + (dir < 0 ? 2 : 1)) % 3;
+        else if (f->selection == 10) f->vsync = !f->vsync;
         else return TV_FRONT_NONE;
         return TV_FRONT_SETTINGS;
     } else if (f->screen == TV_FRONT_CONTROLS && f->controls_editable

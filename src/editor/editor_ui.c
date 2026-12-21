@@ -120,11 +120,7 @@ static void terrain_panel(TvEditor *ed, struct nk_context *ctx)
         nk_layout_row_dynamic(ctx, 20, 1);
         nk_label_colored(ctx, msg, NK_TEXT_LEFT, nk_rgb(255, 200, 70));
         nk_layout_row_dynamic(ctx, 24, 2);
-        if (nk_button_label(ctx, "Confirm")) {
-            ed->theme_index = ed->confirm_theme_index;
-            ed->confirm_theme_index = -1;
-            ed->pending_action = TV_EDITOR_SWITCH_THEME;
-        }
+        if (nk_button_label(ctx, "Confirm")) editor_request_theme_switch(ed, ed->confirm_theme_index);
         if (nk_button_label(ctx, "Cancel")) ed->confirm_theme_index = -1;
     }
     nk_layout_row_dynamic(ctx, 24, 2);
@@ -372,7 +368,10 @@ static void episode_field(TvEditor *ed, struct nk_context *ctx, const char *name
             ed->pad_pan_x = ed->pad_pan_y = ed->pad_height = 0;
         }
     }
+    char before[512];
+    SDL_strlcpy(before, text, sizeof(before));
     nk_edit_string_zero_terminated(ctx, flags, text, capacity, filter);
+    if (strcmp(before, text) != 0) editor_mark_episode_meta_dirty(ed);
 }
 
 static void episode_panel(TvEditor *ed, struct nk_context *ctx)
@@ -385,6 +384,7 @@ static void episode_panel(TvEditor *ed, struct nk_context *ctx)
         nk_layout_row_dynamic(ctx, 26, 1);
         if (nk_button_label(ctx, save_lbl)) {
             if (write_episode_pod(ed, loaded->path, loaded, ed->loaded_slot)) {
+                editor_clear_dirty(ed);
                 refresh_existing_mods(ed);
                 set_status(ed, "Updated loaded level!");
             } else {
@@ -393,12 +393,9 @@ static void episode_panel(TvEditor *ed, struct nk_context *ctx)
         }
     }
     nk_layout_row_dynamic(ctx, 24, 2);
-    if (nk_option_label(ctx, "New Episode", !ed->append_existing)) ed->append_existing = 0;
-    if (nk_option_label(ctx, "Add to Existing", ed->append_existing)) {
-        if (!ed->append_existing) refresh_existing_mods(ed);
-        ed->append_existing = 1;
-    }
-    if (!ed->append_existing) {
+    if (nk_option_label(ctx, "New Episode", !editor_is_narrative_locked(ed))) editor_set_episode_mode(ed, 0);
+    if (nk_option_label(ctx, "Add to Existing", editor_is_narrative_locked(ed))) editor_set_episode_mode(ed, 1);
+    if (!editor_is_narrative_locked(ed)) {
         episode_field(ed, ctx, "Episode Title:", ed->episode_title, sizeof ed->episode_title, 0, nk_filter_default);
         episode_field(ed, ctx, "Mod Filename (.pod):", ed->mod_filename, sizeof ed->mod_filename, 0, nk_filter_ascii);
         episode_field(ed, ctx, "Briefing", ed->briefing_text, sizeof ed->briefing_text, 1, nk_filter_default);
@@ -416,6 +413,7 @@ static void episode_panel(TvEditor *ed, struct nk_context *ctx)
             else if (SDL_GetPathInfo(out_path, NULL))
                 set_status(ed, "File exists. Choose a new name");
             else if (tv_editor_write_pod(ed, out_path)) {
+                editor_clear_dirty(ed);
                 refresh_existing_mods(ed);
                 set_status(ed, "Saved to mods/!");
             } else {
@@ -462,6 +460,7 @@ static void episode_panel(TvEditor *ed, struct nk_context *ctx)
                 if (write_episode_pod(ed, sel->path, sel, 0)) {
                     char msg[96];
                     snprintf(msg, sizeof(msg), "Added LEVEL1-%zu to episode!", next_slot);
+                    editor_clear_dirty(ed);
                     refresh_existing_mods(ed);
                     set_status(ed, msg);
                 } else {
@@ -518,25 +517,9 @@ static void load_panel(TvEditor *ed, struct nk_context *ctx)
             nk_group_end(ctx);
         }
         if (sel->vox.entry_count > 0) {
-            const TvVoxEntry *ve = &sel->vox.entries[ed->load_selected_level];
             nk_layout_row_dynamic(ctx, 28, 1);
-            if (nk_button_label(ctx, "Load Selected Level")) {
-                SDL_strlcpy(ed->requested_mod_path, sel->path, sizeof(ed->requested_mod_path));
-                SDL_strlcpy(ed->requested_mod_level, ve->level_name, sizeof(ed->requested_mod_level));
-                SDL_strlcpy(ed->episode_title, sel->title[0] ? sel->title : sel->vox.title,
-                            sizeof(ed->episode_title));
-                SDL_strlcpy(ed->mod_filename, sel->filename, sizeof(ed->mod_filename));
-                size_t flen = strlen(ed->mod_filename);
-                if (flen > 4 && SDL_strcasecmp(ed->mod_filename + flen - 4, ".pod") == 0)
-                    ed->mod_filename[flen - 4] = '\0';
-                ed->loaded_mod_index = ed->load_selected_mod;
-                ed->selected_mod = ed->load_selected_mod;
-                ed->loaded_slot = (size_t)ed->load_selected_level + 1;
-                ed->append_existing = 1;
-                ed->loading_custom = 1;
-                ed->pending_action = TV_EDITOR_LOAD_MOD;
-                set_status(ed, "Loading custom level...");
-            }
+            if (nk_button_label(ctx, "Load Selected Level"))
+                editor_request_load_level(ed, ed->load_selected_mod, ed->load_selected_level);
         }
     }
 }
@@ -600,18 +583,10 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
             nk_spacing(ctx, 1);
 
         nk_layout_row_dynamic(ctx, 28, 2);
-        if (nk_button_label(ctx, ed->gamepad_active ? "Playtest (Menu: End)" : "Playtest")) {
-            if (editor_tunnels_valid(ed))
-                ed->pending_action = TV_EDITOR_PLAYTEST;
-            else
-                set_status(ed, "Close cave walls and repair links first");
-        }
-        if (nk_button_label(ctx, "Exit Editor")) {
-            ed->placing_tunnel = 0;
-            ed->placing_dun = 0;
-            ed->loading_custom = 0;
-            ed->pending_action = TV_EDITOR_EXIT;
-        }
+        if (nk_button_label(ctx, ed->gamepad_active ? "Playtest (Menu: End)" : "Playtest"))
+            editor_request_playtest(ed);
+        if (nk_button_label(ctx, "Exit Editor"))
+            editor_request_exit(ed);
 
         nk_layout_row_dynamic(ctx, SDL_max(120, height - (ed->gamepad_active ? 277 : 225)), 1);
         if (nk_group_begin(ctx, "Tools", 0)) {
@@ -643,7 +618,7 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
     }
     nk_end(ctx);
 
-    if (ed->tunnels.count) {
+    if (editor_show_tunnel_toggle(ed)) {
         if (nk_begin(ctx, "Mode", nk_rect(width - 186, height - 60, 174, 48),
                      NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR)) {
             int tunnel = ed->mode == TV_EDITOR_MODE_TUNNEL;
@@ -692,50 +667,128 @@ void tv_editor_draw_ui(TvEditor *ed, SDL_Renderer *renderer)
 void editor_tunnel_panel(TvEditor *ed, struct nk_context *ctx)
 {
     char text[96];
+    const TvEditor *view = ed;
     nk_layout_row_dynamic(ctx, 24, 2);
-    int index = ed->path_index;
-    if (nk_button_label(ctx, "Previous")) --index;
-    if (nk_button_label(ctx, "Next")) ++index;
-    if (index != ed->path_index) {
-        ed->path_index = (index + (int)ed->tunnels.count) % (int)ed->tunnels.count;
-        editor_change_mode(ed, TV_EDITOR_MODE_TUNNEL);
-    }
-    EdPath *q = ed->paths + ed->path_index;
-    int steps = 0;
-    for (int i = 1; i < q->count; ++i) steps += editor_steps(q->pins + i - 1, q->pins + i);
+    if (nk_button_label(ctx, "Previous")) editor_select_tunnel(ed, -1);
+    if (nk_button_label(ctx, "Next")) editor_select_tunnel(ed, 1);
+    if (!view->paths || !view->tunnels.count) return;
+    const EdPath *q = view->paths + view->path_index;
+    int steps = editor_tunnel_segment_count(q);
     nk_layout_row_dynamic(ctx, 22, 1);
-    snprintf(text, sizeof text, "Tunnel %d / %zu   %d segments", ed->path_index + 1, ed->tunnels.count,
-             steps);
+    snprintf(text, sizeof text, "Tunnel %d / %zu   %d segs  %d enemies", view->path_index + 1,
+             view->tunnels.count, steps, q->enemy_count);
     nk_label(ctx, text, NK_TEXT_LEFT);
+
     nk_layout_row_dynamic(ctx, 24, 3);
-    const char *tools[] = { "Move", "Pin", "Cave" };
-    for (int i = 0; i < 3; ++i)
-        if (nk_option_label(ctx, tools[i], ed->tunnel_tool == i)) ed->tunnel_tool = i;
-    nk_layout_row_dynamic(ctx, 20, 1);
-    nk_label(ctx, (ed->gamepad_active ? "Hold A: Move IN, OUT or line" : "Drag IN, OUT or the tunnel line"), NK_TEXT_LEFT);
-    nk_label(ctx, (ed->gamepad_active ? "Hold LB + A: Adjust depth" : "Shift + drag inside for depth"), NK_TEXT_LEFT);
-    nk_label(ctx, (ed->gamepad_active ? "B: Remove pin or chamber" : "Right-click removes a pin or chamber"), NK_TEXT_LEFT);
-    nk_label(ctx, (ed->gamepad_active ? "D-pad up/down: Zoom | RS: Pan" : "Wheel zooms, arrows pan"), NK_TEXT_LEFT);
-    if (q->native) nk_label(ctx, "Placing a pin replaces native geometry", NK_TEXT_LEFT);
-    if (!editor_tunnels_valid(ed))
+    static const char *const kTools[6] = { "Move", "Pin", "Cave", "Paint", "Obstacle", "Enemy" };
+    for (int i = 0; i < 6; ++i)
+        if (nk_option_label(ctx, kTools[i], view->tunnel_tool == i)) editor_set_tunnel_tool(ed, i);
+
+    if (view->tunnel_tool == TUNNEL_TOOL_TEXTURE) {
+        int gcount = editor_tunnel_group_count(view);
+        nk_layout_row_dynamic(ctx, 20, 1);
+        nk_label(ctx, "Theme Texture Groups:", NK_TEXT_LEFT);
+        nk_layout_row_dynamic(ctx, 46, 1);
+        for (int g = 0; g < gcount; ++g) {
+            TunnelTexGroup grp;
+            if (!editor_tunnel_get_group(view, g, &grp)) continue;
+            SDL_Texture *prev = editor_tunnel_group_preview(view, g);
+            int sel = (view->tunnel_tex_group == g);
+            if (prev) {
+                if (nk_selectable_image_label(ctx, nk_image_ptr(prev), grp.label, NK_TEXT_LEFT, &sel))
+                    editor_set_tunnel_tex_group(ed, g);
+            } else {
+                struct nk_style_button st = ctx->style.button;
+                st.normal = nk_style_item_color(nk_rgb(grp.r / 2, grp.g / 2, grp.b / 2));
+                st.hover = nk_style_item_color(nk_rgb(grp.r * 2 / 3, grp.g * 2 / 3, grp.b * 2 / 3));
+                if (sel) {
+                    st.border = 2.0f;
+                    st.border_color = nk_rgb(255, 220, 80);
+                }
+                if (nk_button_label_styled(ctx, &st, grp.label)) editor_set_tunnel_tex_group(ed, g);
+            }
+        }
+        nk_layout_row_dynamic(ctx, 26, 1);
+        if (nk_button_label(ctx, "Apply to Entire Tunnel"))
+            editor_tunnel_apply_group_to_all(ed, (size_t)view->path_index, view->tunnel_tex_group);
+    } else if (view->tunnel_tool == TUNNEL_TOOL_OBSTACLE) {
+        int ocount = editor_tunnel_obstacle_count(view->theme_index);
+        nk_layout_row_dynamic(ctx, 20, 1);
+        nk_label(ctx, "Obstacle Palette:", NK_TEXT_LEFT);
+        nk_layout_row_dynamic(ctx, 180, 1);
+        if (nk_group_begin(ctx, "TunnelObstacles", NK_WINDOW_BORDER)) {
+            nk_layout_row_dynamic(ctx, 44, 1);
+            for (int i = 0; i < ocount; ++i) {
+                const TunnelObstaclePreset *p = editor_tunnel_obstacle_at(view->theme_index, i);
+                if (!p) continue;
+                int sel = (view->tunnel_obstacle_idx == i);
+                SDL_Texture *icon =
+                    (i < view->tunnel_obs_preview_count) ? view->tunnel_obs_previews[i] : NULL;
+                if (icon ? nk_selectable_image_label(ctx, nk_image_ptr(icon), p->label, NK_TEXT_LEFT, &sel)
+                         : nk_selectable_label(ctx, p->label, NK_TEXT_LEFT, &sel))
+                    editor_set_tunnel_obstacle(ed, i);
+            }
+            nk_group_end(ctx);
+        }
+    } else if (view->tunnel_tool == TUNNEL_TOOL_ENEMY) {
+        int ecount = editor_tunnel_enemy_preset_count(view->theme_index);
+        nk_layout_row_dynamic(ctx, 20, 1);
+        nk_label(ctx, "Tunnel Enemies (theme-matched):", NK_TEXT_LEFT);
+        nk_layout_row_dynamic(ctx, 46, 1);
+        for (int i = 0; i < ecount; ++i) {
+            const TunnelEnemyPreset *p = editor_tunnel_enemy_preset_at(view->theme_index, i);
+            if (!p) continue;
+            char lbl[128];
+            if (i < view->tunnel_enemy_count && view->tunnel_enemy_models[i][0])
+                snprintf(lbl, sizeof(lbl), "%s (%s)", p->label, view->tunnel_enemy_models[i]);
+            else
+                snprintf(lbl, sizeof(lbl), "%s", p->label);
+            int sel = (view->tunnel_enemy_idx == i);
+            SDL_Texture *img = (i < view->tunnel_enemy_count) ? view->tunnel_enemy_images[i] : NULL;
+            if (img ? nk_selectable_image_label(ctx, nk_image_ptr(img), lbl, NK_TEXT_LEFT, &sel)
+                    : nk_selectable_label(ctx, lbl, NK_TEXT_LEFT, &sel))
+                editor_set_tunnel_enemy(ed, i);
+        }
+    }
+
+    nk_layout_row_dynamic(ctx, 18, 1);
+    if (view->tunnel_tool == TUNNEL_TOOL_TEXTURE)
+        nk_label(ctx, "LMB/drag: Paint element texture group", NK_TEXT_LEFT);
+    else if (view->tunnel_tool == TUNNEL_TOOL_OBSTACLE)
+        nk_label(ctx, "LMB: Place obstacle | RMB: Remove", NK_TEXT_LEFT);
+    else if (view->tunnel_tool == TUNNEL_TOOL_ENEMY)
+        nk_label(ctx, "LMB: Place | Shift+drag: Y | RMB: Remove", NK_TEXT_LEFT);
+    else {
+        nk_label(ctx, (view->gamepad_active ? "Hold A: Move IN, OUT or line" : "Drag IN, OUT or the tunnel line"), NK_TEXT_LEFT);
+        nk_label(ctx, (view->gamepad_active ? "Hold LB + A: Adjust depth" : "Shift + drag inside for depth"), NK_TEXT_LEFT);
+        nk_label(ctx, (view->gamepad_active ? "B: Remove item, pin or chamber" : "Right-click removes item, pin or chamber"), NK_TEXT_LEFT);
+    }
+    nk_label(ctx, (view->gamepad_active ? "D-pad up/down: Zoom | RS: Pan" : "Wheel zooms, arrows pan"), NK_TEXT_LEFT);
+    if (q->native) nk_label(ctx, "Editing replaces native geometry", NK_TEXT_LEFT);
+    if (!editor_tunnels_valid(view))
         nk_label_colored(ctx, "Check red walls and links", NK_TEXT_LEFT, nk_rgb(255, 85, 75));
-    if (ed->anchor < 0 || ed->anchor >= q->count) return;
-    EdAnchor *a = q->pins + ed->anchor;
+    if (view->anchor < 0 || view->anchor >= q->count) return;
+    const EdAnchor *a = q->pins + view->anchor;
     snprintf(text, sizeof text, "X %.1f   Z %.1f   Depth %.0f", a->x, a->z, -a->y);
     nk_label(ctx, text, NK_TEXT_LEFT);
     if (!a->cave) return;
-    EdAnchor prev = *a;
-    nk_checkbox_label(ctx, "Walls closed", &a->walls_closed);
+    int walls_closed = a->walls_closed;
+    int wall_group = a->wall_group;
+    int floor_group = a->floor_group;
+    int entity = a->entity;
+    int max_grp = SDL_max(0, editor_tunnel_group_count(view) - 1);
+    nk_checkbox_label(ctx, "Walls closed", &walls_closed);
     nk_layout_row_dynamic(ctx, 24, 1);
-    nk_property_int(ctx, "Wall group", 0, &a->wall_group, 2, 1, 1);
-    nk_property_int(ctx, "Floor group", 0, &a->floor_group, 2, 1, 1);
+    nk_property_int(ctx, "Wall group", 0, &wall_group, max_grp, 1, 1);
+    nk_property_int(ctx, "Floor group", 0, &floor_group, max_grp, 1, 1);
     nk_label(ctx, "Chamber center", NK_TEXT_LEFT);
-    if (nk_option_label(ctx, "Empty", a->entity < 0)) a->entity = -1;
-    if (ed->theme_index == 1) {
-        if (nk_option_label(ctx, "Rover", a->entity == 0)) a->entity = 0;
-    } else {
-        if (nk_option_label(ctx, "Radar", a->entity == 0)) a->entity = 0;
-        if (nk_option_label(ctx, "Enemy", a->entity == 1)) a->entity = 1;
+    if (nk_option_label(ctx, "Empty", entity < 0)) entity = -1;
+    {
+        int ecount = editor_tunnel_enemy_preset_count(view->theme_index);
+        for (int i = 0; i < ecount; ++i) {
+            const TunnelEnemyPreset *p = editor_tunnel_enemy_preset_at(view->theme_index, i);
+            if (p && nk_option_label(ctx, p->label, entity == p->def_index)) entity = p->def_index;
+        }
     }
-    if (memcmp(&prev, a, sizeof prev)) push_undo(ed);
+    editor_update_cave_anchor(ed, walls_closed, wall_group, floor_group, entity);
 }

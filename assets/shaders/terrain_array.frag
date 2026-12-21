@@ -1,5 +1,7 @@
 #version 450
 
+layout(early_fragment_tests) in;
+
 layout(set = 2, binding = 0) uniform sampler2DArray image;
 layout(set = 2, binding = 1) uniform sampler2DArray normal_map;
 layout(set = 2, binding = 2) uniform sampler2DArray roughness_map;
@@ -64,8 +66,12 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
                  vec3 V, vec3 T, vec3 B, vec3 n, float view_z,
                  float local_mean, float border_fade, out float out_rel_h)
 {
+    float dist_fade = smoothstep(12.0, 2.5, view_z);
+    if (dist_fade < 0.01) {
+        out_rel_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
+        return base_uv;
+    }
     float NdotV = dot(V, n);
-    float dist_fade = smoothstep(22.0, 3.0, view_z);
     /* Fade POM cleanly at grazing angles and use offset-limited view tangent
        so textures never warp/swim when skimming low over mountain crests. */
     float scale = 0.042 * dist_fade * smoothstep(0.28, 0.68, NdotV) * border_fade;
@@ -86,7 +92,7 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         return base_uv;
     }
 
-    int steps = int(mix(6.0, 12.0, dist_fade));
+    int steps = int(mix(4.0, 8.0, dist_fade));
     float layer_step = 1.0 / float(steps);
     vec2 uv_step = max_shift * layer_step;
     vec2 cur_uv = base_uv;
@@ -95,7 +101,7 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
     vec2 prev_uv = cur_uv;
     float prev_diff = cur_h - cur_depth;
 
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (i >= steps || cur_depth >= cur_h) break;
         prev_uv = cur_uv;
         prev_diff = cur_h - cur_depth;
@@ -115,9 +121,10 @@ float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
                          float start_h, float local_mean, float border_fade,
                          vec3 L, vec3 T, vec3 B, vec3 n, float view_z)
 {
+    float fade = smoothstep(12.0, 3.0, view_z) * border_fade;
+    if (fade < 0.01) return 1.0;
     float NdotL = dot(L, n);
-    float fade = smoothstep(22.0, 4.0, view_z) * border_fade;
-    if (NdotL <= 0.08 || fade < 0.01) return 1.0;
+    if (NdotL <= 0.08) return 1.0;
     float edge = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
     float max_allowed = min(0.055, max(edge - 0.004, 0.0) * 0.75);
     if (max_allowed < 0.0005) return 1.0;
@@ -128,8 +135,8 @@ float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
         max_step *= (max_allowed / step_len);
 
     float shadow = 0.0;
-    for (int i = 1; i <= 4; ++i) {
-        float t = float(i) * 0.25;
+    for (int i = 1; i <= 3; ++i) {
+        float t = float(i) * (1.0 / 3.0);
         vec2 suv = sample_uv + max_step * t;
         float h = sample_rel_height(suv, layer, duv1, duv2, local_mean);
         float ray_h = start_h + t * 0.55;
@@ -206,7 +213,7 @@ float eval_sun_shadow(vec3 view_pos, vec3 n_geo, vec3 L)
     float bias = 0.0014 + 0.0018 * (1.0 - ndl);
     float texel = scene.shadow_meta.y;
     float lit = 0.0;
-    if (scene.shadow_meta.x > 1.5) {
+    if (scene.shadow_meta.x > 1.5 && view_pos.z < 7.5) {
         for (int oy = -1; oy <= 1; ++oy) {
             for (int ox = -1; ox <= 1; ++ox) {
                 float d = texture(shadow_map, suv + vec2(ox, oy) * (texel * 1.15)).r;
@@ -236,15 +243,15 @@ vec2 water_ripple_grad(vec2 p, float t, out float crest)
     vec2 k2 = vec2(-4.0, 7.0) * k_scale;
     vec2 k3 = vec2(11.0, -9.0) * k_scale;
     vec2 k4 = vec2(-13.0, -7.0) * k_scale;
-    float p1 = dot(p, k1) + t * 1.25;
-    float p2 = dot(p, k2) - t * 1.65;
-    float p3 = dot(p, k3) + t * 2.35;
-    float p4 = dot(p, k4) - t * 2.85;
+    float p1 = dot(p, k1) + t * 1.55;
+    float p2 = dot(p, k2) - t * 2.05;
+    float p3 = dot(p, k3) + t * 2.85;
+    float p4 = dot(p, k4) - t * 3.45;
     crest = sin(p1) * 0.40 + sin(p2) * 0.30 + sin(p3) * 0.18 + sin(p4) * 0.12;
-    vec2 g = normalize(k1) * (cos(p1) * 0.110)
-           + normalize(k2) * (cos(p2) * 0.085)
-           + normalize(k3) * (cos(p3) * 0.055)
-           + normalize(k4) * (cos(p4) * 0.038);
+    vec2 g = normalize(k1) * (cos(p1) * 0.185)
+           + normalize(k2) * (cos(p2) * 0.145)
+           + normalize(k3) * (cos(p3) * 0.095)
+           + normalize(k4) * (cos(p4) * 0.068);
     return g;
 }
 
@@ -295,7 +302,6 @@ void main()
     float mat_r = 0.82;
     if (!enhanced) {
         color = texture(image, uv) * tint;
-        if (color.a == 0.0) discard;
     } else {
         vec2 duv1 = dFdx(uv.xy);
         vec2 duv2 = dFdy(uv.xy);
@@ -330,9 +336,9 @@ void main()
                                     T, B, n_base, view.z, local_mean, border_fade, rel_h);
         }
         if (is_water && water_mask > 0.001) {
-            water_fade = smoothstep(46.0, 4.0, view.z) * water_mask;
+            water_fade = smoothstep(56.0, 4.0, view.z) * water_mask;
             water_grad = water_ripple_grad(world_xz, anim_time, water_crest);
-            vec2 uv_off = vec2(water_grad.y, water_grad.x) * (0.11 * water_fade * border_fade);
+            vec2 uv_off = vec2(water_grad.y, water_grad.x) * (0.20 * water_fade * border_fade);
             sample_uv = clamp(sample_uv + uv_off, vec2(0.002), vec2(0.998));
         } else if (is_lava) {
             float lava_fade = smoothstep(46.0, 4.0, view.z);
@@ -348,17 +354,16 @@ void main()
             lava_grad *= lava_molten * lava_fade;
         }
         vec4 tex = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
-        if (tex.a == 0.0) discard;
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
-            ts.xy *= mix(1.85, 0.40, water_mask);
+            ts.xy *= mix(1.85, 0.22, water_mask);
             ts.z = max(ts.z, 0.08);
             ts = normalize(ts);
             N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n_base * ts.z);
         }
         if (is_water && has_tbn && water_fade > 0.001) {
-            N = normalize(N - B * (water_grad.x * water_fade) - T * (water_grad.y * water_fade));
+            N = normalize(N - B * (water_grad.x * water_fade * 1.35) - T * (water_grad.y * water_fade * 1.35));
         } else if (is_lava && has_tbn && lava_molten > 0.001) {
             N = normalize(N - B * lava_grad.x - T * lava_grad.y);
         }
@@ -368,7 +373,7 @@ void main()
             roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
         }
         if (is_water && water_mask > 0.001) {
-            roughness = mix(roughness, 0.28, 0.82 * water_mask);
+            roughness = mix(roughness, 0.15, 0.90 * water_mask);
         }
         mat_n = N;
         mat_r = roughness;
@@ -426,9 +431,10 @@ void main()
             lit_lin = lin_albedo * tint_lin * cavity;
         }
         if (is_water && water_fade > 0.001) {
-            /* Subtle sunlit sheen on wave crests so motion reads from any angle. */
-            float crest_sheen = smoothstep(0.15, 0.85, water_crest) * 0.055 * water_fade;
-            lit_lin += mix(lin_albedo, vec3(0.55, 0.78, 0.82), 0.5) * crest_sheen;
+            /* Richer wave crest/trough contrast and sunlit sparkle on moving ripples. */
+            lit_lin *= 1.0 + 0.14 * water_crest * water_fade;
+            float crest_sheen = smoothstep(0.08, 0.78, water_crest) * 0.16 * water_fade;
+            lit_lin += mix(lin_albedo, vec3(0.62, 0.86, 0.94), 0.55) * crest_sheen;
         } else if (is_lava && lava_molten > 0.001) {
             /* Travelling heat waves around the lava's own color (no flat tint washout). */
             float heat_wave = lava_pulse * 2.0 - 1.0;
@@ -443,7 +449,5 @@ void main()
     }
 
     material_out = vec4(mat_n * 0.5 + 0.5, mat_r);
-    float depth = 0.001 / view.z;
-    gl_FragDepth = depth;
-    depth_out = depth;
+    depth_out = gl_FragCoord.z;
 }

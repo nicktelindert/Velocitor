@@ -599,6 +599,7 @@ void generate_theme_terrain(TvEditor *ed)
         double min_y = tv_terrain_height(ed->terrain, ed->camera.x, ed->camera.z) + 3.0;
         if (ed->camera.y < min_y) ed->camera.y = min_y;
     }
+    editor_mark_terrain_dirty(ed);
     push_undo(ed);
     set_status(ed, "Generated themed terrain!");
 }
@@ -614,6 +615,7 @@ void reset_flat_terrain(TvEditor *ed)
         clear_mission_waypoints(ed->mission);
         add_waypoint(ed->mission, 6, 128.0, 2.5, 128.0, "START", -1);
     }
+    editor_mark_terrain_dirty(ed);
     sync_terrain_gpu(ed);
     push_undo(ed);
     set_status(ed, "Flat terrain ready");
@@ -662,6 +664,7 @@ void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
             }
         }
         ed->stroke_dirty = 1;
+        editor_mark_terrain_dirty(ed);
         sync_terrain_gpu(ed);
     } else if (ed->mode == TV_EDITOR_MODE_TEXTURE) {
         int r = ed->texture_radius - 1;
@@ -690,6 +693,7 @@ void apply_brush(TvEditor *ed, int tx, int tz, int right_click)
             }
         }
         ed->stroke_dirty = 1;
+        editor_mark_terrain_dirty(ed);
         sync_terrain_gpu(ed);
     }
 }
