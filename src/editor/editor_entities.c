@@ -20,7 +20,14 @@ int add_waypoint(TvMission *m, int type, double mx, double my, double mz, const 
 {
     size_t insert_pos;
     if (!m) return 0;
+    size_t existing_dun = 0;
     if (type == 3) {
+        for (size_t i = 0; i < m->waypoint_count; ++i)
+            if (m->waypoints[i].type == 3) ++existing_dun;
+    }
+    /* Enforce hard 25-waypoint limit; never silently drop or truncate entries. */
+    if (m->waypoint_count - existing_dun >= EDITOR_MAX_WAYPOINTS) return 0;
+    if (type == 3 && existing_dun > 0) {
         /* A DUN is always the unique mission endpoint at the end of the route. */
         for (size_t i = 0; i < m->waypoint_count;) {
             if (m->waypoints[i].type == 3) {
@@ -230,6 +237,7 @@ int append_object_at(TvObjects *objs, TvTerrain *terrain, size_t def_idx, double
 void place_entity_at(TvEditor *ed, int tx, int tz)
 {
     int obj_idx;
+    int target_rejected = 0;
     if (!ed || !ed->objects || ed->selected_def < 0 ||
         (size_t)ed->selected_def >= ed->objects->definition_count ||
         is_dun_model(ed->objects->definitions[ed->selected_def].model))
@@ -237,20 +245,29 @@ void place_entity_at(TvEditor *ed, int tx, int tz)
     obj_idx = append_object_at(ed->objects, ed->terrain, (size_t)ed->selected_def, tx + 0.5, tz + 0.5);
     if (obj_idx < 0) return;
     int32_t logic = ed->objects->definitions[ed->selected_def].logic;
-    if (!is_enemy_logic(logic) || logic == 1 || logic == 3) sync_terrain_gpu(ed);
+    if (!is_enemy_logic(logic) || logic == 1 || logic == 3) {
+        editor_mark_terrain_dirty(ed);
+        sync_terrain_gpu(ed);
+    }
     if (ed->auto_target && ed->mission) {
         const TvObjectDefinition *def = &ed->objects->definitions[ed->selected_def];
         if (classify_definition(def) == ENT_CAT_TARGETS) {
             double h = tv_terrain_height(ed->terrain, tx + 0.5, tz + 0.5);
-            add_waypoint(ed->mission, 0, tx + 0.5, h, tz + 0.5,
-                         def->description[0] ? def->description : def->model, (int32_t)obj_idx);
+            if (!add_waypoint(ed->mission, 0, tx + 0.5, h, tz + 0.5,
+                              def->description[0] ? def->description : def->model, (int32_t)obj_idx))
+                target_rejected = 1;
         }
     }
     {
-        char msg[64];
+        char msg[96];
+        editor_mark_entities_dirty(ed);
         push_undo(ed);
-        snprintf(msg, sizeof(msg), "Placed %s (%zu total)", ed->objects->definitions[ed->selected_def].model,
-                 ed->objects->object_count);
+        if (target_rejected)
+            snprintf(msg, sizeof(msg), "Waypoint limit (%d) reached; placed %s without target",
+                     EDITOR_MAX_WAYPOINTS, ed->objects->definitions[ed->selected_def].model);
+        else
+            snprintf(msg, sizeof(msg), "Placed %s (%zu total)",
+                     ed->objects->definitions[ed->selected_def].model, ed->objects->object_count);
         set_status(ed, msg);
     }
 }
@@ -559,6 +576,9 @@ void generate_mission_route(TvEditor *ed)
     editor_finish_placements(ed);
     {
         char msg[96];
+        editor_mark_terrain_dirty(ed);
+        editor_mark_entities_dirty(ed);
+        editor_mark_tunnels_dirty(ed);
         push_undo(ed);
         snprintf(msg, sizeof(msg), "Mission: %d targets, %d powerups, %d enemies, 2 tunnels + DUN", placed_tgt,
                  placed_pwr, placed_enm);
@@ -595,6 +615,7 @@ void remove_entity_near(TvEditor *ed, double wx, double wz)
     }
     --ed->objects->object_count;
     remove_object_from_mission(ed->mission, best);
+    editor_mark_entities_dirty(ed);
     push_undo(ed);
 }
 
@@ -609,7 +630,7 @@ void editor_free_entities(TvEditor *ed)
 
 /* Project the model itself, including untextured props and animated meshes.
    A fixed three-quarter view keeps dissimilar models at a comparable scale. */
-static SDL_Texture *thumbnail(SDL_Renderer *renderer, const TvModel *model)
+SDL_Texture *editor_model_thumbnail(SDL_Renderer *renderer, const TvModel *model)
 {
     if (!model->vertex_count) return NULL;
     SDL_FPoint *v = calloc(model->vertex_count, sizeof(*v));
@@ -667,7 +688,7 @@ void editor_entity_previews(TvEditor *ed)
                 !SDL_strcasecmp(def->model, "CUBE.BIN"))
                 continue;
             if (tv_model_load(ed->pod_path, &pod, def->model, &model))
-                ed->entity_images[i] = thumbnail(ed->renderer, &model);
+                ed->entity_images[i] = editor_model_thumbnail(ed->renderer, &model);
             tv_model_free(&model);
         }
     }
@@ -696,16 +717,20 @@ void editor_remove_route(TvEditor *ed, size_t index)
         memmove(p, p + 1, remaining * sizeof(*p));
         memmove(ed->paths + ordinal, ed->paths + ordinal + 1, remaining * sizeof(EdPath));
         ed->path_index = 0;
+        editor_mark_tunnels_dirty(ed);
         sync_terrain_gpu(ed);
     } else
         remove_waypoint_at(m, index);
+    editor_mark_entities_dirty(ed);
     push_undo(ed);
 }
 
 void editor_remove_last(TvEditor *ed)
 {
+    if (!ed || !ed->objects || ed->objects->object_count == 0) return;
     int32_t removed = (int32_t)(--ed->objects->object_count);
     remove_object_from_mission(ed->mission, removed);
+    editor_mark_entities_dirty(ed);
     push_undo(ed);
     set_status(ed, "Removed last entity");
 }
@@ -719,6 +744,8 @@ void editor_clear_entities(TvEditor *ed)
         clear_mission_waypoints(ed->mission);
         add_waypoint(ed->mission, 6, ed->camera.x, ed->camera.y, ed->camera.z, "START", -1);
     }
+    editor_mark_entities_dirty(ed);
+    editor_mark_tunnels_dirty(ed);
     push_undo(ed);
     set_status(ed, "Cleared all entities");
 }
@@ -729,10 +756,12 @@ void editor_set_spawn(TvEditor *ed)
         ed->mission->waypoints[0].x = (int32_t)(ed->camera.x * 1048576.0);
         ed->mission->waypoints[0].y = (int32_t)(ed->camera.y * 1048576.0);
         ed->mission->waypoints[0].z = (int32_t)(ed->camera.z * 1048576.0);
-    } else {
-        add_waypoint(ed->mission, 6, ed->camera.x, ed->camera.y, ed->camera.z, "START", -1);
+    } else if (!add_waypoint(ed->mission, 6, ed->camera.x, ed->camera.y, ed->camera.z, "START", -1)) {
+        set_status(ed, "Waypoint limit (25) reached");
+        return;
     }
     if (ed->mission->waypoint_count) ed->mission->waypoints[0].yaw = ed->turns * 16384;
+    editor_mark_entities_dirty(ed);
     push_undo(ed);
     set_status(ed, "Spawn set to camera");
 }
@@ -741,18 +770,27 @@ void editor_add_nav(TvEditor *ed)
 {
     double px = ed->has_hit ? ed->hit_tx + 0.5 : ed->camera.x;
     double pz = ed->has_hit ? ed->hit_tz + 0.5 : ed->camera.z;
-    add_waypoint(ed->mission, 2, px, tv_terrain_height(ed->terrain, px, pz), pz, "NAV", -1);
+    if (!add_waypoint(ed->mission, 2, px, tv_terrain_height(ed->terrain, px, pz), pz, "NAV", -1)) {
+        set_status(ed, "Waypoint limit (25) reached");
+        return;
+    }
+    editor_mark_entities_dirty(ed);
     push_undo(ed);
     set_status(ed, "Added nav checkpoint");
 }
 
 void editor_promote(TvEditor *ed, size_t i)
 {
+    if (!ed || !ed->objects || !ed->mission || i >= ed->objects->object_count) return;
     const TvObject *o = ed->objects->objects + i;
     const TvObjectDefinition *d = ed->objects->definitions + o->definition;
     double ox = tv_world_to_map(o->x), oz = tv_world_to_map(o->z);
-    add_waypoint(ed->mission, 0, ox, tv_terrain_height(ed->terrain, ox, oz), oz,
-                 d->description[0] ? d->description : d->model, (int32_t)i);
+    if (!add_waypoint(ed->mission, 0, ox, tv_terrain_height(ed->terrain, ox, oz), oz,
+                      d->description[0] ? d->description : d->model, (int32_t)i)) {
+        set_status(ed, "Waypoint limit (25) reached");
+        return;
+    }
+    editor_mark_entities_dirty(ed);
     push_undo(ed);
     set_status(ed, "Added mission target");
 }

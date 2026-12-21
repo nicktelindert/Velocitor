@@ -104,7 +104,7 @@ int tv_tunnel_load(const char *path, const char *level, TvTunnel *tunnel)
     int ok = 0;
     memset(tunnel, 0, sizeof(*tunnel));
     if (!open_data(path, level, 2, &data)) goto done;
-    if (!read_values(&data, &count, 1) || count < 0 || count > 90) goto invalid;
+    if (!read_values(&data, &count, 1) || count < 0 || count > 512) goto invalid;
     tunnel->count = (size_t)count;
     if (count && !(tunnel->segments = calloc((size_t)count, sizeof(*tunnel->segments)))) {
         fprintf(stderr, "Cannot allocate tunnel segments\n");

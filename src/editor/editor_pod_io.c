@@ -35,8 +35,13 @@ static int write_archive_data(const char *out_path, const char *title, const Pod
             fclose(fp);
             return 0;
         }
+        char pod_name[33];
+        if (!editor_vfs_to_pod_path(entries[i].name, pod_name, sizeof(pod_name))) {
+            fclose(fp);
+            return 0;
+        }
         memset(rec, 0, sizeof(rec));
-        SDL_strlcpy((char *)rec, entries[i].name, 32);
+        SDL_strlcpy((char *)rec, pod_name, 32);
         write_u32_le(rec + 32, (uint32_t)entries[i].size);
         write_u32_le(rec + 36, offset);
         if (fwrite(rec, 1, sizeof(rec), fp) != sizeof(rec)) {
@@ -193,7 +198,8 @@ static int build_tunnel_files(const TvEditor *ed, size_t slot, size_t idx, const
         return 0;
     }
 
-    tnl_cap = 64 + gen_tun.count * 512 + path->count * 160;
+    tnl_cap = 64 + gen_tun.count * 512 + (size_t)path->count * 160 + gen_tun.count * 64 +
+              (size_t)path->enemy_count * 128;
     tnl_buf = malloc(tnl_cap);
     pup_buf = malloc(16);
     if (!tnl_buf || !pup_buf) {
@@ -208,28 +214,43 @@ static int build_tunnel_files(const TvEditor *ed, size_t slot, size_t idx, const
         const TvTunnelSegment *seg = &gen_tun.segments[s];
         tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos,
                                     "%d,%d,%d,%d,%d\r\n%d,%d,%d\r\n%d,%d\r\n%d,%d\r\n%d,%d\r\n"
-                                    "%d\r\n%d\r\n%d\r\n0\r\n0\r\n",
+                                    "%d\r\n%d\r\n%d\r\n%d\r\n%d\r\n",
                                     seg->x0, seg->y0, seg->x1, seg->y1, seg->face_count, seg->start_angle,
                                     seg->end_angle, seg->rotation, seg->start_rx, seg->start_ry,
                                     seg->exit_start_angle, seg->exit_end_angle, seg->end_rx, seg->end_ry,
-                                    seg->health, seg->light_face, seg->missing);
+                                    seg->health, seg->light_face, seg->missing, seg->obstacle,
+                                    seg->obstacle_texture);
         for (int f = 0; f < seg->face_count; ++f) {
             tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, "%d\r\n", seg->faces[f]);
         }
         tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, "%d\r\n%d\r\n%d\r\n",
                                     seg->light_mode, seg->light_intensity, seg->ambient);
     }
-    /* The native loader stops after the segment count. Preserve pins there
-       so subsequent edits don't turn every interpolated ring into an anchor. */
-    tnl_pos += snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, ";EDPATH %d %u %u\r\n", path->count,
-                        path->underlay[0], path->underlay[1]);
-    int entities = 0;
+    /* The native loader stops after the segment count. Preserve pins, texture
+       groups, obstacles, and free enemies there for lossless round-trips. */
+    tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, ";EDPATH %d %u %u\r\n", path->count,
+                                path->underlay[0], path->underlay[1]);
+    int entities = path->enemy_count;
     for (int i = 0; i < path->count; ++i) {
         const EdAnchor *a = path->pins + i;
-        tnl_pos +=
-            snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, ";PIN %.17g %.17g %.17g %d %d %d %d %d\r\n", a->x,
-                     a->y, a->z, a->cave, a->walls_closed, a->wall_group, a->floor_group, a->entity);
+        tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos,
+                                    ";PIN %.17g %.17g %.17g %d %d %d %d %d\r\n", a->x, a->y, a->z, a->cave,
+                                    a->walls_closed, a->wall_group, a->floor_group, a->entity);
         if (a->cave && a->entity >= 0) ++entities;
+    }
+    for (size_t s = 0; s < gen_tun.count && s < EDITOR_SEGMENTS && tnl_pos + 48 < tnl_cap; ++s) {
+        if (path->seg_group[s] > 0)
+            tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, ";SEGGRP %zu %u\r\n", s,
+                                        (unsigned)path->seg_group[s]);
+        if (path->obs_type[s] > 0)
+            tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos, ";OBS %zu %d %d\r\n", s,
+                                        (int)path->obs_type[s], (int)path->obs_tex[s]);
+    }
+    for (int i = 0; i < path->enemy_count && tnl_pos + 112 < tnl_cap; ++i) {
+        const EdTunnelEnemy *e = &path->enemies[i];
+        tnl_pos += (size_t)snprintf(tnl_buf + tnl_pos, tnl_cap - tnl_pos,
+                                    ";ENM %.17g %.17g %.17g %d %d %.17g %.17g\r\n", e->x, e->y, e->z,
+                                    e->def_index, e->seg_index, e->lateral, e->depth_t);
     }
     snprintf(pup_buf, 16, "0\r\n");
     char def_res[80];
@@ -237,7 +258,7 @@ static int build_tunnel_files(const TvEditor *ed, size_t slot, size_t idx, const
     snprintf(def_res, sizeof def_res, "DATA\\%s", base_def_name);
     base_def_raw = editor_read_resource(ed->pod_path, def_res, &def_sz);
     size_t header = base_def_raw ? tv_objects_definition_bytes(base_def_raw, def_sz) : 0;
-    size_t cap = header + 32 + entities * 100;
+    size_t cap = header + 32 + (size_t)entities * 100;
     if (header) def_buf = malloc(cap);
     if (!def_buf) {
         free(base_def_raw);
@@ -249,7 +270,7 @@ static int build_tunnel_files(const TvEditor *ed, size_t slot, size_t idx, const
     }
     memcpy(def_buf, base_def_raw, header);
     free(base_def_raw);
-    size_t pos = header + snprintf(def_buf + header, cap - header, "%d\r\n", entities);
+    size_t pos = header + (size_t)snprintf(def_buf + header, cap - header, "%d\r\n", entities);
     int z = 0;
     for (int i = 1; i < path->count; ++i) {
         const EdAnchor *a = path->pins + i;
@@ -257,8 +278,18 @@ static int build_tunnel_files(const TvEditor *ed, size_t slot, size_t idx, const
         if (!a->cave || a->entity < 0) continue;
         double x, y;
         tv_tunnel_center_at(&gen_tun, z, &x, &y, NULL, NULL);
-        pos += snprintf(def_buf + pos, cap - pos, "%d,100,%d,%d,%d,0,0,32768\r\n", a->entity,
-                        (int)(x * 1048576), (int)(y * 1048576), z * 1048576);
+        pos += (size_t)snprintf(def_buf + pos, cap - pos, "%d,100,%d,%d,%d,0,0,32768\r\n", a->entity,
+                                (int)(x * 1048576), (int)(y * 1048576), z * 1048576);
+    }
+    for (int i = 0; i < path->enemy_count; ++i) {
+        const EdTunnelEnemy *e = &path->enemies[i];
+        double seg_z = SDL_clamp((double)e->seg_index + e->depth_t, 0.05, (double)gen_tun.count - 0.05);
+        double cx = 0.0, cy = 0.0;
+        tv_tunnel_center_at(&gen_tun, seg_z, &cx, &cy, NULL, NULL);
+        double ex = cx + e->lateral * 0.5;
+        double ey = cy;
+        pos += (size_t)snprintf(def_buf + pos, cap - pos, "%d,100,%d,%d,%d,0,0,32768\r\n", e->def_index,
+                                (int)(ex * 1048576), (int)(ey * 1048576), (int)(seg_z * 1048576));
     }
     tv_tunnel_free(&gen_tun);
 
@@ -451,14 +482,9 @@ int write_episode_pod(const TvEditor *ed, const char *out_path, const TvModEpiso
 
     if (strlen(vox_buf) > 65536) goto cleanup;
     for (int c = 0; c < ed->custom_tex_count; ++c) {
-        const char *name = ed->custom_tex[c].name;
-        int old_slot, old_index;
-        if (slot > 1)
-            snprintf(custom_names[c], 33, "ART\\L%zuC%02d.RAW", slot, c);
-        else if (sscanf(name, "L%dC%d.RAW", &old_slot, &old_index) == 2)
-            snprintf(custom_names[c], 33, "ART\\CUST%02d.RAW", c);
-        else
-            snprintf(custom_names[c], 33, "ART\\%s", name);
+        if (!editor_map_custom_tex_name(slot, c, ed->custom_tex[c].name, custom_names[c])) goto cleanup;
+        if (have_orig && overwrite_slot == 0 && editor_pod_has_collision(&orig_pod, custom_names[c]))
+            goto cleanup;
     }
     tex_pos += (size_t)snprintf(tex_buf + tex_pos, sizeof(tex_buf) - tex_pos, "%u\r\n",
                                 (unsigned)ed->terrain->texture_count);

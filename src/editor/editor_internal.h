@@ -13,11 +13,60 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { EDITOR_UNDO_MAX = 16, TV_TERRAIN_SIZE = 256, MAX_CUSTOM_TEX = 64 };
+enum {
+    EDITOR_UNDO_MAX = 16,
+    TV_TERRAIN_SIZE = 256,
+    MAX_CUSTOM_TEX = 64,
+    EDITOR_MAX_WAYPOINTS = 25
+};
 
 #include "flight_view.h"
 
-enum { EDITOR_SEGMENTS = 90, EDITOR_ANCHORS = 91 };
+enum {
+    EDITOR_SEGMENTS = 512,
+    EDITOR_ANCHORS = 513,
+    EDITOR_TUNNEL_MAX_ENEMIES = 128,
+    EDITOR_TUNNEL_MAX_GROUPS = 4,
+    EDITOR_TUNNEL_MAX_OBSTACLES = 8
+};
+
+typedef enum {
+    TUNNEL_TOOL_MOVE = 0,
+    TUNNEL_TOOL_PIN,
+    TUNNEL_TOOL_CAVE,
+    TUNNEL_TOOL_TEXTURE,
+    TUNNEL_TOOL_OBSTACLE,
+    TUNNEL_TOOL_ENEMY
+} TunnelTool;
+
+typedef struct {
+    const char *label;
+    int obstacle_type;
+    int obstacle_texture;
+} TunnelObstaclePreset;
+
+typedef struct {
+    const char *label;
+    int def_index;
+} TunnelEnemyPreset;
+
+typedef struct {
+    char label[32];
+    int face_count;
+    int faces[8];
+    int floor_tex;
+    int wall_tex;
+    unsigned char r, g, b;
+} TunnelTexGroup;
+
+typedef struct {
+    double x, y, z;
+    int def_index;
+    int seg_index;
+    double lateral;
+    double depth_t;
+} EdTunnelEnemy;
+
 typedef struct {
     double x, y, z;
     int cave, walls_closed, wall_group, floor_group;
@@ -30,6 +79,11 @@ typedef struct {
     unsigned char underlay[2];
     int native; /* Preserve imported geometry without editor metadata until edited. */
     char reference[33];
+    unsigned char seg_group[EDITOR_SEGMENTS];
+    short obs_type[EDITOR_SEGMENTS];
+    short obs_tex[EDITOR_SEGMENTS];
+    EdTunnelEnemy enemies[EDITOR_TUNNEL_MAX_ENEMIES];
+    int enemy_count;
 } EdPath;
 
 typedef struct {
@@ -120,12 +174,23 @@ struct TvEditor {
     char transmission[512];
     EdPath *paths;
     int path_index, anchor, dragging, drag_height, drag_y, tunnel_tool;
+    int tunnel_tex_group;
+    int tunnel_obstacle_idx;
+    int tunnel_enemy_idx;
+    int tunnel_paint_dragging;
+    int tunnel_drag_enemy;
+    double tunnel_drag_enemy_y;
     double zoom, center_x, center_z;
     EdAnchor drag_origin;
     int drag_inserted;
     SDL_Texture **entity_images;
     size_t entity_count;
     int texture_dirty;
+    int terrain_dirty;
+    int entities_dirty;
+    int tunnels_dirty;
+    int textures_dirty;
+    int episode_meta_dirty;
     int structure_dominant;
     int paint_dragging;
     int paint_button;
@@ -147,10 +212,22 @@ struct TvEditor {
     int undo_pos;
     int stroke_dirty;
 
+    EditorSnapshot *playtest_snapshot;
+    TvEditorMode playtest_return_mode;
+    int in_playtest;
+
     CustomTexEntry custom_tex[MAX_CUSTOM_TEX];
     int custom_tex_count;
     SDL_Texture *tex_previews[TV_MAX_TEXTURES];
     size_t tex_preview_count;
+    SDL_Texture *tunnel_tex_previews[TV_MAX_TEXTURES];
+    size_t tunnel_tex_count;
+    SDL_Texture *tunnel_obs_previews[EDITOR_TUNNEL_MAX_OBSTACLES];
+    int tunnel_obs_preview_count;
+    SDL_Texture *tunnel_enemy_images[8];
+    char tunnel_enemy_labels[8][64];
+    char tunnel_enemy_models[8][33];
+    int tunnel_enemy_count;
     struct EditorDialog *dialog;
     double drag_timer;
 
@@ -158,6 +235,42 @@ struct TvEditor {
 };
 
 void set_status(TvEditor *ed, const char *msg);
+void editor_clear_dirty(TvEditor *ed);
+void editor_mark_terrain_dirty(TvEditor *ed);
+void editor_mark_entities_dirty(TvEditor *ed);
+void editor_mark_tunnels_dirty(TvEditor *ed);
+void editor_mark_textures_dirty(TvEditor *ed);
+void editor_mark_episode_meta_dirty(TvEditor *ed);
+void editor_set_episode_mode(TvEditor *ed, int append_existing);
+void editor_request_load_level(TvEditor *ed, int mod_index, int level_index);
+void editor_request_theme_switch(TvEditor *ed, int theme_index);
+void editor_request_playtest(TvEditor *ed);
+void editor_request_exit(TvEditor *ed);
+int editor_is_narrative_locked(const TvEditor *ed);
+int editor_show_tunnel_toggle(const TvEditor *ed);
+void editor_select_tunnel(TvEditor *ed, int delta);
+void editor_set_tunnel_tool(TvEditor *ed, int tool);
+void editor_set_tunnel_tex_group(TvEditor *ed, int group);
+void editor_set_tunnel_obstacle(TvEditor *ed, int idx);
+void editor_set_tunnel_enemy(TvEditor *ed, int idx);
+void editor_update_cave_anchor(TvEditor *ed, int walls_closed, int wall_group, int floor_group, int entity);
+int editor_normalize_vfs_path(const char *in, char *out, size_t out_size);
+int editor_vfs_to_pod_path(const char *canonical, char *out, size_t out_size);
+int editor_map_custom_tex_name(size_t slot, int tex_idx, const char *working_name, char out[33]);
+int editor_pod_has_collision(const TvPod *pod, const char *pod_path);
+int editor_tunnel_group_count(const TvEditor *ed);
+int editor_tunnel_get_group(const TvEditor *ed, int group_idx, TunnelTexGroup *out);
+int editor_tunnel_apply_group_to_segment(TvEditor *ed, size_t path_idx, int seg_idx, int group_idx);
+int editor_tunnel_apply_group_to_all(TvEditor *ed, size_t path_idx, int group_idx);
+int editor_tunnel_obstacle_count(int theme_index);
+const TunnelObstaclePreset *editor_tunnel_obstacle_at(int theme_index, int idx);
+int editor_tunnel_place_obstacle(TvEditor *ed, size_t path_idx, int seg_idx, int preset_idx);
+int editor_tunnel_remove_obstacle(TvEditor *ed, size_t path_idx, int seg_idx);
+int editor_tunnel_enemy_preset_count(int theme_index);
+const TunnelEnemyPreset *editor_tunnel_enemy_preset_at(int theme_index, int idx);
+int editor_tunnel_place_enemy(TvEditor *ed, size_t path_idx, double wx, double wz, int preset_idx);
+int editor_tunnel_remove_nearest_item(TvEditor *ed, size_t path_idx, double wx, double wz, double max_dist);
+int editor_tunnel_segment_count(const EdPath *q);
 void push_undo(TvEditor *ed);
 void sync_terrain_gpu(TvEditor *ed);
 void apply_undo(TvEditor *ed);
@@ -221,5 +334,9 @@ void editor_promote(TvEditor *ed, size_t i);
 void editor_remove_route(TvEditor *ed, size_t index);
 void editor_entity_previews(TvEditor *ed);
 void editor_free_entities(TvEditor *ed);
+SDL_Texture *editor_model_thumbnail(SDL_Renderer *renderer, const TvModel *model);
+void editor_rebuild_tunnel_previews(TvEditor *ed);
+void editor_free_tunnel_previews(TvEditor *ed);
+SDL_Texture *editor_tunnel_group_preview(const TvEditor *ed, int group_idx);
 void editor_restore_snapshot(TvEditor *ed);
 #endif
