@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - name: Check out the commit
         uses: actions/checkout@v4
@@ -47,6 +48,7 @@ jobs:
             VERSION="$(tr -d ' \r\n' < src/version.txt)"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   appimage:
     name: Build the Linux AppImage
@@ -55,9 +57,8 @@ jobs:
     steps:
       - name: Check out the commit
         uses: actions/checkout@v4
-
-      - name: Write the version into version.txt
-        run: echo "${{ needs.version.outputs.version }}" > src/version.txt
+        with:
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Install build dependencies
         run: |
@@ -161,12 +162,8 @@ jobs:
     steps:
       - name: Check out the commit
         uses: actions/checkout@v4
-
-      - name: Write the version into version.txt
-        # Git Bash ships with the runner; the job-wide msys2 shell only
-        # exists after the setup-msys2 step below.
-        shell: bash
-        run: echo "${{ needs.version.outputs.version }}" > src/version.txt
+        with:
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Set up the UCRT64 toolchain
         uses: msys2/setup-msys2@v2
@@ -183,7 +180,24 @@ jobs:
             mingw-w64-ucrt-x86_64-ntldd
             zip
 
+      - name: Resolve the UCRT64 directory for actions/cache
+        id: ucrt64
+        run: echo "prefix=$(cygpath -m /ucrt64)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.ucrt64.outputs.prefix }}/bin/SDL3.dll
+            ${{ steps.ucrt64.outputs.prefix }}/include/SDL3
+            ${{ steps.ucrt64.outputs.prefix }}/lib/libSDL3*
+            ${{ steps.ucrt64.outputs.prefix }}/lib/pkgconfig/sdl3.pc
+            ${{ steps.ucrt64.outputs.prefix }}/lib/cmake/SDL3
+          key: SDL3-${{ env.SDL_VERSION }}-windows-ucrt64-x64
+
       - name: Build and install SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
         # Installed into the ucrt64 prefix so pkg-config finds sdl3.pc on
         # its default search path: the msys2 shell does not convert
         # PKG_CONFIG_PATH for the native Windows pkgconf, and a workspace
@@ -240,7 +254,7 @@ jobs:
 
       - name: Attach the zip to the release
         # Git Bash keeps the Windows PATH: the msys2 login shell drops it,
-        # so gh would not be found there (same as the version step above).
+        # so gh would not be found there.
         if: github.ref_type == 'tag'
         shell: bash
         run: |
