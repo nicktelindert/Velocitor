@@ -243,15 +243,15 @@ vec2 water_ripple_grad(vec2 p, float t, out float crest)
     vec2 k2 = vec2(-4.0, 7.0) * k_scale;
     vec2 k3 = vec2(11.0, -9.0) * k_scale;
     vec2 k4 = vec2(-13.0, -7.0) * k_scale;
-    float p1 = dot(p, k1) + t * 1.25;
-    float p2 = dot(p, k2) - t * 1.65;
-    float p3 = dot(p, k3) + t * 2.35;
-    float p4 = dot(p, k4) - t * 2.85;
+    float p1 = dot(p, k1) + t * 1.55;
+    float p2 = dot(p, k2) - t * 2.05;
+    float p3 = dot(p, k3) + t * 2.85;
+    float p4 = dot(p, k4) - t * 3.45;
     crest = sin(p1) * 0.40 + sin(p2) * 0.30 + sin(p3) * 0.18 + sin(p4) * 0.12;
-    vec2 g = normalize(k1) * (cos(p1) * 0.110)
-           + normalize(k2) * (cos(p2) * 0.085)
-           + normalize(k3) * (cos(p3) * 0.055)
-           + normalize(k4) * (cos(p4) * 0.038);
+    vec2 g = normalize(k1) * (cos(p1) * 0.185)
+           + normalize(k2) * (cos(p2) * 0.145)
+           + normalize(k3) * (cos(p3) * 0.095)
+           + normalize(k4) * (cos(p4) * 0.068);
     return g;
 }
 
@@ -336,9 +336,9 @@ void main()
                                     T, B, n_base, view.z, local_mean, border_fade, rel_h);
         }
         if (is_water && water_mask > 0.001) {
-            water_fade = smoothstep(46.0, 4.0, view.z) * water_mask;
+            water_fade = smoothstep(56.0, 4.0, view.z) * water_mask;
             water_grad = water_ripple_grad(world_xz, anim_time, water_crest);
-            vec2 uv_off = vec2(water_grad.y, water_grad.x) * (0.11 * water_fade * border_fade);
+            vec2 uv_off = vec2(water_grad.y, water_grad.x) * (0.20 * water_fade * border_fade);
             sample_uv = clamp(sample_uv + uv_off, vec2(0.002), vec2(0.998));
         } else if (is_lava) {
             float lava_fade = smoothstep(46.0, 4.0, view.z);
@@ -357,13 +357,13 @@ void main()
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
-            ts.xy *= mix(1.85, 0.40, water_mask);
+            ts.xy *= mix(1.85, 0.22, water_mask);
             ts.z = max(ts.z, 0.08);
             ts = normalize(ts);
             N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n_base * ts.z);
         }
         if (is_water && has_tbn && water_fade > 0.001) {
-            N = normalize(N - B * (water_grad.x * water_fade) - T * (water_grad.y * water_fade));
+            N = normalize(N - B * (water_grad.x * water_fade * 1.35) - T * (water_grad.y * water_fade * 1.35));
         } else if (is_lava && has_tbn && lava_molten > 0.001) {
             N = normalize(N - B * lava_grad.x - T * lava_grad.y);
         }
@@ -373,7 +373,7 @@ void main()
             roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
         }
         if (is_water && water_mask > 0.001) {
-            roughness = mix(roughness, 0.28, 0.82 * water_mask);
+            roughness = mix(roughness, 0.15, 0.90 * water_mask);
         }
         mat_n = N;
         mat_r = roughness;
@@ -431,9 +431,10 @@ void main()
             lit_lin = lin_albedo * tint_lin * cavity;
         }
         if (is_water && water_fade > 0.001) {
-            /* Subtle sunlit sheen on wave crests so motion reads from any angle. */
-            float crest_sheen = smoothstep(0.15, 0.85, water_crest) * 0.055 * water_fade;
-            lit_lin += mix(lin_albedo, vec3(0.55, 0.78, 0.82), 0.5) * crest_sheen;
+            /* Richer wave crest/trough contrast and sunlit sparkle on moving ripples. */
+            lit_lin *= 1.0 + 0.14 * water_crest * water_fade;
+            float crest_sheen = smoothstep(0.08, 0.78, water_crest) * 0.16 * water_fade;
+            lit_lin += mix(lin_albedo, vec3(0.62, 0.86, 0.94), 0.55) * crest_sheen;
         } else if (is_lava && lava_molten > 0.001) {
             /* Travelling heat waves around the lava's own color (no flat tint washout). */
             float heat_wave = lava_pulse * 2.0 - 1.0;
