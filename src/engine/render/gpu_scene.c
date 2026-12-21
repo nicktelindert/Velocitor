@@ -2280,7 +2280,7 @@ static void draw_sky_in_pass(const TvGpuScene *scene, SDL_GPUCommandBuffer *comm
         {sk->up[0], sk->up[1], sk->up[2], sk->sun_weight},
         {sk->forward[0], sk->forward[1], sk->forward[2], (float)flags},
         {sk->sun_world[0], sk->sun_world[1], sk->sun_world[2], sk->cloud_mist},
-        {sk->zenith[0], sk->zenith[1], sk->zenith[2], 0.0f},
+        {sk->zenith[0], sk->zenith[1], sk->zenith[2], scene->lighting.light_meta[3]},
         {sk->horizon[0], sk->horizon[1], sk->horizon[2], 0.0f}
     };
     SDL_GPUTextureSamplerBinding sky_sample = {
