@@ -13,6 +13,7 @@
      overhead. */
 
 layout(set = 2, binding = 0) uniform sampler2D sky_tex;
+layout(set = 2, binding = 1) uniform sampler2D depth_image;
 
 layout(set = 3, binding = 0) uniform SkyParams {
     vec4 proj_size;    /* xy: w/(2*f), h/(2*f), zw: viewport width, height */
@@ -210,32 +211,40 @@ float sample_cloud_density(vec3 p, float y_bot, float y_top, float tile_scale,
     float billow = clamp((raw_shape - 0.24) / 0.48, 0.0, 1.0);
     float base_d = billow * height_profile;
     float threshold = 1.0 - coverage;
-    float d = smoothstep(threshold, threshold + 0.20, base_d);
-    return d * 1.85;
+    float d = smoothstep(threshold, threshold + 0.17, base_d);
+    return d * 2.45;
 }
 
-/* Raymarch the 3D volumetric cloud layer between [y_bot, y_top]. */
+/* Raymarch the 3D volumetric cloud layer between [y_bot, y_top], depth-clamped
+   to scene_dist so mountains, terrain and ships interact softly with the clouds. */
 void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
                              float tile_scale, vec3 sun_dir, float sun_w,
-                             vec3 horizon, vec3 zenith, bool above_deck,
+                             vec3 horizon, vec3 zenith, float scene_dist, bool above_deck,
                              out vec3 cloud_rgb, out float cloud_alpha, out float hit_dist)
 {
     cloud_rgb = vec3(0.0);
     cloud_alpha = 0.0;
     hit_dist = 512.0;
 
-    if (abs(dir.y) < 0.0008) return;
-    float t0 = (y_bot - cam_pos.y) / dir.y;
-    float t1 = (y_top - cam_pos.y) / dir.y;
-    float t_enter = min(t0, t1);
-    float t_exit = max(t0, t1);
-    if (t_exit <= 0.05) return;
+    float t_enter, t_exit;
+    bool inside = (cam_pos.y >= y_bot && cam_pos.y <= y_top);
+    if (abs(dir.y) < 0.0008) {
+        if (!inside) return;
+        t_enter = 0.05;
+        t_exit = 34.0;
+    } else {
+        float t0 = (y_bot - cam_pos.y) / dir.y;
+        float t1 = (y_top - cam_pos.y) / dir.y;
+        t_enter = min(t0, t1);
+        t_exit = max(t0, t1);
+        if (t_exit <= 0.05) return;
+    }
 
     float t_start = max(t_enter, 0.05);
     float max_march = above_deck ? 150.0 : 135.0;
-    /* Cap the per-ray slab span so grazing horizon rays never take huge steps
-       that slice through cloud billows. */
-    float t_end = min(t_exit, min(max_march, t_start + 34.0));
+    /* Cap the per-ray slab span and clamp to scene_dist so geometry in front
+       of or inside the cloud layer occludes clouds with soft volumetric edges. */
+    float t_end = min(t_exit, min(max_march, min(t_start + 34.0, scene_dist)));
     if (t_end <= t_start) return;
 
     hit_dist = t_start;
@@ -252,7 +261,7 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
     float t = t_start + dt * (0.5 + j * smoothstep(0.35, 1.35, dt));
 
     float sun_cos = dot(dir, sun_dir);
-    float phase = mix(hg_phase(sun_cos, 0.58), hg_phase(sun_cos, -0.20), 0.25);
+    float phase = mix(hg_phase(sun_cos, 0.58), hg_phase(sun_cos, -0.22), 0.28);
     float silver_boost = clamp(phase * 3.8, 0.25, 2.2);
 
     vec3 accum = vec3(0.0);
@@ -265,32 +274,44 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
         float detail_lod = smoothstep(95.0, 22.0, t);
         float d = sample_cloud_density(p, y_bot, y_top, tile_scale, mean_lum, true, detail_lod, bp_col);
         if (d > 0.003) {
-            /* Two-tap directional light march toward sun for 3D self-shadowing
-               (both on cloud undersides and in valleys between cumulus tops). */
+            /* Two-tap directional light march toward sun with dual-octave
+               Beer-Lambert multi-scattering for soft, natural luminous clouds. */
             vec3 unused_col;
             float d_sun = sample_cloud_density(p + sun_dir * 0.45, y_bot, y_top, tile_scale,
                                                mean_lum, false, 0.0, unused_col) * 0.65
                         + sample_cloud_density(p + sun_dir * 1.15, y_bot, y_top, tile_scale,
                                                mean_lum, false, 0.0, unused_col) * 0.85;
             float h = clamp((p.y - y_bot) / max(y_top - y_bot, 0.01), 0.0, 1.0);
-            float beer = exp(-d_sun * 1.9);
+            float beer = max(exp(-d_sun * 1.85), 0.36 * exp(-d_sun * 0.42));
             /* Powder effect brightens billowy cloud edges against the sun. */
             float powder = 1.0 - exp(-d * 2.2);
             float sun_energy = beer * mix(0.55, 1.0, powder) * silver_boost;
 
             /* Derive authentic lit & shadowed cloud colors from the blueprint + level palette,
                keeping highlights unclipped so cloud tops retain sculpted 3D relief. */
-            vec3 lit_tint = mix(bp_col, max(bp_col, horizon), 0.22);
-            vec3 shadow_tint = mix(bp_col * 0.36 + zenith * 0.14, horizon * 0.32, 0.25);
+            vec3 lit_tint = bright_zenith > 0.05
+                ? mix(bp_col, max(bp_col, horizon), 0.22)
+                : mix(bp_col * 1.25, max(bp_col, horizon * 1.35), 0.38);
+            vec3 shadow_tint = bright_zenith > 0.05
+                ? mix(bp_col * 0.36 + zenith * 0.14, horizon * 0.32, 0.25)
+                : mix(bp_col * 0.42, horizon * 0.45, 0.35);
             float top_ambient = mix(0.22, 0.88, h);
-            vec3 sun_col = bright_zenith > 0.05 ? vec3(1.0, 0.95, 0.86) : (horizon * 1.25 + vec3(0.16, 0.07, 0.03));
+            vec3 sun_col = bright_zenith > 0.05 ? vec3(1.0, 0.95, 0.86) : (horizon * 1.35 + vec3(0.22, 0.09, 0.03));
             vec3 local_lit = mix(shadow_tint, lit_tint, clamp(top_ambient * 0.48 + beer * 0.52, 0.0, 1.0))
-                           + lit_tint * sun_col * (sun_energy * 0.24 * eff_sun_w);
+                           + lit_tint * sun_col * (sun_energy * 0.26 * eff_sun_w);
+            if (bright_zenith <= 0.05) {
+                /* Warm volcanic under-glow illuminates dark-sky clouds from below. */
+                local_lit += horizon * ((1.0 - h) * 0.38);
+            }
             /* Soft highlight shoulder prevents bright cloud tops from clipping flat. */
             vec3 over = max(local_lit - vec3(0.80), vec3(0.0));
             local_lit = min(local_lit, vec3(0.80)) + over / (vec3(1.0) + over * 2.5);
 
-            float step_sigma = d * dt * (above_deck ? 0.42 : 0.55);
+            /* Subtle distance aerial perspective ties clouds into the ground fog. */
+            float air_fog = 1.0 - exp(-t * 0.0055);
+            local_lit = mix(local_lit, horizon, air_fog * 0.45);
+
+            float step_sigma = d * dt * (above_deck ? 0.62 : 0.72);
             float step_trans = exp(-step_sigma);
             accum += transmittance * (1.0 - step_trans) * local_lit;
             transmittance *= step_trans;
@@ -314,6 +335,57 @@ void main()
     int flags = int(sky.cam_fwd.w + 0.5);
     bool star_only = (flags & 1) != 0;
     bool draw_stars = (flags & 2) != 0;
+    bool overlay_pass = (flags & 4) != 0;
+
+    if (overlay_pass) {
+        if (star_only) discard;
+        float cam_y = sky.cam_cloud.y;
+        float cloud_y = sky.cam_cloud.w;
+        float y_bot = cloud_y - 0.8;
+        float y_top = cloud_y + 2.2;
+        float mist = clamp(sky.sun_world.w, 0.0, 1.0);
+        if (cam_y < y_bot && dir.y <= 0.0005 && mist <= 0.0) discard;
+        if (cam_y > y_top && dir.y >= -0.0005 && mist <= 0.0) discard;
+
+        float tile_scale = max(sky.cam_right.w, 1.0);
+        float sun_w = sky.cam_up.w;
+        vec3 zenith = sky.zenith_col.rgb;
+        vec3 horizon = sky.horizon_col.rgb;
+        float depth = texelFetch(depth_image, ivec2(gl_FragCoord.xy), 0).r;
+        float scene_dist = depth > 0.0 ? (length(view) * (0.001 / depth)) : 512.0;
+
+        vec3 c_rgb = vec3(0.0);
+        float c_alpha = 0.0;
+        float c_dist = 512.0;
+        bool above_deck = cam_y >= cloud_y;
+        march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot, y_top, tile_scale,
+                                sky.sun_world.xyz, sun_w, horizon, zenith, scene_dist, above_deck,
+                                c_rgb, c_alpha, c_dist);
+
+        /* Inside the cloud layer, keep horizontal clouds fully visible around the ship;
+           outside the layer, fade smoothly near the horizon. */
+        float inside_w = smoothstep(0.0, 0.45, min(cam_y - y_bot, y_top - cam_y));
+        float hor_vis = mix(smoothstep(0.0, 0.10, abs(dir.y)), 1.0, inside_w);
+        float h_fade = hor_vis * exp(-c_dist * 0.0060);
+        float cloud_a = c_alpha * h_fade;
+
+        /* Soft 28% atmospheric haze veil when looking down through gaps from above. */
+        float above_blend = smoothstep(y_top - 0.8, y_top + 0.4, cam_y)
+                          * smoothstep(0.0, 0.08, -dir.y);
+        float gap_haze = 0.28 * above_blend * h_fade;
+        vec3 veil_col = mix(horizon * 0.78, zenith * 0.65, 0.35);
+
+        vec3 rgb = c_rgb * h_fade + (1.0 - cloud_a) * veil_col * gap_haze;
+        float alpha = cloud_a + (1.0 - cloud_a) * gap_haze;
+        if (mist > 0.0) {
+            float m = mist * mist;
+            rgb = mix(rgb, horizon, m);
+            alpha = mix(alpha, 1.0, m);
+        }
+        if (alpha <= 0.001) discard;
+        color = vec4(clamp(rgb, vec3(0.0), vec3(1.0)), clamp(alpha, 0.0, 1.0));
+        return;
+    }
 
     vec3 out_rgb = vec3(0.0);
     if (star_only) {
@@ -321,44 +393,22 @@ void main()
     } else {
         float cam_y = sky.cam_cloud.y;
         float cloud_y = sky.cam_cloud.w;
-        float tile_scale = max(sky.cam_right.w, 1.0);
         float sun_w = sky.cam_up.w;
         vec3 zenith = sky.zenith_col.rgb;
         vec3 horizon = sky.horizon_col.rgb;
 
-        /* 3D cloud deck thickness centered around cloud_y. */
-        float y_bot = cloud_y - 0.5;
-        float y_top = cloud_y + 2.5;
-
         if (cam_y < cloud_y) {
-            if (dir.y > 0.0005) {
-                vec3 sky_bg = eval_sky_dome(dir, horizon, zenith, sky.sun_world.xyz, sun_w, draw_stars);
-                vec3 c_rgb;
-                float c_alpha, c_dist;
-                march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot, y_top, tile_scale,
-                                        sky.sun_world.xyz, sun_w, horizon, zenith, false,
-                                        c_rgb, c_alpha, c_dist);
-                vec3 composed = sky_bg * (1.0 - c_alpha) + c_rgb;
-                float h_fade = smoothstep(0.0, 0.11, dir.y) * exp(-c_dist * 0.0065);
-                out_rgb = mix(horizon, composed, h_fade);
-            } else {
-                out_rgb = horizon;
-            }
+            out_rgb = dir.y > 0.0005
+                ? eval_sky_dome(dir, horizon, zenith, sky.sun_world.xyz, sun_w, draw_stars)
+                : horizon;
         } else {
             if (dir.y < -0.0005) {
-                /* Below horizon when above clouds: match the open, airy cloud
-                   separation seen from below over a clean sky-tinted atmospheric depth. */
+                /* Background beyond terrain draw distance; the 3D volumetric
+                   cloud layer blends on top in the 1x post-pass. */
                 float nadir = smoothstep(0.0, 0.60, -dir.y);
-                vec3 deep_atmo = mix(horizon * 0.50, zenith * 0.44, 0.45 + 0.45 * nadir);
-                vec3 sea_base = mix(horizon * 0.72, deep_atmo, 0.35 + 0.65 * nadir);
-                vec3 c_rgb;
-                float c_alpha, c_dist;
-                march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot - 0.7, y_top - 0.9, tile_scale,
-                                        sky.sun_world.xyz, sun_w, horizon, zenith, true,
-                                        c_rgb, c_alpha, c_dist);
-                vec3 composed = sea_base * (1.0 - c_alpha) + c_rgb;
-                float h_fade = smoothstep(0.0, 0.11, -dir.y) * exp(-c_dist * 0.0065);
-                out_rgb = mix(horizon, composed, h_fade);
+                vec3 deep_atmo = mix(horizon * 0.34, zenith * 0.30, 0.45 + 0.45 * nadir);
+                vec3 sea_base = mix(horizon * 0.50, deep_atmo, 0.35 + 0.65 * nadir);
+                out_rgb = mix(horizon, sea_base, smoothstep(0.0, 0.11, -dir.y));
             } else {
                 out_rgb = eval_sky_dome(dir, horizon, zenith, sky.sun_world.xyz, sun_w, draw_stars);
             }

@@ -449,7 +449,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
        star-sky worlds), expand the visible tile radius proportionally to height
        above the ground so the repeating terrain never shows a hard square edge
        in the downward frustum. */
-    if (space != TV_SPACE_CAVE && !above_clouds) {
+    if (space != TV_SPACE_CAVE) {
         double ground_y = tv_terrain_height(terrain, camera->x, camera->z);
         double alt = fmax(0.0, camera->y - ground_y);
         int alt_range = (int)ceil(alt * 2.3) + 4;
@@ -461,7 +461,9 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         double dist_to_deck = fabs(camera->y - TV_CLOUD_DECK_ALTITUDE);
         if (dist_to_deck < 0.45) {
             double t = fmax(0.0, fmin(1.0, (0.45 - dist_to_deck) / (0.45 - 0.07)));
-            cloud_mist = (float)(t * t * (3.0 - 2.0 * t));
+            /* Keep immersion mist subtle so real 3D volumetric clouds remain
+               visible streaming past the ship when flying through the layer. */
+            cloud_mist = (float)(t * t * (3.0 - 2.0 * t) * 0.22);
         }
     }
     int sky_width = height * 4 / 3;
@@ -503,7 +505,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!terrain->atmosphere.enabled) {
             fog.camera_density[3] = 0.0f;
         } else if (has_clouds && camera->y > TV_CLOUD_DECK_ALTITUDE - 0.2) {
-            double fade = fmax(0.0, fmin(1.0, 1.0 - (camera->y - (TV_CLOUD_DECK_ALTITUDE - 0.2)) / 1.1));
+            double fade = fmax(0.45, fmin(1.0, 1.0 - (camera->y - (TV_CLOUD_DECK_ALTITUDE - 0.2)) / 2.2));
             fog.camera_density[3] = (float)(fog.camera_density[3] * fade);
         }
         if (!tv_gpu_scene_volumetric_fog(view.gpu, (float)projection.focal, &fog)) return 0;
@@ -729,7 +731,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
             }
         }
     }
-    if (gpu_terrain && !above_clouds) {
+    if (gpu_terrain) {
         /* Queue the GPU terrain front-to-back in Chebyshev rings around the
            camera: Early-Z then rejects hidden tiles at 8x MSAA instead of
            paying the full MRT bandwidth for the distant terrain first. */
@@ -784,7 +786,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         double dz = tv_world_offset_to_map(obj->z, def->offset_z) - camera->z;
         double radius;
         if (!obj->strength) continue;
-        if (above_clouds) {
+        if (above_clouds && !view.gpu) {
             TvFighter scratch;
             const TvFighter *pose = tv_world_object_pose(terrain, objects, fighters, tanks,
                                                          i, cave_boss, &scratch);
@@ -820,7 +822,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         const TvPickup *p = &pickups->items[i];
         double dx, dz;
         if (!p->active) continue;
-        if (above_clouds && p->y < TV_CLOUD_DECK_ALTITUDE - 0.35) continue;
+        if (above_clouds && !view.gpu && p->y < TV_CLOUD_DECK_ALTITUDE - 0.35) continue;
         dx = p->x - camera->x; dz = p->z - camera->z;
         if (terrain->bounded && (fabs(dx) > 128 || fabs(dz) > 128)) continue;
         dx -= floor((dx + 128.0) / 256.0) * 256.0;
@@ -828,7 +830,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         if (!tv_flight_surface_item_add(&items, &count, &capacity, camera,
                               camera->x + dx, camera->z + dz, p->radius, i, 4, range)) goto done;
     }
-    if (mission && !above_clouds) {
+    if (mission && (!above_clouds || view.gpu)) {
         for (i = 0; i < mission->waypoint_count; ++i) {
             const TvWaypoint *point = &mission->waypoints[i];
             double dx, dz;
@@ -964,7 +966,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
         }
     }
     if (!tv_flight_batch_flush(&batch)) goto done;
-    if (overlay && view.gpu && space != TV_SPACE_CAVE && !above_clouds) {
+    if (overlay && view.gpu && space != TV_SPACE_CAVE) {
         /* The GPU scene draws the surface overlay once per frame with the
            full range window instead of once per terrain tile. */
         TvFlightCamera whole = *camera;
