@@ -50,21 +50,27 @@ float ign(vec2 p)
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-/* Smooth 3D value noise for fluffy volumetric cumulus shapes. */
-float vnoise3(vec3 p)
+/* Smooth 3D value noise with bit-exact power-of-two XZ periodicity (mask = period - 1)
+   so there are never float mod() seams or jumps across the 256-tile toroidal world wrap. */
+float vnoise3_periodic(vec3 p, int period_mask, float seed)
 {
-    vec3 i = floor(p);
+    vec3 fl = floor(p);
     vec3 f = fract(p);
     vec3 u = f * f * (3.0 - 2.0 * f);
 
-    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
+    ivec2 xz0 = ivec2(fl.xz) & period_mask;
+    ivec2 xz1 = (xz0 + 1) & period_mask;
+    float y0 = fl.y;
+    float y1 = y0 + 1.0;
+
+    float n000 = hash13(vec3(float(xz0.x), y0, float(xz0.y)) + seed);
+    float n100 = hash13(vec3(float(xz1.x), y0, float(xz0.y)) + seed);
+    float n010 = hash13(vec3(float(xz0.x), y1, float(xz0.y)) + seed);
+    float n110 = hash13(vec3(float(xz1.x), y1, float(xz0.y)) + seed);
+    float n001 = hash13(vec3(float(xz0.x), y0, float(xz1.y)) + seed);
+    float n101 = hash13(vec3(float(xz1.x), y0, float(xz1.y)) + seed);
+    float n011 = hash13(vec3(float(xz0.x), y1, float(xz1.y)) + seed);
+    float n111 = hash13(vec3(float(xz1.x), y1, float(xz1.y)) + seed);
 
     float nx00 = mix(n000, n100, u.x);
     float nx10 = mix(n010, n110, u.x);
@@ -74,16 +80,22 @@ float vnoise3(vec3 p)
     return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
 
-/* 4-octave 3D fBM with domain rotation per octave so clouds never look grid-aligned. */
-float cloud_fbm3(vec3 p)
+/* 4-octave 3D fBM with exact power-of-two XZ periodicity (64 -> 128 -> 256 -> 512)
+   and distance-based octave band-limiting so clouds stay locked across map wraps. */
+float cloud_fbm3(vec3 p, float detail_lod)
 {
     float v = 0.0;
     float amp = 0.52;
-    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    int mask = 63;
+    float seed = 0.0;
     for (int i = 0; i < 4; ++i) {
-        v += amp * vnoise3(p);
-        p.xz = rot * p.xz * 2.04 + vec2(17.3, 9.1);
+        float w = (i >= 2) ? detail_lod : 1.0;
+        vec3 sp = (i == 1 || i == 3) ? vec3(p.z, p.y, p.x) : p;
+        v += amp * mix(0.5, vnoise3_periodic(sp, mask, seed), w);
+        p.xz *= 2.0;
         p.y = p.y * 2.08 + 5.7;
+        mask = (mask << 1) | 1;
+        seed += 19.37;
         amp *= 0.48;
     }
     return v;
@@ -161,7 +173,7 @@ vec3 eval_sky_dome(vec3 dir, vec3 horizon, vec3 zenith, vec3 sun_dir, float sun_
 /* Evaluates volumetric cloud density at world position p using sky_tex as a
    macro blueprint for coverage and tint, sculpted with 3D cumulus fBM. */
 float sample_cloud_density(vec3 p, float y_bot, float y_top, float tile_scale,
-                           float mean_lum, bool high_detail, out vec3 bp_col)
+                           float mean_lum, bool high_detail, float detail_lod, out vec3 bp_col)
 {
     float h = (p.y - y_bot) / max(y_top - y_bot, 0.01);
     if (h <= 0.0 || h >= 1.0) {
@@ -171,26 +183,35 @@ float sample_cloud_density(vec3 p, float y_bot, float y_top, float tile_scale,
     /* Cumulus vertical profile: flat buoyant base, billowy rounded tops. */
     float height_profile = smoothstep(0.0, 0.16, h) * smoothstep(1.0, 0.22, h);
 
-    /* Slow steady directional wind drift (coherent across blueprint and 3D noise). */
+    /* Slow steady directional wind drift (no hard mod needed: both blueprint
+       and 3D noise wrap seamlessly with exact power-of-two 256-tile periods). */
     vec2 drifted_xz = p.xz - vec2(0.18, 0.07) * sky.zenith_col.w;
 
-    /* Sample original sky texture as a soft macro blueprint (mip 1.0). */
-    vec2 bp_uv = drifted_xz / tile_scale;
-    bp_col = textureLod(sky_tex, bp_uv, 1.0).rgb;
+    /* Sample original sky texture as a soft macro blueprint (mip 1.0) with an
+       exact power-of-two repeat count (16 per 256 tiles) and mirror-wrap. */
+    vec2 bp_uv = drifted_xz * (16.0 / 256.0);
+    vec2 mirror_uv = 1.0 - abs(mod(bp_uv, 2.0) - 1.0);
+    mirror_uv = clamp(mirror_uv, vec2(0.002), vec2(0.998));
+    bp_col = textureLod(sky_tex, mirror_uv, 1.0).rgb;
     float bp_lum = dot(bp_col, vec3(0.299, 0.587, 0.114));
     /* Relative coverage around the level's own mean luminance so both bright
-       (Arctic/Desert) and dark (Lava/Alien) skies produce rich 3D clouds. */
+       (Arctic/Desert) and dark (Lava/Alien) skies produce rich 3D clouds with
+       clean, open sky gaps between cloud formations. */
     float rel = (bp_lum - mean_lum) / max(mean_lum * 0.55, 0.12);
-    float coverage = clamp(0.48 + rel * 0.42, 0.10, 0.92);
+    float coverage = clamp(0.40 + rel * 0.44, 0.08, 0.88);
 
-    /* 3D billowy cumulus noise remapped to [0..1] + cumulus height profile. */
-    vec3 np = vec3(drifted_xz * (6.5 / tile_scale), p.y * 0.85);
-    float raw_shape = high_detail ? cloud_fbm3(np) : (0.55 * vnoise3(np) + 0.45 * vnoise3(np * 2.05 + 7.1));
+    /* 3D billowy cumulus noise periodic over 256 tiles (period_xz = 64). */
+    vec3 np = vec3(drifted_xz * (64.0 / 256.0), p.y * 0.85);
+    float raw_shape = high_detail
+        ? cloud_fbm3(np, detail_lod)
+        : (0.55 * vnoise3_periodic(np, 63, 0.0)
+         + 0.45 * vnoise3_periodic(vec3(np.z * 2.0, np.y * 2.08 + 5.7, np.x * 2.0),
+                                   127, 19.37));
     float billow = clamp((raw_shape - 0.24) / 0.48, 0.0, 1.0);
     float base_d = billow * height_profile;
     float threshold = 1.0 - coverage;
-    float d = smoothstep(threshold, threshold + 0.30, base_d);
-    return d * 1.55;
+    float d = smoothstep(threshold, threshold + 0.20, base_d);
+    return d * 1.85;
 }
 
 /* Raymarch the 3D volumetric cloud layer between [y_bot, y_top]. */
@@ -212,7 +233,9 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
 
     float t_start = max(t_enter, 0.05);
     float max_march = above_deck ? 150.0 : 135.0;
-    float t_end = min(t_exit, max_march);
+    /* Cap the per-ray slab span so grazing horizon rays never take huge steps
+       that slice through cloud billows. */
+    float t_end = min(t_exit, min(max_march, t_start + 34.0));
     if (t_end <= t_start) return;
 
     hit_dist = t_start;
@@ -221,10 +244,12 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
     float bright_zenith = max(zenith.r, max(zenith.g, zenith.b));
     float eff_sun_w = bright_zenith > 0.05 ? max(sun_w, 0.25) : max(sun_w, 0.15);
 
-    const int STEPS = 14;
+    const int STEPS = 20;
     float dt = (t_end - t_start) / float(STEPS);
-    float jitter = ign(gl_FragCoord.xy);
-    float t = t_start + dt * jitter;
+    /* Smooth white-hash jitter only where dt is large enough to slice clouds:
+       removes both horizontal contour ripples and diagonal IGN hatching. */
+    float j = hash13(vec3(gl_FragCoord.xy, 13.7)) - 0.5;
+    float t = t_start + dt * (0.5 + j * smoothstep(0.35, 1.35, dt));
 
     float sun_cos = dot(dir, sun_dir);
     float phase = mix(hg_phase(sun_cos, 0.58), hg_phase(sun_cos, -0.20), 0.25);
@@ -237,15 +262,16 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
         if (transmittance < 0.025) break;
         vec3 p = cam_pos + dir * t;
         vec3 bp_col;
-        float d = sample_cloud_density(p, y_bot, y_top, tile_scale, mean_lum, true, bp_col);
+        float detail_lod = smoothstep(95.0, 22.0, t);
+        float d = sample_cloud_density(p, y_bot, y_top, tile_scale, mean_lum, true, detail_lod, bp_col);
         if (d > 0.003) {
             /* Two-tap directional light march toward sun for 3D self-shadowing
                (both on cloud undersides and in valleys between cumulus tops). */
             vec3 unused_col;
             float d_sun = sample_cloud_density(p + sun_dir * 0.45, y_bot, y_top, tile_scale,
-                                               mean_lum, false, unused_col) * 0.65
+                                               mean_lum, false, 0.0, unused_col) * 0.65
                         + sample_cloud_density(p + sun_dir * 1.15, y_bot, y_top, tile_scale,
-                                               mean_lum, false, unused_col) * 0.85;
+                                               mean_lum, false, 0.0, unused_col) * 0.85;
             float h = clamp((p.y - y_bot) / max(y_top - y_bot, 0.01), 0.0, 1.0);
             float beer = exp(-d_sun * 1.9);
             /* Powder effect brightens billowy cloud edges against the sun. */
@@ -264,7 +290,7 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
             vec3 over = max(local_lit - vec3(0.80), vec3(0.0));
             local_lit = min(local_lit, vec3(0.80)) + over / (vec3(1.0) + over * 2.5);
 
-            float step_sigma = d * dt * 0.55;
+            float step_sigma = d * dt * (above_deck ? 0.42 : 0.55);
             float step_trans = exp(-step_sigma);
             accum += transmittance * (1.0 - step_trans) * local_lit;
             transmittance *= step_trans;
@@ -313,22 +339,25 @@ void main()
                                         sky.sun_world.xyz, sun_w, horizon, zenith, false,
                                         c_rgb, c_alpha, c_dist);
                 vec3 composed = sky_bg * (1.0 - c_alpha) + c_rgb;
-                float h_fade = smoothstep(0.0, 0.06, dir.y) * exp(-c_dist * 0.0045);
+                float h_fade = smoothstep(0.0, 0.11, dir.y) * exp(-c_dist * 0.0065);
                 out_rgb = mix(horizon, composed, h_fade);
             } else {
                 out_rgb = horizon;
             }
         } else {
             if (dir.y < -0.0005) {
-                /* Below horizon when above clouds: volumetric 3D cloud sea over deep atmospheric base. */
-                vec3 sea_base = mix(horizon * 0.62, textureLod(sky_tex, vec2(0.5), 10.0).rgb * 0.48, 0.55);
+                /* Below horizon when above clouds: match the open, airy cloud
+                   separation seen from below over a clean sky-tinted atmospheric depth. */
+                float nadir = smoothstep(0.0, 0.60, -dir.y);
+                vec3 deep_atmo = mix(horizon * 0.50, zenith * 0.44, 0.45 + 0.45 * nadir);
+                vec3 sea_base = mix(horizon * 0.72, deep_atmo, 0.35 + 0.65 * nadir);
                 vec3 c_rgb;
                 float c_alpha, c_dist;
-                march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot - 1.2, y_top - 0.6, tile_scale,
+                march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot - 0.7, y_top - 0.9, tile_scale,
                                         sky.sun_world.xyz, sun_w, horizon, zenith, true,
                                         c_rgb, c_alpha, c_dist);
                 vec3 composed = sea_base * (1.0 - c_alpha) + c_rgb;
-                float h_fade = smoothstep(0.0, 0.06, -dir.y) * exp(-c_dist * 0.0045);
+                float h_fade = smoothstep(0.0, 0.11, -dir.y) * exp(-c_dist * 0.0065);
                 out_rgb = mix(horizon, composed, h_fade);
             } else {
                 out_rgb = eval_sky_dome(dir, horizon, zenith, sky.sun_world.xyz, sun_w, draw_stars);
