@@ -220,11 +220,13 @@ float sample_cloud_density(vec3 p, float y_bot, float y_top, float tile_scale,
 void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
                              float tile_scale, vec3 sun_dir, float sun_w,
                              vec3 horizon, vec3 zenith, float scene_dist,
-                             out vec3 cloud_rgb, out float cloud_alpha, out float hit_dist)
+                             out vec3 cloud_rgb, out float cloud_alpha,
+                             out float hit_dist, out float slab_len)
 {
     cloud_rgb = vec3(0.0);
     cloud_alpha = 0.0;
     hit_dist = 512.0;
+    slab_len = 0.0;
 
     float t_enter, t_exit;
     bool inside = (cam_pos.y >= y_bot && cam_pos.y <= y_top);
@@ -248,6 +250,7 @@ void march_volumetric_clouds(vec3 cam_pos, vec3 dir, float y_bot, float y_top,
     if (t_end <= t_start) return;
 
     hit_dist = t_start;
+    slab_len = t_end - t_start;
     vec3 mean_col = textureLod(sky_tex, vec2(0.5), 10.0).rgb;
     float mean_lum = max(dot(mean_col, vec3(0.299, 0.587, 0.114)), 0.06);
     float bright_zenith = max(zenith.r, max(zenith.g, zenith.b));
@@ -357,9 +360,10 @@ void main()
         vec3 c_rgb = vec3(0.0);
         float c_alpha = 0.0;
         float c_dist = 512.0;
+        float slab_len = 0.0;
         march_volumetric_clouds(sky.cam_cloud.xyz, dir, y_bot, y_top, tile_scale,
                                 sky.sun_world.xyz, sun_w, horizon, zenith, scene_dist,
-                                c_rgb, c_alpha, c_dist);
+                                c_rgb, c_alpha, c_dist, slab_len);
 
         /* Inside the cloud layer, keep horizontal clouds fully visible around the ship;
            outside the layer, fade smoothly near the horizon. */
@@ -368,14 +372,20 @@ void main()
         float h_fade = hor_vis * exp(-c_dist * 0.0060);
         float cloud_a = c_alpha * h_fade;
 
-        /* Soft 28% atmospheric haze veil when looking down through gaps from above. */
+        /* Thin volumetric Beer-Lambert mist layer inside [y_bot, y_top] when looking
+           down from above: path length through the slab naturally thickens at grazing
+           angles and thins where tall mountain peaks poke into the cloud layer. */
         float above_blend = smoothstep(y_top - 0.8, y_top + 0.4, cam_y)
                           * smoothstep(0.0, 0.08, -dir.y);
-        float gap_haze = 0.28 * above_blend * h_fade;
-        vec3 veil_col = mix(horizon * 0.78, zenith * 0.65, 0.35);
+        float mist_layer = (1.0 - exp(-slab_len * 0.115)) * above_blend * h_fade;
+        vec3 sky_tint = textureLod(sky_tex, vec2(0.5), 10.0).rgb;
+        float bright_zenith = max(zenith.r, max(zenith.g, zenith.b));
+        vec3 veil_col = bright_zenith > 0.05
+            ? mix(mix(horizon * 0.80, zenith * 0.75, 0.42), sky_tint * 0.88, 0.35)
+            : mix(horizon * 0.85, sky_tint * 1.15, 0.45);
 
-        vec3 rgb = c_rgb * h_fade + (1.0 - cloud_a) * veil_col * gap_haze;
-        float alpha = cloud_a + (1.0 - cloud_a) * gap_haze;
+        vec3 rgb = c_rgb * h_fade + (1.0 - cloud_a) * veil_col * mist_layer;
+        float alpha = cloud_a + (1.0 - cloud_a) * mist_layer;
         if (mist > 0.0) {
             float m = mist * mist;
             rgb = mix(rgb, horizon, m);
