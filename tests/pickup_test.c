@@ -43,6 +43,10 @@ int main(int argc, char **argv)
         core.active = 1; health.shields = 60000;
         CHECK(tv_pickups_collect(&power, &player, &health, &weapon, &burner) == 12);
         CHECK(health.shields == 65535);
+        core.active = 1; health.invulnerable = 1;
+        CHECK(tv_pickups_collect(&power, &player, &health, &weapon, &burner) == 12 && !core.active);
+        CHECK(health.shields == 65535);
+        health.invulnerable = 0;
     }
     {
         TvPickup item = {.x = 2, .y = 2, .z = 3, .radius = 0.1, .active = 1};

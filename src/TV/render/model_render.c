@@ -415,6 +415,7 @@ static SDL_GPUTexture *load_or_gen_model_pbr(SDL_Renderer *renderer, TvPoolEntry
             int scale = gen->w / padded->w;
             SDL_Rect src = {pad * scale, pad * scale, cell * scale, cell * scale};
             SDL_Rect dst = {0, 0, cell, cell};
+            SDL_SetSurfaceBlendMode(gen, SDL_BLENDMODE_NONE);
             ok = scale == 1
                 ? (SDL_BlitSurface(gen, &src, cropped, &dst) ? 1 : 0)
                 : (SDL_BlitSurfaceScaled(gen, &src, cropped, &dst, SDL_SCALEMODE_LINEAR) ? 1 : 0);
@@ -480,6 +481,7 @@ prepare_model:
                 SDL_Surface *p1 = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
                 SDL_Rect src = {pad * 4, pad * 4, 256, 256};
                 SDL_Rect dst = {0, 0, 256, 256};
+                SDL_SetSurfaceBlendMode(up, SDL_BLENDMODE_NONE);
                 if (p1 && !SDL_BlitSurface(up, &src, p1, &dst)) {
                     SDL_DestroySurface(p1);
                     p1 = NULL;
@@ -494,6 +496,7 @@ prepare_model:
                         SDL_Surface *raw_1024 = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
                         SDL_Rect s2 = {pad * 4, pad * 4, 1024, 1024};
                         SDL_Rect d2 = {0, 0, 1024, 1024};
+                        SDL_SetSurfaceBlendMode(p2_up, SDL_BLENDMODE_NONE);
                         if (raw_1024 && SDL_BlitSurface(p2_up, &s2, raw_1024, &d2))
                             albedo_surf = tv_ai_scale_downsample_half(raw_1024);
                         SDL_DestroySurface(raw_1024);
@@ -785,6 +788,8 @@ static int SDLCALL model_albedo_encode_worker(void *data)
 {
     ModelAlbedoEncodeJob *job = (ModelAlbedoEncodeJob *)data;
     job->ok = 1;
+    if (job->pass2_out) SDL_SetSurfaceBlendMode(job->pass2_out, SDL_BLENDMODE_NONE);
+    if (job->upscaled) SDL_SetSurfaceBlendMode(job->upscaled, SDL_BLENDMODE_NONE);
     for (unsigned c = 0; c < job->in_batch; ++c) {
         PendingModelTex *it = &job->list->items[job->up_idx[job->offset + c]];
         int col = (int)(c % job->cols), row = (int)(c / job->cols);
@@ -847,6 +852,7 @@ typedef struct {
 static int SDLCALL model_pbr_encode_worker(void *data)
 {
     ModelPbrEncodeJob *job = (ModelPbrEncodeJob *)data;
+    if (job->gen) SDL_SetSurfaceBlendMode(job->gen, SDL_BLENDMODE_NONE);
     for (unsigned c = 0; c < job->in_batch; ++c) {
         PendingModelTex *it = &job->list->items[job->group[job->offset + c]];
         int col = (int)(c % job->cols), row = (int)(c / job->cols);
@@ -992,6 +998,7 @@ lookup_model:
                                                          SDL_PIXELFORMAT_RGBA32);
                 SDL_Surface *p1_tile = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
                 if (p2_grid && p1_tile) {
+                    SDL_SetSurfaceBlendMode(upscaled, SDL_BLENDMODE_NONE);
                     for (unsigned c = 0; c < in_batch; ++c) {
                         int col = (int)(c % cols), row = (int)(c / cols);
                         SDL_Rect src = {(col * p1_stride + pad) * 4, (row * p1_stride + pad) * 4, 256, 256};

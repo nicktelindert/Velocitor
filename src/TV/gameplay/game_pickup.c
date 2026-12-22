@@ -56,7 +56,7 @@ static int apply_pickup(void *context, int type)
         if (burner->fuel > INT32_MAX - 120) burner->fuel = INT32_MAX;
         else burner->fuel += 120;
     } else if (type == 11) {
-        if (health->shields == 65535) return 0;
+        if (health->shields == 65535 && !health->invulnerable) return 0;
         health->shields = health->shields > 65535 - 16384 ? 65535 : health->shields + 16384;
     } else {
         fprintf(stderr, "Unsupported pickup type %d\n", type);

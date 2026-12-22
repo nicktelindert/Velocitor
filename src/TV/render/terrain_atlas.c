@@ -511,6 +511,7 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, TvPoolEntry **ent
                                                              SDL_PIXELFORMAT_RGBA32);
                     SDL_Surface *p1_tile = SDL_CreateSurface(p1_cell, p1_cell, SDL_PIXELFORMAT_RGBA32);
                     if (p2_grid && p1_tile) {
+                        SDL_SetSurfaceBlendMode(upscaled, SDL_BLENDMODE_NONE);
                         for (unsigned c = 0; c < in_batch; ++c) {
                             int col = (int)(c % cols);
                             int row = (int)(c / cols);

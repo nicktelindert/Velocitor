@@ -72,7 +72,7 @@ struct TvGpuScene {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
     ScenePipelines main_pass;
-    SDL_GPUGraphicsPipeline *ao_pipeline, *composite_pipeline, *fog_pipeline;
+    SDL_GPUGraphicsPipeline *ao_pipeline, *composite_pipeline, *fog_pipeline, *cloud_vol_pipeline;
     SDL_GPUGraphicsPipeline *particle_pipeline;
     SDL_GPUGraphicsPipeline *shadow_pipeline, *rt_hybrid_pipeline, *rt_composite_pipeline;
     SDL_GPUSampler *sampler, *linear_sampler, *surface_sampler, *nearest_mip_sampler, *repeat_linear_sampler, *repeat_surface_sampler;
@@ -1187,7 +1187,7 @@ static bool configure_pipelines(TvGpuScene *scene, SDL_GPUSampleCount requested)
             SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
         SDL_GPUShader *sky_frag = create_gpu_shader(scene->device,
             tv_sky_frag_shader, sizeof(tv_sky_frag_shader),
-            SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
         if (!sky_vert || !sky_frag) {
             if (sky_vert) SDL_ReleaseGPUShader(scene->device, sky_vert);
             if (sky_frag) SDL_ReleaseGPUShader(scene->device, sky_frag);
@@ -1305,6 +1305,38 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
     scene->fog_pipeline = postprocess_pipeline(scene->device, tv_fog_frag_shader,
         sizeof(tv_fog_frag_shader), 3, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     {
+        SDL_GPUShader *cv_vert = create_gpu_shader(scene->device,
+            tv_ao_vert_shader, sizeof(tv_ao_vert_shader),
+            SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+        SDL_GPUShader *cv_frag = create_gpu_shader(scene->device,
+            tv_sky_frag_shader, sizeof(tv_sky_frag_shader),
+            SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+        if (cv_vert && cv_frag) {
+            SDL_GPUColorTargetDescription cv_color = {
+                .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                .blend_state = {
+                    .src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+                    .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                    .color_blend_op = SDL_GPU_BLENDOP_ADD,
+                    .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+                    .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                    .alpha_blend_op = SDL_GPU_BLENDOP_ADD,
+                    .enable_blend = true
+                }
+            };
+            SDL_GPUGraphicsPipelineCreateInfo cv_info = {
+                .vertex_shader = cv_vert, .fragment_shader = cv_frag,
+                .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+                .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE},
+                .multisample_state = {.sample_count = SDL_GPU_SAMPLECOUNT_1},
+                .target_info = {&cv_color, 1, SDL_GPU_TEXTUREFORMAT_INVALID, false}
+            };
+            scene->cloud_vol_pipeline = SDL_CreateGPUGraphicsPipeline(scene->device, &cv_info);
+        }
+        if (cv_vert) SDL_ReleaseGPUShader(scene->device, cv_vert);
+        if (cv_frag) SDL_ReleaseGPUShader(scene->device, cv_frag);
+    }
+    {
         SDL_GPUTextureFormat rt_formats[2] = {
             SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
             SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
@@ -1320,7 +1352,7 @@ TvGpuScene *tv_gpu_scene_create(SDL_Renderer *renderer)
         || !scene->surface_sampler || !scene->nearest_mip_sampler
         || !scene->repeat_linear_sampler || !scene->repeat_surface_sampler
         || !scene->ao_pipeline || !scene->composite_pipeline
-        || !scene->fog_pipeline
+        || !scene->fog_pipeline || !scene->cloud_vol_pipeline
         || !SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SCENE_PROPERTY, scene)) goto fail;
     SDL_Surface *white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
     if (!white) goto fail;
@@ -1506,6 +1538,7 @@ void tv_gpu_scene_destroy(TvGpuScene *scene)
     if (scene->ao_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->ao_pipeline);
     if (scene->composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->composite_pipeline);
     if (scene->fog_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->fog_pipeline);
+    if (scene->cloud_vol_pipeline) SDL_ReleaseGPUGraphicsPipeline(scene->device, scene->cloud_vol_pipeline);
     free(scene->terrain_indices);
     free(scene->vertices);
     free(scene->draws);
@@ -2259,10 +2292,10 @@ static void compute_shadow_matrix(const TvGpuHybridRt *rt, int shadow_res,
 }
 
 static void draw_sky_in_pass(const TvGpuScene *scene, SDL_GPUCommandBuffer *commands,
-                             SDL_GPURenderPass *pass)
+                             SDL_GPURenderPass *pass, int overlay)
 {
     const TvGpuSky *sk = &scene->sky;
-    int flags = (sk->star_only ? 1 : 0) | (sk->draw_stars ? 2 : 0);
+    int flags = (sk->star_only ? 1 : 0) | (sk->draw_stars ? 2 : 0) | (overlay ? 4 : 0);
     struct {
         float proj_size[4];
         float cam_cloud[4];
@@ -2283,12 +2316,14 @@ static void draw_sky_in_pass(const TvGpuScene *scene, SDL_GPUCommandBuffer *comm
         {sk->zenith[0], sk->zenith[1], sk->zenith[2], scene->lighting.light_meta[3]},
         {sk->horizon[0], sk->horizon[1], sk->horizon[2], 0.0f}
     };
-    SDL_GPUTextureSamplerBinding sky_sample = {
-        native_texture(scene->sky_texture ? scene->sky_texture : scene->white),
-        scene->repeat_surface_sampler
+    SDL_GPUTextureSamplerBinding sky_samples[2] = {
+        {native_texture(scene->sky_texture ? scene->sky_texture : scene->white),
+         scene->repeat_surface_sampler},
+        {overlay ? scene->depth_color : native_texture(scene->white), scene->sampler}
     };
-    SDL_BindGPUGraphicsPipeline(pass, scene->main_pass.sky_pipeline);
-    SDL_BindGPUFragmentSamplers(pass, 0, &sky_sample, 1);
+    SDL_BindGPUGraphicsPipeline(pass, overlay ? scene->cloud_vol_pipeline
+                                              : scene->main_pass.sky_pipeline);
+    SDL_BindGPUFragmentSamplers(pass, 0, sky_samples, 2);
     SDL_PushGPUFragmentUniformData(commands, 0, &sky_uniforms, sizeof(sky_uniforms));
     SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 }
@@ -2465,7 +2500,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         /* Draw sky with depth EQUAL 0.0 right before the first blended draw or
            cloud deck so opaque terrain and models reject occluded sky pixels. */
         if (sky_pending && is_blended) {
-            draw_sky_in_pass(scene, commands, pass);
+            draw_sky_in_pass(scene, commands, pass, 0);
             sky_pending = 0;
             bound_kind = -1;
         }
@@ -2553,7 +2588,7 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         else
             SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
     }
-    if (sky_pending) draw_sky_in_pass(scene, commands, pass);
+    if (sky_pending) draw_sky_in_pass(scene, commands, pass, 0);
     SDL_EndGPURenderPass(pass);
     if (scene->ao_focal > 0) {
         float projection[4] = {scene->width / (2 * scene->ao_focal),
@@ -2694,6 +2729,16 @@ int tv_gpu_scene_end(TvGpuScene *scene)
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
         result = scene->fogged;
+    }
+    if (scene->sky_active && !scene->sky.star_only) {
+        SDL_GPUColorTargetInfo target = {
+            .texture = native_texture(result), .load_op = SDL_GPU_LOADOP_LOAD,
+            .store_op = SDL_GPU_STOREOP_STORE
+        };
+        pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
+        if (!pass) goto done;
+        draw_sky_in_pass(scene, commands, pass, 1);
+        SDL_EndGPURenderPass(pass);
     }
     for (size_t i = 0; i < scene->draw_count; ++i) {
         if (scene->draws[i].kind != DRAW_PARTICLE) continue;
