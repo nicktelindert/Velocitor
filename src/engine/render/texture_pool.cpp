@@ -148,8 +148,9 @@ TvPoolEntry *tv_pool_open(const char *name, int preset, TvTextureProfile profile
     hash_part(hash, raw, length);
     hash_part(hash, palette, 768);
     char key[256];
+    const char *profile_name = (preset == 2 && profile == TV_MASKED) ? "masked_v2" : profiles[profile];
     snprintf(key, sizeof key, "schema_v%d/%s/%s_%s_%016llx", CACHE_SCHEMA_VERSION,
-             tiers[preset], profiles[profile], asset.c_str(), (unsigned long long)hash);
+             tiers[preset], profile_name, asset.c_str(), (unsigned long long)hash);
     std::unique_lock<std::mutex> lock(guard);
     auto &entry = pool[key];
     auto self = std::this_thread::get_id();
