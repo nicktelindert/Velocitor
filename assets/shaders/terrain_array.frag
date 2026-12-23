@@ -265,20 +265,28 @@ vec2 sand_ripple_grad(vec2 xz)
     return vec2(d1 * 0.92 + d2 * 0.85, d1 * 0.39 - d2 * 0.30);
 }
 
-/* World-space layered snow sastrugi (wind-carved ridges + fine powder grain).
-   Returns xy = normal gradient (dh/dx, dh/dz), z = signed crest/trough height [-1, 1]. */
+vec3 rock_vnoise(vec2 p);
+
+/* World-space thick, fluffy powder-snow pillows + fine soft snow grain
+   (isotropic rotated value noise so snow feels deep, soft and scoopable, not ridged crust).
+   Returns xy = normal gradient (dh/dx, dh/dz), z = signed pillow height [-1, 1]. */
 vec3 snow_surface_eval(vec2 xz)
 {
-    float w1 = sin(xz.x * 0.85 + xz.y * 1.15) * 0.70
-             + sin(xz.x * 1.75 - xz.y * 0.65) * 0.35;
-    /* Broad wind-carved sastrugi waves + medium cross-drifts + fine powder grain. */
-    float p1 = xz.x * 4.8 + xz.y * 2.2 + w1 * 1.85;
-    float p2 = xz.x * 11.5 - xz.y * 6.4 - w1 * 1.10;
-    float p3 = xz.x * 29.0 + xz.y * 23.0 + sin(xz.y * 17.0) * 0.9;
-    float h = sin(p1) * 0.56 + sin(p2) * 0.28 + sin(p3) * 0.16;
-    float gx = cos(p1) * 0.56 * 0.90 + cos(p2) * 0.28 * 0.85 + cos(p3) * 0.16 * 0.78;
-    float gz = cos(p1) * 0.56 * 0.42 - cos(p2) * 0.28 * 0.48 + cos(p3) * 0.16 * 0.62;
-    return vec3(gx, gz, h);
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    /* Broad plush snowdrifts + medium soft snow pillows + fine powdery grain. */
+    vec3 n1 = rock_vnoise(xz * 2.8 + vec2(3.1, 8.7));
+    vec3 n2 = rock_vnoise(rot * (xz * 7.4 + vec2(11.3, 5.2)));
+    vec3 n3 = rock_vnoise(rot * (rot * (xz * 22.0 + vec2(6.8, 17.4))));
+
+    /* Smooth rounded pillow profile (soft domes, gentle depressions). */
+    float p1 = smoothstep(0.08, 0.92, n1.x);
+    float p2 = smoothstep(0.12, 0.88, n2.x);
+    float h = (p1 * 0.56 + p2 * 0.30 + n3.x * 0.14) * 2.0 - 1.0;
+
+    vec2 g2 = transpose(rot) * n2.yz;
+    vec2 g3 = transpose(rot) * (transpose(rot) * n3.yz);
+    vec2 grad = n1.yz * 0.62 + g2 * 0.34 + g3 * 0.16;
+    return vec3(grad, h);
 }
 
 /* World-space soft tundra-moss cushion tufts + dense velvety micro-fuzz.
@@ -524,7 +532,7 @@ void main()
             if (snow_mask > 0.01) {
                 vec3 sn = snow_surface_eval(world_xz);
                 snow_crest = sn.z * snow_mask * detail_fade;
-                vec2 sg = sn.xy * (0.48 * snow_mask * detail_fade);
+                vec2 sg = sn.xy * (0.68 * snow_mask * detail_fade);
                 N = normalize(N - T * sg.x - B * sg.y);
             }
             if (sand_mask > 0.01) {
@@ -552,6 +560,10 @@ void main()
         if (moss_mask > 0.01) {
             /* Keep tundra moss genuinely matte (velvet fuzz, never shiny plastic). */
             roughness = mix(roughness, max(roughness, 0.92), moss_mask * 0.85);
+        }
+        if (snow_mask > 0.01) {
+            /* Fresh powdery snow is soft and matte (sparkle comes from micro-facets, not wet gloss). */
+            roughness = mix(roughness, max(roughness, 0.88), snow_mask * 0.85);
         }
         if (is_water && water_mask > 0.001) {
             roughness = mix(roughness, 0.15, 0.90 * water_mask);
@@ -608,22 +620,29 @@ void main()
                           * (0.35 + 0.65 * sky_p) * cavity;
             lit_lin += vec3(1.0, 0.96, 0.88) * spec + env_spec;
 
-            /* Live snow & sand shading: tactile sastrugi relief, cool subsurface, and crystal sparkle. */
+            /* Live snow shading: thick fluffy powder pillows, deep blue-white subsurface scatter,
+               velvety powder rim, and sunlit ice-crystal sparkle. */
             if (snow_mask > 0.01) {
                 float ndl_s = max(dot(N, L), 0.0);
-                /* Wind-carved ridge/trough micro-shading: crisp bright crests, cool blue troughs. */
+                /* Strong soft diffuse wrap mimics light scattering deep inside fresh snow. */
+                float wrap_s = max((dot(N, L) + 0.65) / 1.65, 0.0);
                 float trough = clamp(-snow_crest, 0.0, 1.0);
                 float crest = clamp(snow_crest, 0.0, 1.0);
-                lit_lin *= 1.0 + crest * 0.11 - trough * 0.10;
-                lit_lin += vec3(0.45, 0.72, 1.05) * (trough * 0.09);
 
-                /* Cool ice-blue subsurface fill in shadows + soft powder rim sheen. */
+                /* Soft rounded pillow shading: bright fluffy tops, cool powdery blue hollows. */
+                lit_lin *= 1.0 + crest * 0.14 - trough * 0.12;
+                lit_lin += vec3(0.50, 0.76, 1.08) * (trough * 0.13);
+
+                /* Creamy-white forward scatter + cool ice-blue subsurface fill in shadows. */
                 float shade_amt = 1.0 - ndl_s * sun_shadow;
-                lit_lin += lin_albedo * vec3(0.62, 0.84, 1.08) * (0.11 * shade_amt * snow_mask);
-                float snow_rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * (0.25 + 0.75 * ndl_s);
-                lit_lin += vec3(0.84, 0.93, 1.0) * (snow_rim * 0.16 * snow_mask * sun_shadow);
+                lit_lin += lin_albedo * vec3(0.95, 0.98, 1.02) * (0.12 * wrap_s * snow_mask * sun_shadow);
+                lit_lin += lin_albedo * vec3(0.62, 0.84, 1.10) * (0.16 * shade_amt * snow_mask);
 
-                /* Two-layer sunlit ice-crystal sparkle (HDR glints that visibly twinkle in flight). */
+                /* Airy, fluffy powder rim glow around snow cushions at grazing angles. */
+                float snow_rim = pow(1.0 - max(dot(N, V), 0.0), 2.1) * (0.35 + 0.65 * wrap_s);
+                lit_lin += vec3(0.90, 0.96, 1.02) * (snow_rim * 0.30 * snow_mask * (0.40 + 0.60 * sun_shadow));
+
+                /* Two-layer sunlit ice-crystal sparkle. */
                 float sp_fade = smoothstep(26.0, 2.0, view.z);
                 if (sp_fade > 0.001 && has_tbn && sun_shadow > 0.05) {
                     vec3 H = normalize(L + V);
@@ -632,7 +651,7 @@ void main()
                     float sp_near = micro_facet_sparkle(world_xz + vec2(3.7, 1.9), H_ts, 112.0, 46.0, 0.48)
                                   * smoothstep(14.0, 2.0, view.z);
                     float sp = sp_mid + sp_near * 0.85;
-                    lit_lin += vec3(0.86, 0.95, 1.0) * (sp * 2.35 * snow_mask * sp_fade * sun_shadow * (0.30 + 0.70 * ndl_s));
+                    lit_lin += vec3(0.88, 0.96, 1.0) * (sp * 2.15 * snow_mask * sp_fade * sun_shadow * (0.30 + 0.70 * ndl_s));
                 }
             }
             if (sand_mask > 0.01) {
