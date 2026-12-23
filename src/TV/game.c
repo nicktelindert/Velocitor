@@ -1805,7 +1805,8 @@ load_level:
         health.invulnerable = 1;
     }
 run_loop:
-    SDL_SetAtomicInt(&warm.paused, 0);
+    if (!frontend_enabled || editor_active) tv_warm_stop(&warm);
+    else SDL_SetAtomicInt(&warm.paused, 0);
 #ifdef TV_FLIGHT_CHECK
     if (record_path && !recording) {
         recording = tv_test_recording_open(record_path, renderer, audio, !pilot_enabled);
@@ -1815,8 +1816,11 @@ run_loop:
     chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
-        int choosing = front.screen == TV_FRONT_DIFFICULTY || front.screen == TV_FRONT_PILOT;
-        if (warm.thread && (warm.preset != front.texture_mode || front.screen == TV_FRONT_MAIN
+        int choosing = frontend_enabled && !editor_active
+            && (front.screen == TV_FRONT_DIFFICULTY || front.screen == TV_FRONT_PILOT);
+        if (warm.thread && (!frontend_enabled || editor_active))
+            tv_warm_stop(&warm);
+        else if (warm.thread && (warm.preset != front.texture_mode || front.screen == TV_FRONT_MAIN
             || front.screen == TV_FRONT_PLAY || front.screen == TV_FRONT_EPISODES
             || front.screen == TV_FRONT_CUSTOM_EPISODES)) SDL_SetAtomicInt(&warm.cancel, 1);
         if (choosing && (!choosing_episode || warm.preset != front.texture_mode)) {

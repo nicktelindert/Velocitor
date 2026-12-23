@@ -324,6 +324,9 @@ const char *tv_model_face_texture(const TvModel *model, const TvModelFace *face,
     return anim->frames[frame];
 }
 
+static int fir_name_matches(const char *name, const char *target);
+static void upgrade_arctic_fir_model(TvModel *model, uint32_t seed);
+
 int tv_model_load(const char *path, const TvPod *pod, const char *name, TvModel *model)
 {
     char resource[33];
@@ -407,8 +410,213 @@ int tv_model_load(const char *path, const TvPod *pod, const char *name, TvModel 
         }
     }
 done:
+    if (ok && model->key_count <= 1) {
+        if (fir_name_matches(name, "FIRSMALL.BIN"))
+            upgrade_arctic_fir_model(model, 1u);
+        else if (fir_name_matches(name, "FIRLARGE.BIN"))
+            upgrade_arctic_fir_model(model, 2u);
+    }
     free(data);
     return ok;
+}
+
+static uint32_t fir_hash(uint32_t a, uint32_t b, uint32_t seed)
+{
+    uint32_t h = a * 374761393u ^ b * 668265263u ^ seed * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+static double fir_rand(uint32_t a, uint32_t b, uint32_t seed)
+{
+    return (double)(fir_hash(a, b, seed) & 0x00FFFFFFu) / 16777216.0;
+}
+
+static int fir_name_matches(const char *name, const char *target)
+{
+    const char *base = name;
+    if (!name || !target) return 0;
+    for (const char *p = name; *p; ++p)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    while (*base && *target) {
+        unsigned char a = (unsigned char)*base++;
+        unsigned char b = (unsigned char)*target++;
+        if (a >= 'a' && a <= 'z') a = (unsigned char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (unsigned char)(b - 'a' + 'A');
+        if (a != b) return 0;
+    }
+    return *base == '\0' && *target == '\0';
+}
+
+typedef struct {
+    TvModelVertex *verts;
+    size_t vcount, vcap;
+    TvModelFace *faces;
+    size_t fcount, fcap;
+} FirBuilder;
+
+static int fir_add_vert(FirBuilder *b, double x, double y, double z, uint32_t *out_idx)
+{
+    if (b->vcount == b->vcap) {
+        size_t ncap = b->vcap ? b->vcap * 2 : 256;
+        TvModelVertex *nv = realloc(b->verts, ncap * sizeof(*nv));
+        if (!nv) return 0;
+        b->verts = nv;
+        b->vcap = ncap;
+    }
+    *out_idx = (uint32_t)b->vcount;
+    b->verts[b->vcount].x = (int32_t)llround(x);
+    b->verts[b->vcount].y = (int32_t)llround(y);
+    b->verts[b->vcount].z = (int32_t)llround(z);
+    ++b->vcount;
+    return 1;
+}
+
+static int32_t fir_uv(double t)
+{
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return (int32_t)llround(t * 16711680.0);
+}
+
+static int fir_add_face(FirBuilder *b, size_t n, const uint32_t *v,
+                        const double *u, const double *tv, const char *tex)
+{
+    if (b->fcount == b->fcap) {
+        size_t ncap = b->fcap ? b->fcap * 2 : 256;
+        TvModelFace *nf = realloc(b->faces, ncap * sizeof(*nf));
+        if (!nf) return 0;
+        b->faces = nf;
+        b->fcap = ncap;
+    }
+    TvModelFace *f = &b->faces[b->fcount++];
+    memset(f, 0, sizeof(*f));
+    f->corner_count = n;
+    for (size_t i = 0; i < n; ++i) {
+        f->corners[i].vertex = v[i];
+        f->corners[i].u = fir_uv(u[i]);
+        f->corners[i].v = fir_uv(tv[i]);
+    }
+    strncpy(f->texture, tex, sizeof(f->texture) - 1);
+    f->textured = 1;
+    return 1;
+}
+
+/* Replaces the 1995 45-vertex low-poly Arctic fir pyramid (FIRSMALL/FIRLARGE)
+   with a fuller multi-tiered 3D spruce keeping exact scale, bounding box
+   (y: 0..16383, r ~ 4900), and original TREE.RAW / PINE.RAW textures. */
+static void upgrade_arctic_fir_model(TvModel *model, uint32_t seed)
+{
+    static const double PI2 = 6.28318530717958647692;
+    FirBuilder b = {0};
+
+    /* 1. Tapered 6-sided trunk (TREE.RAW) with subtle root flare at y=0. */
+    const int tseg = 6;
+    const double trunk_y[3] = {0.0, 2900.0, 14200.0};
+    const double trunk_r[3] = {860.0, 560.0, 140.0};
+    uint32_t tring[3][6];
+    for (int r = 0; r < 3; ++r) {
+        for (int i = 0; i < tseg; ++i) {
+            double ang = (double)i * PI2 / (double)tseg;
+            double rad = trunk_r[r] * (r == 0 ? (0.90 + 0.22 * fir_rand(i, 1, seed)) : 1.0);
+            if (!fir_add_vert(&b, sin(ang) * rad, trunk_y[r], cos(ang) * rad, &tring[r][i])) goto fail;
+        }
+    }
+    for (int r = 0; r < 2; ++r) {
+        double v0 = (r == 0) ? 1.0 : 0.60;
+        double v1 = (r == 0) ? 0.60 : 0.0;
+        for (int i = 0; i < tseg; ++i) {
+            int j = (i + 1) % tseg;
+            uint32_t qv[4] = {tring[r][i], tring[r][j], tring[r + 1][j], tring[r + 1][i]};
+            double qu[4] = {(double)i / tseg, (double)(i + 1) / tseg, (double)(i + 1) / tseg, (double)i / tseg};
+            double qtv[4] = {v0, v0, v1, v1};
+            if (!fir_add_face(&b, 4, qv, qu, qtv, "TREE.RAW")) goto fail;
+        }
+    }
+
+    /* 2. Five overlapping scalloped 3D branch whorls (PINE.RAW). */
+    typedef struct {
+        double y_base, y_top, outer_r, droop;
+        int branches;
+    } FirTier;
+    static const FirTier tiers[5] = {
+        { 2600.0,  6800.0, 4900.0, 1300.0, 8},
+        { 5200.0,  9400.0, 4200.0, 1080.0, 8},
+        { 7800.0, 11800.0, 3400.0,  820.0, 7},
+        {10300.0, 13900.0, 2450.0,  560.0, 7},
+        {12500.0, 15550.0, 1450.0,  280.0, 6}
+    };
+
+    for (int t = 0; t < 5; ++t) {
+        const int br = tiers[t].branches;
+        const int n = br * 2; /* alternating tip / valley around circumference */
+        const double phase = (double)t * 2.39996322972865332 + (double)seed * 0.7;
+        uint32_t inner[16], outer[16], under_hub;
+        double r_inner = 220.0 + (4 - t) * 55.0;
+        if (!fir_add_vert(&b, 0.0, tiers[t].y_base - tiers[t].droop * 0.20, 0.0, &under_hub)) goto fail;
+
+        for (int i = 0; i < n; ++i) {
+            int is_tip = (i & 1) == 0;
+            double ang = phase + (double)i * PI2 / (double)n
+                       + (fir_rand(t * 31u + i, 2, seed) - 0.5) * 0.10;
+            double jitter_r = 0.88 + 0.24 * fir_rand(t * 31u + i, 3, seed);
+            double jitter_y = (fir_rand(t * 31u + i, 4, seed) - 0.5) * 260.0;
+            double r_out = tiers[t].outer_r * (is_tip ? jitter_r : (0.56 * jitter_r));
+            double y_out = tiers[t].y_base - tiers[t].droop * (is_tip ? 1.0 : 0.30) + jitter_y;
+            double sa = sin(ang), ca = cos(ang);
+
+            if (!fir_add_vert(&b, sa * r_inner, tiers[t].y_top, ca * r_inner, &inner[i])) goto fail;
+            if (!fir_add_vert(&b, sa * r_out, y_out, ca * r_out, &outer[i])) goto fail;
+        }
+
+        for (int i = 0; i < n; ++i) {
+            int j = (i + 1) % n;
+            double u0 = (i & 1) ? 0.50 : 0.05;
+            double u1 = (i & 1) ? 0.95 : 0.50;
+            /* Canopy quad: inner -> outer (outward normal points up & out). */
+            uint32_t q[4] = {outer[i], outer[j], inner[j], inner[i]};
+            double qu[4] = {u0, u1, 0.50, 0.50};
+            double qv[4] = {0.98, 0.98, 0.05, 0.05};
+            if (!fir_add_face(&b, 4, q, qu, qv, "PINE.RAW")) goto fail;
+
+            /* Underside triangle: closes the bough skirt cleanly from below. */
+            uint32_t tri[3] = {outer[j], outer[i], under_hub};
+            double tu[3] = {u1, u0, 0.50};
+            double tv[3] = {0.98, 0.98, 0.35};
+            if (!fir_add_face(&b, 3, tri, tu, tv, "PINE.RAW")) goto fail;
+        }
+    }
+
+    /* 3. Organic 6-sided spire tip reaching y = 16383 (PINE.RAW). */
+    {
+        const int n = 6;
+        uint32_t base[6], apex;
+        if (!fir_add_vert(&b, 0.0, 16383.0, 0.0, &apex)) goto fail;
+        for (int i = 0; i < n; ++i) {
+            double ang = (double)i * PI2 / (double)n + 0.4;
+            double rad = 640.0 * (0.85 + 0.30 * fir_rand(i, 9, seed));
+            if (!fir_add_vert(&b, sin(ang) * rad, 14450.0, cos(ang) * rad, &base[i])) goto fail;
+        }
+        for (int i = 0; i < n; ++i) {
+            int j = (i + 1) % n;
+            uint32_t tri[3] = {base[i], base[j], apex};
+            double tu[3] = {0.10, 0.90, 0.50};
+            double tv[3] = {0.95, 0.95, 0.05};
+            if (!fir_add_face(&b, 3, tri, tu, tv, "PINE.RAW")) goto fail;
+        }
+    }
+
+    free(model->vertices);
+    free(model->faces);
+    model->vertices = b.verts;
+    model->vertex_count = b.vcount;
+    model->faces = b.faces;
+    model->face_count = b.fcount;
+    return;
+
+fail:
+    free(b.verts);
+    free(b.faces);
 }
 
 void tv_model_free(TvModel *model)

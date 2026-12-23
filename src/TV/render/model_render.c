@@ -1547,6 +1547,9 @@ static int draw_morphed_model(ModelDraw *draw)
             return 0;
         }
     }
+    const char *cached_tex_name = NULL;
+    int cached_masked = -1;
+    SDL_Texture *cached_texture = NULL;
     for (j = 0; j < model->face_count; ++j) {
         const TvModelFace *face = &model->faces[j];
         TvFlightVertex corners[8];
@@ -1556,8 +1559,16 @@ static int draw_morphed_model(ModelDraw *draw)
         if (draw->camera->gpu) {
             if (face->textured) {
                 const char *tex = tv_model_face_texture(model, face, draw->scene->animation_time);
-                texture = lookup_texture(draw->scene, tex, face->masked);
-                if (!texture) return 0;
+                if (cached_tex_name && cached_masked == face->masked
+                    && strcmp(cached_tex_name, tex) == 0) {
+                    texture = cached_texture;
+                } else {
+                    texture = lookup_texture(draw->scene, tex, face->masked);
+                    if (!texture) return 0;
+                    cached_tex_name = tex;
+                    cached_masked = face->masked;
+                    cached_texture = texture;
+                }
             } else {
                 int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
                 color.r = draw->terrain->palette[index * 3];
@@ -1642,8 +1653,13 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
     double ry = dy * draw.cp - rz * draw.sp;
     draw.eye = (TvFlightVertex){rx * draw.cr + ry * draw.sr, ry * draw.cr - rx * draw.sr,
         dy * draw.sp + rz * draw.cp, 0, 0};
-    if (is_morphed)
+    if (is_morphed || camera->gpu) {
+        if (!is_morphed) {
+            model = tv_model_morph_key(model, scene->animation_time);
+            draw.model = model;
+        }
         return draw_morphed_model(&draw) && tv_flight_batch_flush(&draw.batch);
+    }
     model = tv_model_morph_key(model, scene->animation_time);
     draw.model = model;
     ModelBsp *geometry = model_geometry(scene, model);
