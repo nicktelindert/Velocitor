@@ -56,33 +56,38 @@ bool build_tbn(vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec3 n_geo, vec3 n_base
     return true;
 }
 
-float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_mean)
+float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_mean, bool deep_hull)
 {
     float h = textureGrad(height_map, vec3(p, layer), duv1, duv2).r;
+    if (deep_hull) {
+        /* Machined steel plates are dead-flat at the top (1.0); only genuine recessed
+           hatches, vents, and panel grooves (h < 0.52) carve downward into the hull. */
+        return smoothstep(0.10, 0.52, h);
+    }
     return clamp(0.5 + (h - local_mean) * 1.6, 0.0, 1.0);
 }
 
 vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
                  vec3 V, vec3 T, vec3 B, vec3 n, float view_z,
-                 float local_mean, float border_fade, out float out_rel_h)
+                 float local_mean, float border_fade, float pom_strength,
+                 bool deep_hull, out float out_rel_h)
 {
-    float dist_fade = smoothstep(12.0, 2.5, view_z);
+    float dist_fade = smoothstep(deep_hull ? 22.0 : 14.0, 2.5, view_z);
     if (dist_fade < 0.01) {
-        out_rel_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
+        out_rel_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean, deep_hull);
         return base_uv;
     }
     float NdotV = dot(V, n);
-    /* Mild, artifact-free POM so painted markings (e.g. landing pads) stay flat
-       while terrain retains subtle close-up relief. */
-    float scale = 0.016 * dist_fade * smoothstep(0.32, 0.72, NdotV) * border_fade;
-    float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
+    float angle_fade = deep_hull ? smoothstep(0.20, 0.58, NdotV) : smoothstep(0.30, 0.70, NdotV);
+    float scale = pom_strength * dist_fade * angle_fade * border_fade;
+    float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean, deep_hull);
     if (scale < 0.0005) {
         out_rel_h = start_h;
         return base_uv;
     }
-    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.65);
+    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, deep_hull ? 0.50 : 0.62);
     float edge = min(min(base_uv.x, 1.0 - base_uv.x), min(base_uv.y, 1.0 - base_uv.y));
-    float max_allowed = min(0.016, max(edge - 0.004, 0.0) * 0.72);
+    float max_allowed = min(pom_strength, max(edge - 0.004, 0.0) * 0.78);
     vec2 max_shift = -v_dir * scale;
     float shift_len = length(max_shift);
     if (shift_len > max_allowed && shift_len > 1e-6)
@@ -92,57 +97,87 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         return base_uv;
     }
 
-    int steps = int(mix(4.0, 8.0, dist_fade));
+    int steps = deep_hull ? int(mix(8.0, 18.0, dist_fade)) : int(mix(4.0, 8.0, dist_fade));
     float layer_step = 1.0 / float(steps);
     vec2 uv_step = max_shift * layer_step;
     vec2 cur_uv = base_uv;
     float cur_depth = 0.0;
     float cur_h = 1.0 - start_h;
     vec2 prev_uv = cur_uv;
+    float prev_depth = 0.0;
     float prev_diff = cur_h - cur_depth;
 
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 18; ++i) {
         if (i >= steps || cur_depth >= cur_h) break;
         prev_uv = cur_uv;
+        prev_depth = cur_depth;
         prev_diff = cur_h - cur_depth;
         cur_uv += uv_step;
         cur_depth += layer_step;
-        cur_h = 1.0 - sample_rel_height(cur_uv, layer, duv1, duv2, local_mean);
+        cur_h = 1.0 - sample_rel_height(cur_uv, layer, duv1, duv2, local_mean, deep_hull);
     }
-    float after_diff = cur_h - cur_depth;
-    float denom = prev_diff - after_diff;
-    float weight = denom > 1e-5 ? clamp(prev_diff / denom, 0.0, 1.0) : 0.0;
-    vec2 final_uv = mix(prev_uv, cur_uv, weight);
-    out_rel_h = sample_rel_height(final_uv, layer, duv1, duv2, local_mean);
+    vec2 final_uv;
+    if (deep_hull && cur_depth >= cur_h) {
+        /* 3-step binary refinement eliminates horizontal slicing on steep recessed hatch walls. */
+        vec2 lo_uv = prev_uv;
+        vec2 hi_uv = cur_uv;
+        float lo_d = prev_depth;
+        float hi_d = cur_depth;
+        for (int b = 0; b < 3; ++b) {
+            vec2 mid_uv = 0.5 * (lo_uv + hi_uv);
+            float mid_d = 0.5 * (lo_d + hi_d);
+            float mid_h = 1.0 - sample_rel_height(mid_uv, layer, duv1, duv2, local_mean, deep_hull);
+            if (mid_d >= mid_h) {
+                hi_uv = mid_uv;
+                hi_d = mid_d;
+            } else {
+                lo_uv = mid_uv;
+                lo_d = mid_d;
+            }
+        }
+        final_uv = 0.5 * (lo_uv + hi_uv);
+    } else {
+        float after_diff = cur_h - cur_depth;
+        float denom = prev_diff - after_diff;
+        float weight = denom > 1e-5 ? clamp(prev_diff / denom, 0.0, 1.0) : 0.0;
+        final_uv = mix(prev_uv, cur_uv, weight);
+    }
+    out_rel_h = sample_rel_height(final_uv, layer, duv1, duv2, local_mean, deep_hull);
     return final_uv;
 }
 
 float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
                          float start_h, float local_mean, float border_fade,
-                         vec3 L, vec3 T, vec3 B, vec3 n, float view_z)
+                         vec3 L, vec3 T, vec3 B, vec3 n, float view_z,
+                         bool deep_hull)
 {
-    float fade = smoothstep(12.0, 3.0, view_z) * border_fade;
+    float fade = smoothstep(deep_hull ? 20.0 : 12.0, 3.0, view_z) * border_fade;
     if (fade < 0.01) return 1.0;
     float NdotL = dot(L, n);
     if (NdotL <= 0.08) return 1.0;
     float edge = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
-    float max_allowed = min(0.055, max(edge - 0.004, 0.0) * 0.75);
+    float max_lim = deep_hull ? 0.060 : 0.055;
+    float max_allowed = min(max_lim, max(edge - 0.004, 0.0) * 0.78);
     if (max_allowed < 0.0005) return 1.0;
     vec2 l_dir = vec2(dot(L, T), dot(L, B)) / max(NdotL, 0.40);
-    vec2 max_step = l_dir * (0.052 * fade);
+    vec2 max_step = l_dir * ((deep_hull ? 0.058 : 0.052) * fade);
     float step_len = length(max_step);
     if (step_len > max_allowed && step_len > 1e-6)
         max_step *= (max_allowed / step_len);
 
+    int taps = deep_hull ? 5 : 3;
+    float inv_taps = 1.0 / float(taps);
+    float ray_slope = deep_hull ? 0.45 : 0.55;
     float shadow = 0.0;
-    for (int i = 1; i <= 3; ++i) {
-        float t = float(i) * (1.0 / 3.0);
+    for (int i = 1; i <= 5; ++i) {
+        if (i > taps) break;
+        float t = float(i) * inv_taps;
         vec2 suv = sample_uv + max_step * t;
-        float h = sample_rel_height(suv, layer, duv1, duv2, local_mean);
-        float ray_h = start_h + t * 0.55;
-        shadow = max(shadow, clamp((h - ray_h) * 3.2, 0.0, 1.0));
+        float h = sample_rel_height(suv, layer, duv1, duv2, local_mean, deep_hull);
+        float ray_h = start_h + t * ray_slope;
+        shadow = max(shadow, clamp((h - ray_h) * (deep_hull ? 4.0 : 3.2), 0.0, 1.0));
     }
-    return 1.0 - shadow * 0.55 * fade;
+    return 1.0 - shadow * (deep_hull ? 0.75 : 0.55) * fade;
 }
 
 float ggx_specular(vec3 N, vec3 V, vec3 L, float roughness)
@@ -403,6 +438,19 @@ vec3 grass_surface_eval(vec2 xz, float time)
     return vec3(grad, clamp(blade_h * 0.72 + wind * 0.42, -1.0, 1.0));
 }
 
+/* World-space brushed spacecraft hull steel micro-grain (anisotropic fine milling
+   lines + subtle machined plate sheen, zero rock/stone lumpiness).
+   Returns xy = brushed normal gradient, z = subtle machined tonal variation [-1, 1]. */
+vec3 steel_hull_eval(vec2 xz)
+{
+    /* Fine brushed steel streaks along two orthogonal hull axes. */
+    vec3 b1 = rock_vnoise(vec2(xz.x * 16.0, xz.y * 92.0));
+    vec3 b2 = rock_vnoise(vec2(xz.x * 84.0, xz.y * 18.0 + 7.3));
+    float val = (b1.x * 0.65 + b2.x * 0.35) * 2.0 - 1.0;
+    vec2 grad = b1.yz * vec2(0.18, 0.55) + b2.yz * vec2(0.35, 0.12);
+    return vec3(grad, val);
+}
+
 /* Periodic (16-tile) multi-wave water ripple gradient (dh/dx, dh/dz) and crest height. */
 vec2 water_ripple_grad(vec2 p, float t, out float crest)
 {
@@ -499,10 +547,15 @@ void main()
             water_mask = smoothstep(0.03, 0.11, teal) * smoothstep(0.0, 0.06, blue_ratio);
             if (water_mask > 0.5) has_height = false;
         }
+        bool is_alien_hull = (flags & 8) != 0;
         if (has_height) {
             local_mean = mix(0.5, textureLod(height_map, vec3(uv.xy, uv.z), 5.0).r, 0.45);
+            /* On Alien hulls, flat armor plates stay level at 1.0 while recessed hatches/vents
+               carve cleanly downward with 3x deeper POM than natural terrain. */
+            float pom_strength = is_alien_hull ? 0.048 : 0.016;
             sample_uv = parallax_uv(uv.xy, uv.z, duv1, duv2, V,
-                                    T, B, n_base, view.z, local_mean, border_fade, rel_h);
+                                    T, B, n_base, view.z, local_mean, border_fade,
+                                    pom_strength, is_alien_hull, rel_h);
         }
         if (is_water && water_mask > 0.001) {
             water_fade = smoothstep(56.0, 4.0, view.z) * water_mask;
@@ -532,39 +585,46 @@ void main()
         float grass_mask = 0.0;
         float rock_mask = 0.0;
         float canyon_cliff_mask = 0.0;
+        float hull_metal_mask = 0.0;
         float terrain_slope = 0.0;
         if (scene.up_view.w > 0.5)
             terrain_slope = clamp(1.0 - max(dot(n_base, normalize(scene.up_view.xyz)), 0.0), 0.0, 1.0);
         if (has_smooth && !is_water && !is_lava && scene.up_view.w > 0.5) {
             float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
             float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
-            vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
-            float is_cold_sky = smoothstep(0.03, 0.14, sky_check.b - sky_check.r);
-            snow_mask = smoothstep(0.68, 0.84, lum)
-                      * smoothstep(0.15, 0.05, sat)
-                      * smoothstep(-0.015, 0.025, tex.b - tex.r);
-            float warm_earth = smoothstep(0.06, 0.16, tex.r - tex.b)
-                             * smoothstep(0.015, 0.08, tex.r - tex.g)
-                             * smoothstep(0.22, 0.36, lum)
-                             * smoothstep(0.86, 0.70, lum)
-                             * smoothstep(0.55, 0.35, sat);
-            /* Flat/rolling warm earth -> sand ripples; steep warm cliffs -> Canyon strata. */
-            sand_mask = warm_earth * smoothstep(0.38, 0.14, terrain_slope);
-            canyon_cliff_mask = warm_earth * smoothstep(0.12, 0.36, terrain_slope);
+            if (is_alien_hull) {
+                /* Alien spacecraft hull plating (APANEL*): exclusively machined steel —
+                   never trigger natural snow/rock/sand/moss/grass shaders on Alien. */
+                hull_metal_mask = smoothstep(0.28, 0.08, sat) * smoothstep(0.02, 0.08, lum);
+            } else {
+                vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
+                float is_cold_sky = smoothstep(0.03, 0.14, sky_check.b - sky_check.r);
+                snow_mask = smoothstep(0.68, 0.84, lum)
+                          * smoothstep(0.15, 0.05, sat)
+                          * smoothstep(-0.015, 0.025, tex.b - tex.r);
+                float warm_earth = smoothstep(0.06, 0.16, tex.r - tex.b)
+                                 * smoothstep(0.015, 0.08, tex.r - tex.g)
+                                 * smoothstep(0.22, 0.36, lum)
+                                 * smoothstep(0.86, 0.70, lum)
+                                 * smoothstep(0.55, 0.35, sat);
+                /* Flat/rolling warm earth -> sand ripples; steep warm cliffs -> Canyon strata. */
+                sand_mask = warm_earth * smoothstep(0.38, 0.14, terrain_slope);
+                canyon_cliff_mask = warm_earth * smoothstep(0.12, 0.36, terrain_slope);
 
-            float green_dom = tex.g - max(tex.r, tex.b);
-            float green_veg = smoothstep(0.008, 0.052, green_dom)
-                            * smoothstep(0.05, 0.14, lum)
-                            * smoothstep(0.68, 0.44, lum);
-            /* Cold Arctic sky -> plush tundra moss; temperate/Canyon sky -> wind-swept plateau grass. */
-            moss_mask = green_veg * is_cold_sky;
-            grass_mask = green_veg * (1.0 - is_cold_sky);
+                float green_dom = tex.g - max(tex.r, tex.b);
+                float green_veg = smoothstep(0.008, 0.052, green_dom)
+                                * smoothstep(0.05, 0.14, lum)
+                                * smoothstep(0.68, 0.44, lum);
+                /* Cold Arctic sky -> plush tundra moss; temperate/Canyon sky -> wind-swept plateau grass. */
+                moss_mask = green_veg * is_cold_sky;
+                grass_mask = green_veg * (1.0 - is_cold_sky);
 
-            rock_mask = smoothstep(0.64, 0.42, lum)
-                      * smoothstep(0.04, 0.12, lum)
-                      * smoothstep(0.26, 0.10, sat)
-                      * (1.0 - snow_mask) * (1.0 - green_veg)
-                      * (1.0 - sand_mask) * (1.0 - canyon_cliff_mask);
+                rock_mask = smoothstep(0.64, 0.42, lum)
+                          * smoothstep(0.04, 0.12, lum)
+                          * smoothstep(0.26, 0.10, sat)
+                          * (1.0 - snow_mask) * (1.0 - green_veg)
+                          * (1.0 - sand_mask) * (1.0 - canyon_cliff_mask);
+            }
         }
         float detail_fade = smoothstep(32.0, 2.5, view.z);
         float snow_crest = 0.0;
@@ -573,14 +633,16 @@ void main()
         float rock_crest = 0.0;
         vec3 canyon_strata = vec3(0.0);
         float canyon_grain = 0.0;
+        float steel_brush = 0.0;
 
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
-            /* Keep AI normal map near 1:1 physical strength so painted pads and rock
-               stay crisp without lumpy exaggeration; softer still on sandstone cliffs. */
+            /* Keep AI normal map near 1:1 physical strength on natural terrain,
+               softer on sandstone cliffs, and sleek/flat on machined spacecraft steel plates. */
             float n_gain = mix(1.05, 0.20, water_mask);
             n_gain = mix(n_gain, 0.45, canyon_cliff_mask);
+            n_gain = mix(n_gain, 0.72, hull_metal_mask);
             ts.xy *= n_gain;
             ts.z = max(ts.z, 0.08);
             ts = normalize(ts);
@@ -619,6 +681,13 @@ void main()
                 vec2 rg = rk.xy * ((0.44 + 0.30 * terrain_slope) * rock_mask * detail_fade);
                 N = normalize(N - T * rg.x - B * rg.y);
             }
+            if (hull_metal_mask > 0.01) {
+                float brush_fade = smoothstep(22.0, 1.8, view.z);
+                vec3 st = steel_hull_eval(world_xz);
+                steel_brush = st.z * hull_metal_mask * brush_fade;
+                vec2 sg = st.xy * (0.06 * hull_metal_mask * brush_fade);
+                N = normalize(N - T * sg.x - B * sg.y);
+            }
             if (canyon_cliff_mask > 0.01) {
                 canyon_strata = canyon_strata_eval(world_pos);
                 vec3 U_up = normalize(scene.up_view.xyz);
@@ -655,6 +724,14 @@ void main()
             /* Smooth wind-eroded sandstone is dry and matte. */
             roughness = mix(roughness, max(roughness, 0.86), canyon_cliff_mask * 0.80);
         }
+        if (hull_metal_mask > 0.01) {
+            /* Sleek satin gunmetal hull plates (0.44..0.52), rougher inside
+               recessed vents/seams (0.84) — smooth machined steel, never wet gloss. */
+            float hull_lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+            float seam_ao = smoothstep(0.14, 0.36, hull_lum);
+            float steel_r = mix(0.84, 0.44, seam_ao) - steel_brush * 0.03;
+            roughness = mix(roughness, clamp(steel_r, 0.38, 0.86), hull_metal_mask * 0.95);
+        }
         if (is_water && water_mask > 0.001) {
             roughness = mix(roughness, 0.15, 0.90 * water_mask);
         }
@@ -666,7 +743,8 @@ void main()
                 ? normalize(scene.sun_view.xyz)
                 : normalize(-view + vec3(0.0, 0.20, 0.0));
             height_shadow = height_self_shadow(sample_uv, uv.z, duv1, duv2, rel_h,
-                                               local_mean, border_fade, L_sh, T, B, n_base, view.z);
+                                               local_mean, border_fade, L_sh, T, B, n_base, view.z,
+                                               is_alien_hull);
         }
         float vis_decoded = sun_vis - (is_lava ? 4.0 : (is_water ? 2.0 : 0.0));
         float mountain_vis = has_smooth ? clamp(vis_decoded, 0.0, 1.0) : 1.0;
@@ -674,7 +752,10 @@ void main()
             ? eval_sun_shadow(view, n_base, normalize(scene.sun_view.xyz))
             : 1.0;
         float sun_shadow = min(mountain_vis, dyn_shadow) * height_shadow;
-        float cavity = has_height ? clamp(0.84 + rel_h * 0.28, 0.84, 1.10) : 1.0;
+        float cavity = has_height
+            ? (is_alien_hull ? clamp(0.38 + rel_h * 0.82, 0.38, 1.18)
+                             : clamp(0.84 + rel_h * 0.28, 0.84, 1.10))
+            : 1.0;
         /* Soften AI-height cavity pockets further on smooth Canyon sandstone walls. */
         cavity = mix(cavity, 1.0, canyon_cliff_mask * 0.65);
 
@@ -708,10 +789,25 @@ void main()
             float spec_damp = 1.0 - max(grass_mask, moss_mask) * 0.88;
             float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow * spec_damp;
             float gloss = 1.0 - roughness;
-            float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            float ndv_f = max(dot(N, V), 0.0);
+            float fresnel = 0.04 + 0.96 * pow(1.0 - ndv_f, 5.0);
             vec3 env_spec = sky_lin * fresnel * (gloss * gloss * gloss) * 0.40
                           * (0.35 + 0.65 * sky_p) * cavity * spec_damp;
-            lit_lin += vec3(1.0, 0.96, 0.88) * spec + env_spec;
+            if (hull_metal_mask > 0.01) {
+                /* Sleek brushed gunmetal steel plates: solid darker metallic base,
+                   controlled satin specular, and subtle cool steel Fresnel (no white glare). */
+                float hull_lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+                float panel_depth = smoothstep(0.12, 0.42, hull_lum);
+                vec3 steel_tint = mix(vec3(1.0), vec3(0.82, 0.88, 0.96), hull_metal_mask * 0.70);
+                lit_lin *= steel_tint * mix(1.0, 0.36 + 0.46 * panel_depth + steel_brush * 0.05, hull_metal_mask);
+                vec3 metal_f0 = mix(vec3(0.58, 0.64, 0.72), lin_albedo * 1.15 + 0.16, 0.45);
+                float metal_fres = 0.28 + 0.72 * pow(1.0 - ndv_f, 3.8);
+                vec3 metal_spec = metal_f0 * (spec * 0.85 * (0.30 + 0.70 * panel_depth));
+                vec3 hull_env = vec3(0.26, 0.33, 0.44) * metal_fres * (gloss * gloss)
+                              * (0.20 + 0.80 * panel_depth) * 0.24;
+                lit_lin += (metal_spec + hull_env) * hull_metal_mask;
+            }
+            lit_lin += (vec3(1.0, 0.96, 0.88) * spec + env_spec) * (1.0 - hull_metal_mask);
 
             /* Live snow shading: thick fluffy powder pillows, deep blue-white subsurface scatter,
                velvety powder rim, and sunlit ice-crystal sparkle. */

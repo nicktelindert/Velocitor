@@ -370,9 +370,10 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     surface = NULL;
     if (!effects->sprite || !SDL_SetTextureBlendMode(effects->sprite, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(effects->sprite, SDL_SCALEMODE_LINEAR)) goto fail;
-    if (terrain && terrain->textures && terrain->texture_count > 0) {
+    if (terrain && !terrain->star_sky && terrain->textures && terrain->texture_count > 0) {
         size_t snow_tiles = 0, dust_tiles = 0;
         for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
+            if (SDL_strcasestr(terrain->texture_names[t], "APANEL") != NULL) continue;
             const unsigned char *raw = terrain->textures + t * 4096u;
             size_t snow_px = 0, dust_px = 0, grass_px = 0;
             for (size_t p = 0; p < 4096u; p += 4u) {

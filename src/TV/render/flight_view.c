@@ -15,6 +15,15 @@
 
 enum { RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
+static int is_alien_hull_terrain(const TvTerrain *terrain)
+{
+    if (!terrain) return 0;
+    for (size_t i = 0; i < terrain->texture_count; i++) {
+        if (SDL_strcasestr(terrain->texture_names[i], "APANEL") != NULL) return 1;
+    }
+    return 0;
+}
+
 static int ambient_occlusion = 1;
 /* The anti-aliasing sample count and the anisotropic filtering level
    (0 = off). The filtering softens the textures and is opt-in: the default
@@ -575,7 +584,7 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                 (float)terrain->light.ground[0],
                 (float)terrain->light.ground[1],
                 (float)terrain->light.ground[2],
-                0.0f
+                is_alien_hull_terrain(terrain) ? 8.0f : 0.0f
             }
         };
         if (!tv_gpu_scene_pbr(view.gpu, &maps, &pbr_light)) return 0;
