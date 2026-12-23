@@ -56,13 +56,20 @@ bool build_tbn(vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec3 n_geo, vec3 n_base
     return true;
 }
 
-float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_mean, bool deep_hull)
+float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_mean, int pom_mode)
 {
     float h = textureGrad(height_map, vec3(p, layer), duv1, duv2).r;
-    if (deep_hull) {
-        /* Machined steel plates are dead-flat at the top (1.0); only genuine recessed
+    if (pom_mode == 1) {
+        /* Machined Alien steel plates are dead-flat at the top (1.0); only genuine recessed
            hatches, vents, and panel grooves (h < 0.52) carve downward into the hull. */
         return smoothstep(0.10, 0.52, h);
+    }
+    if (pom_mode == 2) {
+        /* Mine craters: sample a wide blurred mip (lod 3.5) so tiny bright pebbles never
+           extrude into spiky stalagmites — only the smooth wide circular crater bowls
+           recess cleanly downward while the rocky ground between craters stays level. */
+        float lum = dot(textureLod(image, vec3(p, layer), 3.5).rgb, vec3(0.299, 0.587, 0.114));
+        return smoothstep(0.10, 0.24, lum);
     }
     return clamp(0.5 + (h - local_mean) * 1.6, 0.0, 1.0);
 }
@@ -70,22 +77,23 @@ float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_m
 vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
                  vec3 V, vec3 T, vec3 B, vec3 n, float view_z,
                  float local_mean, float border_fade, float pom_strength,
-                 bool deep_hull, out float out_rel_h)
+                 int pom_mode, out float out_rel_h)
 {
-    float dist_fade = smoothstep(deep_hull ? 22.0 : 14.0, 2.5, view_z);
+    bool deep = (pom_mode != 0);
+    float dist_fade = smoothstep(deep ? 24.0 : 14.0, 2.5, view_z);
     if (dist_fade < 0.01) {
-        out_rel_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean, deep_hull);
+        out_rel_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean, pom_mode);
         return base_uv;
     }
     float NdotV = dot(V, n);
-    float angle_fade = deep_hull ? smoothstep(0.20, 0.58, NdotV) : smoothstep(0.30, 0.70, NdotV);
+    float angle_fade = (pom_mode == 1) ? smoothstep(0.18, 0.56, NdotV) : smoothstep(0.32, 0.72, NdotV);
     float scale = pom_strength * dist_fade * angle_fade * border_fade;
-    float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean, deep_hull);
+    float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean, pom_mode);
     if (scale < 0.0005) {
         out_rel_h = start_h;
         return base_uv;
     }
-    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, deep_hull ? 0.50 : 0.62);
+    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, deep ? 0.48 : 0.62);
     float edge = min(min(base_uv.x, 1.0 - base_uv.x), min(base_uv.y, 1.0 - base_uv.y));
     float max_allowed = min(pom_strength, max(edge - 0.004, 0.0) * 0.78);
     vec2 max_shift = -v_dir * scale;
@@ -97,7 +105,7 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         return base_uv;
     }
 
-    int steps = deep_hull ? int(mix(8.0, 18.0, dist_fade)) : int(mix(4.0, 8.0, dist_fade));
+    int steps = deep ? int(mix(8.0, 18.0, dist_fade)) : int(mix(4.0, 8.0, dist_fade));
     float layer_step = 1.0 / float(steps);
     vec2 uv_step = max_shift * layer_step;
     vec2 cur_uv = base_uv;
@@ -114,11 +122,11 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         prev_diff = cur_h - cur_depth;
         cur_uv += uv_step;
         cur_depth += layer_step;
-        cur_h = 1.0 - sample_rel_height(cur_uv, layer, duv1, duv2, local_mean, deep_hull);
+        cur_h = 1.0 - sample_rel_height(cur_uv, layer, duv1, duv2, local_mean, pom_mode);
     }
     vec2 final_uv;
-    if (deep_hull && cur_depth >= cur_h) {
-        /* 3-step binary refinement eliminates horizontal slicing on steep recessed hatch walls. */
+    if (deep && cur_depth >= cur_h) {
+        /* 3-step binary refinement eliminates horizontal slicing on steep recessed walls/craters. */
         vec2 lo_uv = prev_uv;
         vec2 hi_uv = cur_uv;
         float lo_d = prev_depth;
@@ -126,7 +134,7 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         for (int b = 0; b < 3; ++b) {
             vec2 mid_uv = 0.5 * (lo_uv + hi_uv);
             float mid_d = 0.5 * (lo_d + hi_d);
-            float mid_h = 1.0 - sample_rel_height(mid_uv, layer, duv1, duv2, local_mean, deep_hull);
+            float mid_h = 1.0 - sample_rel_height(mid_uv, layer, duv1, duv2, local_mean, pom_mode);
             if (mid_d >= mid_h) {
                 hi_uv = mid_uv;
                 hi_d = mid_d;
@@ -142,42 +150,43 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         float weight = denom > 1e-5 ? clamp(prev_diff / denom, 0.0, 1.0) : 0.0;
         final_uv = mix(prev_uv, cur_uv, weight);
     }
-    out_rel_h = sample_rel_height(final_uv, layer, duv1, duv2, local_mean, deep_hull);
+    out_rel_h = sample_rel_height(final_uv, layer, duv1, duv2, local_mean, pom_mode);
     return final_uv;
 }
 
 float height_self_shadow(vec2 sample_uv, float layer, vec2 duv1, vec2 duv2,
                          float start_h, float local_mean, float border_fade,
                          vec3 L, vec3 T, vec3 B, vec3 n, float view_z,
-                         bool deep_hull)
+                         int pom_mode)
 {
-    float fade = smoothstep(deep_hull ? 20.0 : 12.0, 3.0, view_z) * border_fade;
+    bool deep = (pom_mode != 0);
+    float fade = smoothstep(deep ? 22.0 : 12.0, 3.0, view_z) * border_fade;
     if (fade < 0.01) return 1.0;
     float NdotL = dot(L, n);
     if (NdotL <= 0.08) return 1.0;
     float edge = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
-    float max_lim = deep_hull ? 0.060 : 0.055;
+    float max_lim = (pom_mode == 2) ? 0.042 : (deep ? 0.060 : 0.055);
     float max_allowed = min(max_lim, max(edge - 0.004, 0.0) * 0.78);
     if (max_allowed < 0.0005) return 1.0;
     vec2 l_dir = vec2(dot(L, T), dot(L, B)) / max(NdotL, 0.40);
-    vec2 max_step = l_dir * ((deep_hull ? 0.058 : 0.052) * fade);
+    vec2 max_step = l_dir * (((pom_mode == 2) ? 0.040 : (deep ? 0.058 : 0.052)) * fade);
     float step_len = length(max_step);
     if (step_len > max_allowed && step_len > 1e-6)
         max_step *= (max_allowed / step_len);
 
-    int taps = deep_hull ? 5 : 3;
+    int taps = deep ? 5 : 3;
     float inv_taps = 1.0 / float(taps);
-    float ray_slope = deep_hull ? 0.45 : 0.55;
+    float ray_slope = (pom_mode == 2) ? 0.38 : (deep ? 0.45 : 0.55);
     float shadow = 0.0;
     for (int i = 1; i <= 5; ++i) {
         if (i > taps) break;
         float t = float(i) * inv_taps;
         vec2 suv = sample_uv + max_step * t;
-        float h = sample_rel_height(suv, layer, duv1, duv2, local_mean, deep_hull);
+        float h = sample_rel_height(suv, layer, duv1, duv2, local_mean, pom_mode);
         float ray_h = start_h + t * ray_slope;
-        shadow = max(shadow, clamp((h - ray_h) * (deep_hull ? 4.0 : 3.2), 0.0, 1.0));
+        shadow = max(shadow, clamp((h - ray_h) * (deep ? 4.2 : 3.2), 0.0, 1.0));
     }
-    return 1.0 - shadow * (deep_hull ? 0.75 : 0.55) * fade;
+    return 1.0 - shadow * ((pom_mode == 2) ? 0.84 : (deep ? 0.75 : 0.55)) * fade;
 }
 
 float ggx_specular(vec3 N, vec3 V, vec3 L, float roughness)
@@ -614,14 +623,16 @@ void main()
         }
         bool is_alien_hull = (flags & 8) != 0;
         bool is_desert_level = (flags & 16) != 0;
+        bool is_mine_crater = (flags & 32) != 0;
+        int pom_mode = is_alien_hull ? 1 : (is_mine_crater ? 2 : 0);
         if (has_height) {
             local_mean = mix(0.5, textureLod(height_map, vec3(uv.xy, uv.z), 5.0).r, 0.45);
-            /* On Alien hulls, flat armor plates stay level at 1.0 while recessed hatches/vents
-               carve cleanly downward with 3x deeper POM than natural terrain. */
-            float pom_strength = is_alien_hull ? 0.048 : 0.016;
+            /* Deeper POM on Alien hulls (0.048), smooth warp-free crater bowls on Mine (0.028),
+               milder on natural terrain (0.016). */
+            float pom_strength = (pom_mode == 2) ? 0.028 : ((pom_mode == 1) ? 0.048 : 0.016);
             sample_uv = parallax_uv(uv.xy, uv.z, duv1, duv2, V,
                                     T, B, n_base, view.z, local_mean, border_fade,
-                                    pom_strength, is_alien_hull, rel_h);
+                                    pom_strength, pom_mode, rel_h);
         }
         if (is_water && water_mask > 0.001) {
             water_fade = smoothstep(56.0, 4.0, view.z) * water_mask;
@@ -675,6 +686,12 @@ void main()
                 /* Alien spacecraft hull plating (APANEL*): exclusively machined steel —
                    never trigger natural snow/rock/sand/moss/grass shaders on Alien. */
                 hull_metal_mask = smoothstep(0.28, 0.08, sat) * smoothstep(0.02, 0.08, lum);
+            } else if (is_mine_crater) {
+                /* Mine asteroid moon (GBUBBLE / MINETEX): cratered volcanic/mineral rock —
+                   never treat greenish sulphur-rock crater rims as grass or moss. */
+                rock_mask = smoothstep(0.68, 0.42, lum)
+                          * smoothstep(0.03, 0.10, lum)
+                          * smoothstep(0.32, 0.12, sat);
             } else {
                 vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
                 float is_cold_sky = smoothstep(0.03, 0.14, sky_check.b - sky_check.r);
@@ -796,6 +813,17 @@ void main()
                 vec3 rk = rock_surface_eval(world_xz, terrain_slope);
                 rock_crest = rk.z * rock_mask * detail_fade;
                 vec2 rg = rk.xy * ((0.44 + 0.30 * terrain_slope) * rock_mask * detail_fade);
+                if (is_mine_crater) {
+                    /* Carve smooth, wide crater bowl rim slopes from the blurred crater field so
+                       sunlit inner rims catch light and opposite crater walls drop into shadow. */
+                    float cr_fade = smoothstep(46.0, 2.5, view.z) * border_fade * rock_mask;
+                    const float ceps = 0.032;
+                    float hx1 = sample_rel_height(clamp(sample_uv + vec2(ceps, 0.0), 0.01, 0.99), uv.z, duv1, duv2, local_mean, 2);
+                    float hx0 = sample_rel_height(clamp(sample_uv - vec2(ceps, 0.0), 0.01, 0.99), uv.z, duv1, duv2, local_mean, 2);
+                    float hy1 = sample_rel_height(clamp(sample_uv + vec2(0.0, ceps), 0.01, 0.99), uv.z, duv1, duv2, local_mean, 2);
+                    float hy0 = sample_rel_height(clamp(sample_uv - vec2(0.0, ceps), 0.01, 0.99), uv.z, duv1, duv2, local_mean, 2);
+                    rg += vec2(hx1 - hx0, hy1 - hy0) * (2.60 * cr_fade);
+                }
                 N = normalize(N - T * rg.x - B * rg.y);
             }
             if (hull_metal_mask > 0.01) {
@@ -850,6 +878,10 @@ void main()
             float steel_r = mix(0.84, 0.44, seam_ao) - steel_brush * 0.03;
             roughness = mix(roughness, clamp(steel_r, 0.38, 0.86), hull_metal_mask * 0.95);
         }
+        if (is_mine_crater && rock_mask > 0.01) {
+            /* Coarse asteroid/lunar crater rock is bone-dry and ultra-matte (zero gloss). */
+            roughness = mix(roughness, 0.96, rock_mask * 0.95);
+        }
         if (is_water && water_mask > 0.001) {
             roughness = mix(roughness, 0.15, 0.90 * water_mask);
         } else if (is_lava) {
@@ -866,7 +898,7 @@ void main()
                 : normalize(-view + vec3(0.0, 0.20, 0.0));
             height_shadow = height_self_shadow(sample_uv, uv.z, duv1, duv2, rel_h,
                                                local_mean, border_fade, L_sh, T, B, n_base, view.z,
-                                               is_alien_hull);
+                                               pom_mode);
         }
         float vis_decoded = sun_vis - (is_lava ? 4.0 : (is_water ? 2.0 : 0.0));
         float mountain_vis = has_smooth ? clamp(vis_decoded, 0.0, 1.0) : 1.0;
@@ -875,8 +907,9 @@ void main()
             : 1.0;
         float sun_shadow = min(mountain_vis, dyn_shadow) * height_shadow;
         float cavity = has_height
-            ? (is_alien_hull ? clamp(0.38 + rel_h * 0.82, 0.38, 1.18)
-                             : clamp(0.84 + rel_h * 0.28, 0.84, 1.10))
+            ? ((pom_mode == 2) ? clamp(0.42 + rel_h * 0.74, 0.42, 1.16)
+                               : (is_alien_hull ? clamp(0.38 + rel_h * 0.82, 0.38, 1.18)
+                                                : clamp(0.84 + rel_h * 0.28, 0.84, 1.10)))
             : 1.0;
         /* Soften AI-height cavity pockets on smooth Canyon sandstone walls and wind-swept sand. */
         cavity = mix(cavity, 1.0, max(canyon_cliff_mask * 0.65, sand_mask * 0.55));
@@ -908,7 +941,9 @@ void main()
                 lit_lin = lin_albedo * tint_lin * pow(relief, vec3(2.2)) * cavity;
             }
             float sun_scale = scene.sun_view.w * 2.2;
-            float spec_damp = 1.0 - max(max(grass_mask, moss_mask) * 0.88, max(sand_mask * 0.80, lava_molten * 0.85));
+            float spec_damp = 1.0 - max(max(grass_mask, moss_mask) * 0.88,
+                                        max(max(sand_mask * 0.80, lava_molten * 0.85),
+                                            (is_mine_crater ? rock_mask * 0.90 : 0.0)));
             float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow * spec_damp;
             float gloss = 1.0 - roughness;
             float ndv_f = max(dot(N, V), 0.0);
