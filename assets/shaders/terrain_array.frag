@@ -288,19 +288,45 @@ float micro_facet_sparkle(vec2 xz, vec3 H_ts, float scale, float power, float th
     return smoothstep(threshold, 0.96, spec) * dot_mask;
 }
 
-/* World-space wind-carved sand ripple gradient (dh/dx, dh/dz) with organic dune warp. */
-vec2 sand_ripple_grad(vec2 xz)
+vec3 rock_vnoise(vec2 p);
+
+/* Smooth rolling sand-dune undulation derived from a low-frequency mip (lod 3.5)
+   of the original desert texture: bright patches swell smoothly into sunlit dune
+   crests, dark patches dip into soft shadowed troughs (zero noisy mud bumps). */
+vec3 sand_dune_undulation(vec2 uv_p, float layer)
 {
-    float warp = sin(xz.x * 1.35 - xz.y * 0.85) * 0.65
-               + sin(xz.x * 0.55 + xz.y * 1.15) * 0.45;
-    float p1 = xz.x * 11.0 + xz.y * 4.6 + warp * 2.1;
-    float p2 = xz.x * 17.5 - xz.y * 6.2 - warp * 1.4;
-    float d1 = cos(p1) * 0.72;
-    float d2 = cos(p2) * 0.28;
-    return vec2(d1 * 0.92 + d2 * 0.85, d1 * 0.39 - d2 * 0.30);
+    const float eps = 0.042;
+    const vec3 luma = vec3(0.299, 0.587, 0.114);
+    float hc = dot(textureLod(image, vec3(uv_p, layer), 3.5).rgb, luma);
+    float hx1 = dot(textureLod(image, vec3(clamp(uv_p + vec2(eps, 0.0), 0.01, 0.99), layer), 3.5).rgb, luma);
+    float hx0 = dot(textureLod(image, vec3(clamp(uv_p - vec2(eps, 0.0), 0.01, 0.99), layer), 3.5).rgb, luma);
+    float hy1 = dot(textureLod(image, vec3(clamp(uv_p + vec2(0.0, eps), 0.01, 0.99), layer), 3.5).rgb, luma);
+    float hy0 = dot(textureLod(image, vec3(clamp(uv_p - vec2(0.0, eps), 0.01, 0.99), layer), 3.5).rgb, luma);
+    float h_mean = 0.25 * (hx1 + hx0 + hy1 + hy0);
+    /* Broad, smooth rolling dune slope gradient + pronounced dune swell height. */
+    vec2 grad = vec2(hx1 - hx0, hy1 - hy0) * 9.5;
+    float swell = clamp((hc - h_mean) * 8.5, -1.0, 1.0);
+    return vec3(grad, swell);
 }
 
-vec3 rock_vnoise(vec2 p);
+/* World-space wind-carved desert sand ripples + fine dry sand micro-grain.
+   Asymmetric wave profile (steeper lee face, gentler windward slope) with organic
+   value-noise warp so ripples curve naturally across dunes.
+   Returns xy = normal gradient (dh/dx, dh/dz), z = signed ripple height [-1, 1]. */
+vec3 sand_surface_eval(vec2 xz)
+{
+    float warp = (rock_vnoise(xz * 0.55).x - 0.5) * 3.8
+               + (rock_vnoise(xz * 1.35 + vec2(4.1, 2.7)).x - 0.5) * 1.4;
+    float p1 = xz.x * 10.5 + xz.y * 4.4 + warp;
+    float p2 = xz.x * 16.5 - xz.y * 5.8 - warp * 0.7;
+    /* Asymmetric desert ripple profile: sin(p) + 0.30*sin(2p) -> steeper leeward edge. */
+    float h1 = (sin(p1) + 0.30 * sin(2.0 * p1)) * 0.77;
+    float d1 = (cos(p1) + 0.60 * cos(2.0 * p1)) * 0.72;
+    float h2 = sin(p2) * 0.23;
+    float d2 = cos(p2) * 0.22;
+    vec2 grad = vec2(d1 * 0.92 + d2 * 0.85, d1 * 0.39 - d2 * 0.30);
+    return vec3(grad, clamp(h1 + h2, -1.0, 1.0));
+}
 
 /* World-space thick, fluffy powder-snow pillows + fine soft snow grain
    (isotropic rotated value noise so snow feels deep, soft and scoopable, not ridged crust).
@@ -548,6 +574,7 @@ void main()
             if (water_mask > 0.5) has_height = false;
         }
         bool is_alien_hull = (flags & 8) != 0;
+        bool is_desert_level = (flags & 16) != 0;
         if (has_height) {
             local_mean = mix(0.5, textureLod(height_map, vec3(uv.xy, uv.z), 5.0).r, 0.45);
             /* On Alien hulls, flat armor plates stay level at 1.0 while recessed hatches/vents
@@ -607,9 +634,15 @@ void main()
                                  * smoothstep(0.22, 0.36, lum)
                                  * smoothstep(0.86, 0.70, lum)
                                  * smoothstep(0.55, 0.35, sat);
-                /* Flat/rolling warm earth -> sand ripples; steep warm cliffs -> Canyon strata. */
-                sand_mask = warm_earth * smoothstep(0.38, 0.14, terrain_slope);
-                canyon_cliff_mask = warm_earth * smoothstep(0.12, 0.36, terrain_slope);
+                /* On Desert levels, BOTH flat floors and steep dune slopes are loose rolling sand;
+                   on Canyon/other levels, flat warm earth is sand and steep walls are sandstone cliffs. */
+                if (is_desert_level) {
+                    sand_mask = warm_earth;
+                    canyon_cliff_mask = 0.0;
+                } else {
+                    sand_mask = warm_earth * smoothstep(0.38, 0.14, terrain_slope);
+                    canyon_cliff_mask = warm_earth * smoothstep(0.12, 0.36, terrain_slope);
+                }
 
                 float green_dom = tex.g - max(tex.r, tex.b);
                 float green_veg = smoothstep(0.008, 0.052, green_dom)
@@ -628,6 +661,9 @@ void main()
         }
         float detail_fade = smoothstep(32.0, 2.5, view.z);
         float snow_crest = 0.0;
+        float sand_crest = 0.0;
+        float sand_grain = 0.0;
+        float sand_swell = 0.0;
         float moss_crest = 0.0;
         float grass_wind = 0.0;
         float rock_crest = 0.0;
@@ -642,6 +678,7 @@ void main()
                softer on sandstone cliffs, and sleek/flat on machined spacecraft steel plates. */
             float n_gain = mix(1.05, 0.20, water_mask);
             n_gain = mix(n_gain, 0.45, canyon_cliff_mask);
+            n_gain = mix(n_gain, 0.42, sand_mask);
             n_gain = mix(n_gain, 0.72, hull_metal_mask);
             ts.xy *= n_gain;
             ts.z = max(ts.z, 0.08);
@@ -660,8 +697,36 @@ void main()
                 N = normalize(N - T * sg.x - B * sg.y);
             }
             if (sand_mask > 0.01) {
-                vec2 dg = sand_ripple_grad(world_xz) * (0.24 * sand_mask * detail_fade);
-                N = normalize(N - T * dg.x - B * dg.y);
+                /* Higher, smoother rolling dune undulations following the original desert patterns. */
+                vec3 dune = sand_dune_undulation(sample_uv, uv.z);
+                float dune_fade = smoothstep(52.0, 4.0, view.z) * border_fade * sand_mask;
+                sand_swell = dune.z * dune_fade;
+                vec2 dune_g = dune.xy * (1.30 * dune_fade);
+
+                /* 3D-projected sand coordinates (mixes world_xz + world_y) so wind ripples and
+                   fine loose sand grains stay crisp and unstretched even on steep dune slopes. */
+                vec2 sand_p = vec2(world_xz.x + world_pos.y * 0.52, world_xz.y - world_pos.y * 0.48);
+                vec3 sd = sand_surface_eval(sand_p);
+                sand_crest = sd.z * sand_mask * detail_fade;
+                vec2 dg = sd.xy * (0.82 * sand_mask * detail_fade);
+                /* Multi-scale ultra-fine loose powdery sand grains, anti-aliased by fwidth. */
+                float px_w = max(length(fwidth(sand_p)), 1e-5);
+                float f_mid  = smoothstep(0.055, 0.012, px_w) * smoothstep(30.0, 2.0, view.z);
+                float f_fine = smoothstep(0.026, 0.006, px_w) * smoothstep(18.0, 1.5, view.z);
+                float f_xfine = smoothstep(0.013, 0.003, px_w) * smoothstep(10.0, 1.0, view.z);
+                const mat2 srot = mat2(0.80, -0.60, 0.60, 0.80);
+                vec3 g1 = rock_vnoise(sand_p * 68.0);
+                vec3 g2 = rock_vnoise(srot * (sand_p * 145.0 + vec2(3.1, 7.4)));
+                vec3 g3 = rock_vnoise(srot * (srot * (sand_p * 290.0 + vec2(9.7, 2.3))));
+                float g_val = (g1.x - 0.5) * 0.45 * f_mid
+                            + (g2.x - 0.5) * 0.55 * f_fine
+                            + (g3.x - 0.5) * 0.50 * f_xfine;
+                sand_grain = g_val * 2.0 * sand_mask;
+                vec2 gg = (g1.yz * (0.34 * f_mid)
+                         + (transpose(srot) * g2.yz) * (0.42 * f_fine)
+                         + (transpose(srot) * (transpose(srot) * g3.yz)) * (0.36 * f_xfine))
+                        * sand_mask;
+                N = normalize(N - T * (dune_g.x + dg.x + gg.x) - B * (dune_g.y + dg.y + gg.y));
             }
             if (moss_mask > 0.01) {
                 vec3 ms = moss_surface_eval(world_xz);
@@ -720,9 +785,10 @@ void main()
             /* Fresh powdery snow is soft and matte (sparkle comes from micro-facets, not wet gloss). */
             roughness = mix(roughness, max(roughness, 0.88), snow_mask * 0.85);
         }
-        if (canyon_cliff_mask > 0.01) {
-            /* Smooth wind-eroded sandstone is dry and matte. */
-            roughness = mix(roughness, max(roughness, 0.86), canyon_cliff_mask * 0.80);
+        if (canyon_cliff_mask > 0.01 || sand_mask > 0.01) {
+            /* Wind-eroded sandstone and dry desert sand are dry and matte. */
+            float dry = max(canyon_cliff_mask, sand_mask);
+            roughness = mix(roughness, max(roughness, 0.90), dry * 0.85);
         }
         if (hull_metal_mask > 0.01) {
             /* Sleek satin gunmetal hull plates (0.44..0.52), rougher inside
@@ -756,8 +822,8 @@ void main()
             ? (is_alien_hull ? clamp(0.38 + rel_h * 0.82, 0.38, 1.18)
                              : clamp(0.84 + rel_h * 0.28, 0.84, 1.10))
             : 1.0;
-        /* Soften AI-height cavity pockets further on smooth Canyon sandstone walls. */
-        cavity = mix(cavity, 1.0, canyon_cliff_mask * 0.65);
+        /* Soften AI-height cavity pockets on smooth Canyon sandstone walls and wind-swept sand. */
+        cavity = mix(cavity, 1.0, max(canyon_cliff_mask * 0.65, sand_mask * 0.55));
 
         vec3 lin_albedo = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
         vec3 lit_lin;
@@ -786,7 +852,7 @@ void main()
                 lit_lin = lin_albedo * tint_lin * pow(relief, vec3(2.2)) * cavity;
             }
             float sun_scale = scene.sun_view.w * 2.2;
-            float spec_damp = 1.0 - max(grass_mask, moss_mask) * 0.88;
+            float spec_damp = 1.0 - max(max(grass_mask, moss_mask) * 0.88, sand_mask * 0.80);
             float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow * spec_damp;
             float gloss = 1.0 - roughness;
             float ndv_f = max(dot(N, V), 0.0);
@@ -844,9 +910,54 @@ void main()
                 }
             }
             if (sand_mask > 0.01) {
-                /* Subtle warm diffuse wrap so desert dunes feel dusty/soft, not plastic. */
-                float wrap_d = max((dot(N, L) + 0.35) / 1.35, 0.0);
-                lit_lin += lin_albedo * vec3(1.0, 0.84, 0.62) * (0.045 * wrap_d * sun_shadow * sand_mask);
+                /* Loose, shifting desert sand layer sitting on top of the desert floor:
+                   1. Wind-drifted sand pools soften hard underlying dark patches.
+                   2. Animated creeping sand streaks blow along the exact wind vector (0.95, 0.31)
+                      in sync with the airborne desert dust particles.
+                   3. Crisp 3-scale loose sand grain + bold wind ripples + dry powdery grazing scatter. */
+                float wrap_d = max((dot(N, L) + 0.48) / 1.48, 0.0);
+                float s_crest = clamp(sand_crest, 0.0, 1.0);
+                float s_trough = clamp(-sand_crest, 0.0, 1.0);
+                float g_hi = clamp(sand_grain, 0.0, 1.0);
+                float g_lo = clamp(-sand_grain, 0.0, 1.0);
+
+                /* Broad drifted sand patches pooling loose dusty sand over hollows & slopes,
+                   staying faithful to the original desert texture's own terracotta-sand hue. */
+                float drift_pool = smoothstep(0.25, 0.78, rock_vnoise(world_xz * 0.70 + vec2(2.3, 6.1)).x);
+                float base_l = dot(lin_albedo, vec3(0.299, 0.587, 0.114));
+                float dark_fill = smoothstep(0.22, 0.04, base_l);
+                vec3 sand_hue = mix(lin_albedo * 1.30 + vec3(0.03, 0.02, 0.01), vec3(0.46, 0.32, 0.22), 0.35);
+                vec3 dust_albedo = sand_hue * (0.44 + 0.66 * wrap_d * (0.35 + 0.65 * sun_shadow));
+                float dust_veil = clamp(0.14 + dark_fill * 0.16 + drift_pool * 0.14 + s_trough * 0.06, 0.0, 0.40) * sand_mask;
+                lit_lin = mix(lit_lin, dust_albedo, dust_veil);
+
+                lit_lin *= 1.0 + sand_swell * 0.28 + s_crest * 0.24 - s_trough * 0.24
+                         + g_hi * 0.40 - g_lo * 0.26;
+
+                /* Animated loose sand sheets & ribbons sweeping across flats and up dune slopes
+                   along the exact wind vector (0.95, 0.31), in sync with airborne desert dust. */
+                float creep_fade = smoothstep(is_desert_level ? 48.0 : 28.0, 2.0, view.z) * sand_mask;
+                if (creep_fade > 0.001) {
+                    vec2 wp = vec2(world_xz.x + world_pos.y * 0.45, world_xz.y - world_pos.y * 0.45);
+                    vec2 w_uv = vec2(dot(wp, vec2(0.95, 0.31)), dot(wp, vec2(-0.31, 0.95)));
+                    float c1 = rock_vnoise(vec2(w_uv.x * 0.65 - anim_time * 3.1, w_uv.y * 3.2)).x;
+                    float c2 = rock_vnoise(vec2(w_uv.x * 1.90 - anim_time * 4.6 + 4.7, w_uv.y * 8.5)).x;
+                    float c3 = rock_vnoise(vec2(w_uv.x * 4.20 - anim_time * 6.4 + 9.1, w_uv.y * 16.0)).x;
+                    float broad = smoothstep(0.45, 0.80, c1 * 0.65 + c2 * 0.35);
+                    float wisps = smoothstep(0.52, 0.85, c2 * 0.50 + c3 * 0.50);
+                    float streak = clamp(broad * 0.72 + wisps * 0.55, 0.0, 1.0);
+                    float strength = is_desert_level ? 0.50 : 0.26;
+                    vec3 creep_hue = mix(lin_albedo * 1.48 + vec3(0.05, 0.035, 0.02), vec3(0.58, 0.42, 0.29), 0.35);
+                    vec3 creep_col = creep_hue * (0.48 + 0.64 * wrap_d * (0.40 + 0.60 * sun_shadow));
+                    lit_lin = mix(lit_lin, creep_col, streak * strength * creep_fade);
+                    lit_lin += creep_hue * (wisps * strength * 0.22 * creep_fade * (0.40 + 0.60 * sun_shadow));
+                }
+
+                /* Warm dusty forward scatter + chalky powdery grazing sheen (real loose dust). */
+                lit_lin += lin_albedo * vec3(1.05, 0.92, 0.74) * (g_hi * 0.16 + 0.10 * wrap_d * sun_shadow * sand_mask);
+                float dust_rim = pow(1.0 - max(dot(N, V), 0.0), 1.80) * (0.35 + 0.65 * wrap_d);
+                vec3 rim_hue = mix(lin_albedo * 1.35 + vec3(0.04, 0.03, 0.02), vec3(0.55, 0.41, 0.28), 0.40);
+                lit_lin += rim_hue * (dust_rim * 0.34 * sand_mask * (0.45 + 0.55 * sun_shadow));
             }
             if (moss_mask > 0.01) {
                 /* Tundra moss: plush cushioned micro-AO, soft diffuse wrap, and rich velvet fuzz sheen. */

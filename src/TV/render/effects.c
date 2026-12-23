@@ -75,6 +75,7 @@ struct TvEffects {
     double snow_air_accum;
     int has_snow_terrain;
     int has_dust_terrain;
+    int has_desert_wind;
     unsigned char snow_tile_mask[TV_MAX_TEXTURES];
     unsigned char dust_tile_mask[TV_MAX_TEXTURES];
     unsigned char grass_tile_mask[TV_MAX_TEXTURES];
@@ -372,8 +373,12 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
         || !SDL_SetTextureScaleMode(effects->sprite, SDL_SCALEMODE_LINEAR)) goto fail;
     if (terrain && !terrain->star_sky && terrain->textures && terrain->texture_count > 0) {
         size_t snow_tiles = 0, dust_tiles = 0;
+        int desert_named = 0;
         for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
             if (SDL_strcasestr(terrain->texture_names[t], "APANEL") != NULL) continue;
+            if (SDL_strcasestr(terrain->texture_names[t], "GOODSAND") != NULL
+                || SDL_strcasestr(terrain->texture_names[t], "DESERT") != NULL)
+                desert_named = 1;
             const unsigned char *raw = terrain->textures + t * 4096u;
             size_t snow_px = 0, dust_px = 0, grass_px = 0;
             for (size_t p = 0; p < 4096u; p += 4u) {
@@ -403,6 +408,7 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
         }
         effects->has_snow_terrain = (snow_tiles >= 2);
         effects->has_dust_terrain = (!effects->has_snow_terrain && dust_tiles >= 2);
+        effects->has_desert_wind = (effects->has_dust_terrain && desert_named);
     }
     return effects;
 fail:
@@ -891,6 +897,42 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                 .sprite = GLOW_SPRITE
             };
             engine_particles_add(&effects->ambient, &f);
+        }
+    } else if (effects->has_desert_wind && alt < 12.0) {
+        /* Low-altitude windblown desert dust wisps skimming across the dunes (Desert only). */
+        double alt_fade = 1.0 - fmax(0.0, alt) / 12.0;
+        effects->snow_air_accum += (10.0 + 14.0 * alt_fade) * dt;
+        int emit = (int)effects->snow_air_accum;
+        if (emit > 3) emit = 3;
+        effects->snow_air_accum -= emit;
+        for (int i = 0; i < emit; ++i) {
+            double ahead = 3.0 + rand_unit(effects) * 14.0;
+            double spread_x = (rand_unit(effects) - 0.5) * 16.0;
+            double px = x + fx * ahead + rx * spread_x;
+            double pz = z + fz * ahead + rz * spread_x;
+            double gy = tv_terrain_height(terrain, px, pz);
+            double py = gy + 0.18 + rand_unit(effects) * 1.45;
+            float a = (float)((0.09 + rand_unit(effects) * 0.08) * (0.45 + 0.55 * alt_fade));
+            EngineParticle d = {
+                .position = {px, py, pz},
+                .velocity = {
+                    2.6 + rand_unit(effects) * 1.6,
+                    0.05 + (rand_unit(effects) - 0.45) * 0.22,
+                    1.1 + (rand_unit(effects) - 0.5) * 0.6
+                },
+                .acceleration = {0.0, 0.0, 0.0},
+                .start_color = {0.76f, 0.58f, 0.42f, a},
+                .end_color = {0.68f, 0.52f, 0.38f, 0.0f},
+                .age = 0.0,
+                .lifetime = 1.4 + rand_unit(effects) * 1.0,
+                .start_size = 0.85 + rand_unit(effects) * 0.75,
+                .end_size = 1.90 + rand_unit(effects) * 1.20,
+                .angle = rand_unit(effects) * 6.2831853,
+                .angular_velocity = (rand_unit(effects) - 0.5) * 0.6,
+                .color_fade_start = 0.25,
+                .sprite = 0
+            };
+            engine_particles_add(&effects->ambient, &d);
         }
     }
 }
