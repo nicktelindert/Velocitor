@@ -17,7 +17,7 @@ layout(location = 1) out vec4 tint;
 layout(location = 2) out vec3 view;
 layout(location = 3) out vec3 smooth_normal;
 layout(location = 4) out float sun_vis;
-layout(location = 5) out vec2 world_xz;
+layout(location = 5) out vec3 world_pos;
 
 void main()
 {
@@ -39,7 +39,7 @@ void main()
                          nu * camera.roll_projection.y - nr * camera.roll_projection.x,
                          normal_shadow.y * camera.yaw_pitch.z + nf * camera.yaw_pitch.w);
     sun_vis = normal_shadow.w;
-    world_xz = position.xz;
+    world_pos = position;
     uv = texcoord;
     tint = color;
 }

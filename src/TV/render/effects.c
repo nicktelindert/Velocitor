@@ -74,7 +74,10 @@ struct TvEffects {
     double snow_wake_accum;
     double snow_air_accum;
     int has_snow_terrain;
+    int has_dust_terrain;
     unsigned char snow_tile_mask[TV_MAX_TEXTURES];
+    unsigned char dust_tile_mask[TV_MAX_TEXTURES];
+    unsigned char grass_tile_mask[TV_MAX_TEXTURES];
     SDL_Texture *sprite;
     SDL_Texture *cloud;
     uint32_t random;
@@ -368,10 +371,10 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     if (!effects->sprite || !SDL_SetTextureBlendMode(effects->sprite, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(effects->sprite, SDL_SCALEMODE_LINEAR)) goto fail;
     if (terrain && terrain->textures && terrain->texture_count > 0) {
-        size_t snow_tiles = 0;
+        size_t snow_tiles = 0, dust_tiles = 0;
         for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
             const unsigned char *raw = terrain->textures + t * 4096u;
-            size_t snow_px = 0;
+            size_t snow_px = 0, dust_px = 0, grass_px = 0;
             for (size_t p = 0; p < 4096u; p += 4u) {
                 unsigned idx = raw[p];
                 float r = terrain->palette[idx * 3 + 0] / 255.0f;
@@ -380,14 +383,25 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
                 float lum = 0.299f * r + 0.587f * g + 0.114f * b;
                 float mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
                 float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-                if (lum > 0.52f && (mx - mn) < 0.22f && b >= r - 0.04f) ++snow_px;
+                float sat = mx - mn;
+                if (lum > 0.52f && sat < 0.22f && b >= r - 0.04f) ++snow_px;
+                if (r - b > 0.07f && r - g > 0.015f && lum > 0.22f && lum < 0.84f && sat < 0.52f) ++dust_px;
+                if (g - (r > b ? r : b) > 0.02f && lum > 0.08f && lum < 0.62f) ++grass_px;
             }
-            if (snow_px > 120u) { /* > ~12% cool bright snow pixels in tile */
+            if (snow_px > 120u) {
                 effects->snow_tile_mask[t] = 1;
                 ++snow_tiles;
             }
+            if (dust_px > 260u) {
+                effects->dust_tile_mask[t] = 1;
+                ++dust_tiles;
+            }
+            if (grass_px > 260u) {
+                effects->grass_tile_mask[t] = 1;
+            }
         }
         effects->has_snow_terrain = (snow_tiles >= 2);
+        effects->has_dust_terrain = (!effects->has_snow_terrain && dust_tiles >= 2);
     }
     return effects;
 fail:
@@ -759,37 +773,64 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                                   double x, double y, double z,
                                   double yaw, double speed, double dt)
 {
-    if (!effects || !terrain || !effects->has_snow_terrain || dt <= 0.0) return;
+    if (!effects || !terrain || (!effects->has_snow_terrain && !effects->has_dust_terrain) || dt <= 0.0) return;
 
     const double ground_y = tv_terrain_height(terrain, x, z);
     const double alt = y - ground_y;
     const double fx = sin(yaw), fz = cos(yaw);
     const double rx = cos(yaw), rz = -sin(yaw);
 
-    /* 1. Low-altitude ship downwash: kicks up blowing snow plumes directly from
-       under/beside the ship's wings only when YOU skim low over snow. */
+    /* 1. Low-altitude ship downwash: kicks up snow plumes (Arctic), terracotta/sand
+       dust (Canyon/Desert), or light grass/dust wisps when YOU skim low over terrain. */
     if (alt > -0.3 && alt < 3.8 && speed > 1.5) {
         int tx = (int)floor(x) & 255;
         int tz = (int)floor(z) & 255;
         unsigned tile_idx = terrain->tiles[(size_t)tz * 256u + (size_t)tx];
-        if (tile_idx < TV_MAX_TEXTURES && effects->snow_tile_mask[tile_idx]) {
-            double prox = 1.0 - fmax(0.0, alt) / 3.8;
+        int is_snow = (tile_idx < TV_MAX_TEXTURES && effects->snow_tile_mask[tile_idx]);
+        int is_dust = (!is_snow && effects->has_dust_terrain && tile_idx < TV_MAX_TEXTURES
+                       && effects->dust_tile_mask[tile_idx]);
+        int is_grass = (!is_snow && !is_dust && effects->has_dust_terrain && tile_idx < TV_MAX_TEXTURES
+                        && effects->grass_tile_mask[tile_idx] && alt < 3.0);
+        if (is_snow || is_dust || is_grass) {
+            double max_alt = is_grass ? 3.0 : 3.8;
+            double prox = 1.0 - fmax(0.0, alt) / max_alt;
             double spd_f = fmin(1.5, speed / 9.0);
-            double rate = (24.0 + 46.0 * prox) * spd_f;
+            double rate = (is_grass ? (16.0 + 28.0 * prox) : (24.0 + 46.0 * prox)) * spd_f;
             effects->snow_wake_accum += rate * dt;
             int emit = (int)effects->snow_wake_accum;
             if (emit > 6) emit = 6;
             effects->snow_wake_accum -= emit;
             for (int i = 0; i < emit; ++i) {
                 double side = (next_rand(effects) & 1u) ? 1.0 : -1.0;
-                /* Spawn right under/beside the wings so it reads as ship wake in both 1st & 3rd person. */
                 double lat = side * (0.45 + rand_unit(effects) * 0.85);
                 double fwd = -0.35 + rand_unit(effects) * 1.15;
                 double px = x + rx * lat + fx * fwd;
                 double pz = z + rz * lat + fz * fwd;
                 double py = tv_terrain_height(terrain, px, pz) + 0.06 + rand_unit(effects) * 0.22;
                 double out_spd = (1.2 + rand_unit(effects) * 2.0) * (0.45 + 0.65 * prox) * spd_f;
-                float alpha = (float)(0.26 + 0.24 * prox);
+                float alpha = (float)((is_grass ? 0.22 : 0.26) + 0.22 * prox);
+                float sr = 0.93f, sg = 0.97f, sb = 1.00f;
+                float er = 0.84f, eg = 0.91f, eb = 0.99f;
+                unsigned spr = 0;
+                double sz0 = 0.20 + rand_unit(effects) * 0.16;
+                double sz1 = 0.90 + rand_unit(effects) * 0.65;
+                if (is_dust) {
+                    sr = 0.72f; sg = 0.55f; sb = 0.42f;
+                    er = 0.60f; eg = 0.46f; eb = 0.35f;
+                } else if (is_grass) {
+                    /* Alternating tiny fluttering grass flecks and dusty soil wisps. */
+                    if ((i & 1) == 0) {
+                        sr = 0.38f; sg = 0.52f; sb = 0.24f;
+                        er = 0.30f; eg = 0.42f; eb = 0.20f;
+                        sz0 = 0.05 + rand_unit(effects) * 0.05;
+                        sz1 = 0.04 + rand_unit(effects) * 0.04;
+                        alpha = (float)(0.45 + 0.25 * prox);
+                        spr = GLOW_SPRITE;
+                    } else {
+                        sr = 0.52f; sg = 0.48f; sb = 0.34f;
+                        er = 0.44f; eg = 0.40f; eb = 0.30f;
+                    }
+                }
                 EngineParticle p = {
                     .position = {px, py, pz},
                     .velocity = {
@@ -798,24 +839,24 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                         rz * side * out_spd + fz * (speed * 0.12) + (rand_unit(effects) - 0.5) * 0.5
                     },
                     .acceleration = {0.0, -1.5, 0.0},
-                    .start_color = {0.93f, 0.97f, 1.00f, alpha},
-                    .end_color = {0.84f, 0.91f, 0.99f, 0.0f},
+                    .start_color = {sr, sg, sb, alpha},
+                    .end_color = {er, eg, eb, 0.0f},
                     .age = 0.0,
                     .lifetime = 0.55 + rand_unit(effects) * 0.45,
-                    .start_size = 0.20 + rand_unit(effects) * 0.16,
-                    .end_size = 0.90 + rand_unit(effects) * 0.65,
+                    .start_size = sz0,
+                    .end_size = sz1,
                     .angle = rand_unit(effects) * 6.2831853,
                     .angular_velocity = (rand_unit(effects) - 0.5) * 2.4,
                     .color_fade_start = 0.20,
-                    .sprite = 0
+                    .sprite = spr
                 };
                 engine_particles_add(&effects->ambient, &p);
             }
         }
     }
 
-    /* 2. Gentle ambient drifting snow flurries below the cloud deck. */
-    if (y < 22.0) {
+    /* 2. Gentle ambient drifting snow flurries below the cloud deck (Arctic only). */
+    if (effects->has_snow_terrain && y < 22.0) {
         effects->snow_air_accum += 26.0 * dt;
         int emit = (int)effects->snow_air_accum;
         if (emit > 4) emit = 4;

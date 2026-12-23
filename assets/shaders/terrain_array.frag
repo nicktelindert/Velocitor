@@ -31,7 +31,7 @@ layout(location = 1) in vec4 tint;
 layout(location = 2) in vec3 view;
 layout(location = 3) in vec3 smooth_normal;
 layout(location = 4) in float sun_vis;
-layout(location = 5) in vec2 world_xz;
+layout(location = 5) in vec3 world_pos;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 normal;
 /* The window-space depth as a colour output; see flight.frag. */
@@ -59,7 +59,7 @@ bool build_tbn(vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec3 n_geo, vec3 n_base
 float sample_rel_height(vec2 p, float layer, vec2 duv1, vec2 duv2, float local_mean)
 {
     float h = textureGrad(height_map, vec3(p, layer), duv1, duv2).r;
-    return clamp(0.5 + (h - local_mean) * 2.5, 0.0, 1.0);
+    return clamp(0.5 + (h - local_mean) * 1.6, 0.0, 1.0);
 }
 
 vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
@@ -72,17 +72,17 @@ vec2 parallax_uv(vec2 base_uv, float layer, vec2 duv1, vec2 duv2,
         return base_uv;
     }
     float NdotV = dot(V, n);
-    /* Fade POM cleanly at grazing angles and use offset-limited view tangent
-       so textures never warp/swim when skimming low over mountain crests. */
-    float scale = 0.042 * dist_fade * smoothstep(0.28, 0.68, NdotV) * border_fade;
+    /* Mild, artifact-free POM so painted markings (e.g. landing pads) stay flat
+       while terrain retains subtle close-up relief. */
+    float scale = 0.016 * dist_fade * smoothstep(0.32, 0.72, NdotV) * border_fade;
     float start_h = sample_rel_height(base_uv, layer, duv1, duv2, local_mean);
     if (scale < 0.0005) {
         out_rel_h = start_h;
         return base_uv;
     }
-    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.60);
+    vec2 v_dir = vec2(dot(V, T), dot(V, B)) / max(NdotV, 0.65);
     float edge = min(min(base_uv.x, 1.0 - base_uv.x), min(base_uv.y, 1.0 - base_uv.y));
-    float max_allowed = min(0.042, max(edge - 0.004, 0.0) * 0.72);
+    float max_allowed = min(0.016, max(edge - 0.004, 0.0) * 0.72);
     vec2 max_shift = -v_dir * scale;
     float shift_len = length(max_shift);
     if (shift_len > max_allowed && shift_len > 1e-6)
@@ -362,6 +362,47 @@ vec3 rock_surface_eval(vec2 xz, float slope)
     return vec3(grad, h);
 }
 
+/* World-space Canyon wind-eroded sandstone strata driven by world_y:
+   smooth, sweeping sedimentary bands rather than lumpy rubble.
+   Returns x = vertical ledge slope (along world_up), y = band shade [-1, 1],
+   z = warm/ochre sediment tint selector [0, 1]. */
+vec3 canyon_strata_eval(vec3 wpos)
+{
+    /* Broad, sweeping geological curves so sandstone layers flow smoothly. */
+    float undul = (rock_vnoise(wpos.xz * 0.28).x - 0.5) * 1.15
+                + (rock_vnoise(wpos.xz * 0.85 + vec2(7.3, 2.9)).x - 0.5) * 0.25;
+    float y = wpos.y + undul;
+    /* Smooth wind-carved sandstone beds (broad + medium, no noisy high-freq rubble). */
+    float b1 = sin(y * 2.4 + sin(y * 0.9) * 0.8);
+    float b2 = sin(y * 6.2 + 1.5);
+    float shade = b1 * 0.65 + b2 * 0.35;
+    float dy = cos(y * 2.4 + sin(y * 0.9) * 0.8) * 0.55
+             + cos(y * 6.2 + 1.5) * 0.32;
+    float tint_sel = clamp(0.5 + 0.5 * sin(y * 1.5 + 0.6), 0.0, 1.0);
+    return vec3(dy, shade, tint_sel);
+}
+
+/* World-space steppe / plateau grass with fine anisotropic blades and rolling wind waves.
+   Returns xy = normal gradient, z = wind-wave brightness/bend [-1, 1]. */
+vec3 grass_surface_eval(vec2 xz, float time)
+{
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    /* Slow rolling wind gust waves travelling across the green canyon plateaus. */
+    float w_warp = (rock_vnoise(xz * 0.35).x - 0.5) * 2.4;
+    float gust = sin(xz.x * 0.72 + xz.y * 0.46 - time * 1.55 + w_warp);
+    float gust2 = sin(xz.x * 1.45 - xz.y * 0.85 - time * 2.20 - w_warp * 0.6);
+    float wind = gust * 0.68 + gust2 * 0.32;
+
+    /* Fine anisotropic grass tufts (stretched slightly along wind direction, rotated octaves). */
+    vec2 g1p = vec2(xz.x * 14.0 + wind * 0.18, xz.y * 26.0);
+    vec3 g1 = rock_vnoise(g1p);
+    vec3 g2 = rock_vnoise(rot * (xz * 34.0 + vec2(5.1, 12.7)));
+    vec2 grad = g1.yz * 0.55 + (transpose(rot) * g2.yz) * 0.45;
+    /* Wind bends blades slightly forward/sideways. */
+    grad += vec2(0.32, 0.20) * wind;
+    return vec3(grad, wind * 0.65 + (g1.x - 0.5) * 0.70);
+}
+
 /* Periodic (16-tile) multi-wave water ripple gradient (dh/dx, dh/dz) and crest height. */
 vec2 water_ripple_grad(vec2 p, float t, out float crest)
 {
@@ -443,6 +484,7 @@ void main()
         float rel_h = 0.5;
         vec3 V = normalize(-view);
 
+        vec2 world_xz = world_pos.xz;
         float water_mask = 0.0;
         vec2 water_grad = vec2(0.0);
         float water_fade = 0.0;
@@ -487,39 +529,59 @@ void main()
         float snow_mask = 0.0;
         float sand_mask = 0.0;
         float moss_mask = 0.0;
+        float grass_mask = 0.0;
         float rock_mask = 0.0;
+        float canyon_cliff_mask = 0.0;
+        float terrain_slope = 0.0;
+        if (scene.up_view.w > 0.5)
+            terrain_slope = clamp(1.0 - max(dot(n_base, normalize(scene.up_view.xyz)), 0.0), 0.0, 1.0);
         if (has_smooth && !is_water && !is_lava && scene.up_view.w > 0.5) {
             float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
             float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
+            vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
+            float is_cold_sky = smoothstep(-0.02, 0.10, sky_check.b - sky_check.r);
             snow_mask = smoothstep(0.68, 0.84, lum)
                       * smoothstep(0.15, 0.05, sat)
                       * smoothstep(-0.015, 0.025, tex.b - tex.r);
-            sand_mask = smoothstep(0.08, 0.20, tex.r - tex.b)
-                      * smoothstep(0.02, 0.10, tex.r - tex.g)
-                      * smoothstep(0.28, 0.44, lum)
-                      * smoothstep(0.86, 0.70, lum)
-                      * smoothstep(0.55, 0.35, sat);
+            float warm_earth = smoothstep(0.06, 0.16, tex.r - tex.b)
+                             * smoothstep(0.015, 0.08, tex.r - tex.g)
+                             * smoothstep(0.22, 0.36, lum)
+                             * smoothstep(0.86, 0.70, lum)
+                             * smoothstep(0.55, 0.35, sat);
+            /* Flat/rolling warm earth -> sand ripples; steep warm cliffs -> Canyon strata. */
+            sand_mask = warm_earth * smoothstep(0.38, 0.14, terrain_slope);
+            canyon_cliff_mask = warm_earth * smoothstep(0.12, 0.36, terrain_slope);
+
             float green_dom = tex.g - max(tex.r, tex.b);
-            moss_mask = smoothstep(0.022, 0.10, green_dom)
-                      * smoothstep(0.06, 0.16, lum)
-                      * smoothstep(0.68, 0.44, lum);
+            float green_veg = smoothstep(0.018, 0.09, green_dom)
+                            * smoothstep(0.06, 0.16, lum)
+                            * smoothstep(0.68, 0.44, lum);
+            /* Cold Arctic sky -> plush tundra moss; temperate/Canyon sky -> wind-swept plateau grass. */
+            moss_mask = green_veg * is_cold_sky;
+            grass_mask = green_veg * (1.0 - is_cold_sky);
+
             rock_mask = smoothstep(0.64, 0.42, lum)
                       * smoothstep(0.04, 0.12, lum)
                       * smoothstep(0.26, 0.10, sat)
-                      * (1.0 - snow_mask) * (1.0 - moss_mask) * (1.0 - sand_mask);
+                      * (1.0 - snow_mask) * (1.0 - green_veg)
+                      * (1.0 - sand_mask) * (1.0 - canyon_cliff_mask);
         }
         float detail_fade = smoothstep(32.0, 2.5, view.z);
         float snow_crest = 0.0;
         float moss_crest = 0.0;
+        float grass_wind = 0.0;
         float rock_crest = 0.0;
-        float terrain_slope = 0.0;
-        if (scene.up_view.w > 0.5)
-            terrain_slope = clamp(1.0 - max(dot(n_base, normalize(scene.up_view.xyz)), 0.0), 0.0, 1.0);
+        vec3 canyon_strata = vec3(0.0);
+        float canyon_grain = 0.0;
 
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
-            ts.xy *= mix(1.85, 0.22, water_mask);
+            /* Keep AI normal map near 1:1 physical strength so painted pads and rock
+               stay crisp without lumpy exaggeration; softer still on sandstone cliffs. */
+            float n_gain = mix(1.05, 0.20, water_mask);
+            n_gain = mix(n_gain, 0.45, canyon_cliff_mask);
+            ts.xy *= n_gain;
             ts.z = max(ts.z, 0.08);
             ts = normalize(ts);
             N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n_base * ts.z);
@@ -545,11 +607,34 @@ void main()
                 vec2 mg = ms.xy * (0.56 * moss_mask * detail_fade);
                 N = normalize(N - T * mg.x - B * mg.y);
             }
+            if (grass_mask > 0.01) {
+                vec3 gr = grass_surface_eval(world_xz, anim_time);
+                grass_wind = gr.z * grass_mask * detail_fade;
+                vec2 gg = gr.xy * (0.46 * grass_mask * detail_fade);
+                N = normalize(N - T * gg.x - B * gg.y);
+            }
             if (rock_mask > 0.01) {
                 vec3 rk = rock_surface_eval(world_xz, terrain_slope);
                 rock_crest = rk.z * rock_mask * detail_fade;
                 vec2 rg = rk.xy * ((0.44 + 0.30 * terrain_slope) * rock_mask * detail_fade);
                 N = normalize(N - T * rg.x - B * rg.y);
+            }
+            if (canyon_cliff_mask > 0.01) {
+                canyon_strata = canyon_strata_eval(world_pos);
+                vec3 U_up = normalize(scene.up_view.xyz);
+                /* Smooth horizontal sandstone ledges + crisp 3D-projected sand grain
+                   (mixes world_xz and world_y so grain stays round even on vertical walls). */
+                float ledge = canyon_strata.x * (0.48 * canyon_cliff_mask * detail_fade);
+                float grain_fade = smoothstep(20.0, 1.5, view.z);
+                const mat2 grot = mat2(0.80, -0.60, 0.60, 0.80);
+                vec2 ga = vec2(world_xz.x + world_pos.y * 0.73, world_xz.y - world_pos.y * 0.68) * 36.0;
+                vec2 gb = grot * vec2(world_xz.x - world_pos.y * 0.64, world_xz.y + world_pos.y * 0.77) * 78.0;
+                vec3 gn1 = rock_vnoise(ga);
+                vec3 gn2 = rock_vnoise(gb);
+                canyon_grain = ((gn1.x * 0.58 + gn2.x * 0.42) - 0.5) * 2.0 * canyon_cliff_mask * grain_fade;
+                vec2 grain_grad = (gn1.yz * 0.58 + (transpose(grot) * gn2.yz) * 0.42)
+                                * (0.30 * canyon_cliff_mask * grain_fade);
+                N = normalize(N + U_up * ledge - T * grain_grad.x - B * grain_grad.y);
             }
         }
         float roughness = 0.82;
@@ -557,13 +642,18 @@ void main()
             float raw_r = textureGrad(roughness_map, vec3(sample_uv, uv.z), duv1, duv2).r;
             roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
         }
-        if (moss_mask > 0.01) {
-            /* Keep tundra moss genuinely matte (velvet fuzz, never shiny plastic). */
-            roughness = mix(roughness, max(roughness, 0.92), moss_mask * 0.85);
+        if (moss_mask > 0.01 || grass_mask > 0.01) {
+            /* Keep tundra moss and plateau grass genuinely matte (never shiny plastic). */
+            float veg = max(moss_mask, grass_mask);
+            roughness = mix(roughness, max(roughness, 0.90), veg * 0.85);
         }
         if (snow_mask > 0.01) {
             /* Fresh powdery snow is soft and matte (sparkle comes from micro-facets, not wet gloss). */
             roughness = mix(roughness, max(roughness, 0.88), snow_mask * 0.85);
+        }
+        if (canyon_cliff_mask > 0.01) {
+            /* Smooth wind-eroded sandstone is dry and matte. */
+            roughness = mix(roughness, max(roughness, 0.86), canyon_cliff_mask * 0.80);
         }
         if (is_water && water_mask > 0.001) {
             roughness = mix(roughness, 0.15, 0.90 * water_mask);
@@ -584,7 +674,9 @@ void main()
             ? eval_sun_shadow(view, n_base, normalize(scene.sun_view.xyz))
             : 1.0;
         float sun_shadow = min(mountain_vis, dyn_shadow) * height_shadow;
-        float cavity = has_height ? clamp(0.70 + rel_h * 0.56, 0.70, 1.15) : 1.0;
+        float cavity = has_height ? clamp(0.84 + rel_h * 0.28, 0.84, 1.10) : 1.0;
+        /* Soften AI-height cavity pockets further on smooth Canyon sandstone walls. */
+        cavity = mix(cavity, 1.0, canyon_cliff_mask * 0.65);
 
         vec3 lin_albedo = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
         vec3 lit_lin;
@@ -671,6 +763,31 @@ void main()
                 float velvet = pow(1.0 - max(dot(N, V), 0.0), 1.65) * (0.35 + 0.65 * wrap_m);
                 vec3 fuzz_col = mix(lin_albedo * 1.25, vec3(0.36, 0.48, 0.22), 0.50);
                 lit_lin += fuzz_col * (velvet * 0.56 * moss_mask * (0.35 + 0.65 * sun_shadow));
+            }
+            if (grass_mask > 0.01) {
+                /* Wind-swept Canyon plateau grass: rolling sunlit wind waves + warm foliage translucency. */
+                float ndl_g = max(dot(N, L), 0.0);
+                float wrap_g = max((dot(N, L) + 0.38) / 1.38, 0.0);
+                float g_crest = clamp(grass_wind, 0.0, 1.0);
+                float g_trough = clamp(-grass_wind, 0.0, 1.0);
+                lit_lin *= 1.0 + g_crest * 0.16 - g_trough * 0.14;
+                /* Subtle sunlit yellow-green translucency on wind-bent crests. */
+                lit_lin += vec3(0.16, 0.24, 0.06) * (g_crest * 0.14 * sun_shadow * (0.35 + 0.65 * ndl_g));
+                float sheen_g = pow(1.0 - max(dot(N, V), 0.0), 2.2) * (0.30 + 0.70 * wrap_g);
+                lit_lin += mix(lin_albedo, vec3(0.36, 0.46, 0.16), 0.45)
+                         * (sheen_g * 0.30 * grass_mask * (0.35 + 0.65 * sun_shadow));
+            }
+            if (canyon_cliff_mask > 0.01) {
+                /* Smooth wind-carved sandstone bands + crisp sandy micro-grain:
+                   warm terracotta/ochre stratification and soft dusty diffuse wrap. */
+                float band = canyon_strata.y * canyon_cliff_mask * detail_fade;
+                float c_crest = clamp(band, 0.0, 1.0);
+                float c_trough = clamp(-band, 0.0, 1.0);
+                vec3 band_tint = mix(vec3(1.12, 0.87, 0.72), vec3(0.98, 0.92, 0.78), canyon_strata.z);
+                lit_lin *= mix(vec3(1.0), band_tint, canyon_cliff_mask * detail_fade * 0.32);
+                lit_lin *= 1.0 + c_crest * 0.12 - c_trough * 0.16 + canyon_grain * 0.16;
+                float wrap_c = max((dot(N, L) + 0.35) / 1.35, 0.0);
+                lit_lin += lin_albedo * vec3(1.0, 0.84, 0.66) * (0.06 * wrap_c * sun_shadow * canyon_cliff_mask);
             }
             if (rock_mask > 0.01) {
                 /* Stratified dark mountain rock: crevice AO, crisp mineral ledges, and
