@@ -504,14 +504,51 @@ void lava_flow_eval(vec2 p, float t, out vec2 grad, out float pulse)
     vec2 k1 = vec2(4.0, 3.0) * k_scale;
     vec2 k2 = vec2(-3.0, 5.0) * k_scale;
     vec2 k3 = vec2(7.0, -6.0) * k_scale;
-    float p1 = dot(p, k1) + t * 0.85;
-    float p2 = dot(p, k2) - t * 1.15;
-    float p3 = dot(p, k3) + t * 1.55;
-    grad = normalize(k1) * (cos(p1) * 0.14)
-         + normalize(k2) * (cos(p2) * 0.11)
-         + normalize(k3) * (cos(p3) * 0.07);
+    float p1 = dot(p, k1) + t * 0.95;
+    float p2 = dot(p, k2) - t * 1.25;
+    float p3 = dot(p, k3) + t * 1.75;
+    grad = normalize(k1) * (cos(p1) * 0.16)
+         + normalize(k2) * (cos(p2) * 0.13)
+         + normalize(k3) * (cos(p3) * 0.09);
     float w = sin(p1) * 0.50 + sin(p2) * 0.35 + sin(p3) * 0.15;
     pulse = clamp(0.5 + 0.5 * w, 0.0, 1.0);
+}
+
+/* Cellular boiling lava bubbles: small round domes swell smoothly on flat molten pools,
+   glow fiery orange-yellow at peak, then pop. Returns xy = dome normal, z = bubble heat [0, 1]. */
+vec3 lava_bubbles_eval(vec2 p, float t)
+{
+    vec2 total_grad = vec2(0.0);
+    float total_heat = 0.0;
+    for (int layer = 0; layer < 2; ++layer) {
+        float sc = (layer == 0) ? 5.5 : 10.5;
+        vec2 gp = p * sc + vec2(float(layer) * 13.7, float(layer) * 7.3);
+        vec2 cell = floor(gp);
+        vec2 f = fract(gp) - 0.5;
+        vec2 h = fract(sin(vec2(
+            dot(cell, vec2(127.1, 311.7)),
+            dot(cell, vec2(269.5, 183.3))
+        )) * 43758.5453);
+        vec2 center = (h - 0.5) * 0.44;
+        vec2 d = f - center;
+        float r = length(d);
+        /* Periodic bubble life cycle: swell (0..0.72), peak/burst (0.72..0.92), fade. */
+        float speed = (layer == 0) ? (0.45 + h.x * 0.35) : (0.70 + h.y * 0.45);
+        float phase = fract(t * speed + h.x * 6.2831 + h.y * 3.17);
+        float swell = smoothstep(0.08, 0.68, phase) * smoothstep(0.95, 0.78, phase);
+        float radius = (0.09 + 0.13 * h.y) * (0.35 + 0.65 * smoothstep(0.08, 0.72, phase));
+        float nr = r / max(radius, 0.001);
+        if (nr < 1.0 && swell > 0.001) {
+            float dome = sqrt(max(1.0 - nr * nr, 0.0));
+            float burst = smoothstep(0.68, 0.86, phase) * smoothstep(0.96, 0.84, phase);
+            float ring = smoothstep(0.50, 0.88, nr) * smoothstep(1.0, 0.88, nr) * burst;
+            vec2 dir = (r > 1e-4) ? (d / r) : vec2(0.0);
+            float w = (layer == 0) ? 1.0 : 0.70;
+            total_grad += dir * (nr * swell * 1.15 * w);
+            total_heat = max(total_heat, clamp((dome * 0.60 * swell + ring * 1.10) * w, 0.0, 1.0));
+        }
+    }
+    return vec3(total_grad, total_heat);
 }
 
 void main()
@@ -566,6 +603,8 @@ void main()
         vec2 lava_grad = vec2(0.0);
         float lava_pulse = 0.0;
         float lava_molten = 0.0;
+        float lava_bubble_heat = 0.0;
+        float lava_fade_v = 0.0;
         if (is_water) {
             vec4 base_w = textureGrad(image, vec3(uv.xy, uv.z), duv1, duv2);
             float teal = min(base_w.g, base_w.b) - base_w.r;
@@ -590,17 +629,30 @@ void main()
             vec2 uv_off = vec2(water_grad.y, water_grad.x) * (0.20 * water_fade * border_fade);
             sample_uv = clamp(sample_uv + uv_off, vec2(0.002), vec2(0.998));
         } else if (is_lava) {
-            float lava_fade = smoothstep(46.0, 4.0, view.z);
+            lava_fade_v = smoothstep(54.0, 3.0, view.z);
+            float lava_slope = (scene.up_view.w > 0.5)
+                ? clamp(1.0 - max(dot(n_base, normalize(scene.up_view.xyz)), 0.0), 0.0, 1.0)
+                : 0.0;
+            /* Bubbles only form on flat/gently-sloped lava pools, never stretched on steep mountain walls. */
+            float flat_pool = smoothstep(0.36, 0.10, lava_slope);
             lava_flow_eval(world_xz, anim_time, lava_grad, lava_pulse);
+            vec3 bub = (flat_pool > 0.01) ? lava_bubbles_eval(world_xz, anim_time) : vec3(0.0);
             vec4 base_lava = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
-            /* Match glowing red-orange magma veins/flows, not dark volcanic rock. */
-            float red_dom = base_lava.r - max(base_lava.g, base_lava.b);
-            lava_molten = smoothstep(0.32, 0.58, base_lava.r)
-                        * smoothstep(0.22, 0.42, red_dom)
-                        * smoothstep(0.22, 0.06, base_lava.b);
-            vec2 uv_off = vec2(lava_grad.y, lava_grad.x) * (0.16 * lava_molten * lava_fade * border_fade);
+            /* Smoothly match only genuinely hot glowing magma veins/pools (avoid brightening dark red crust). */
+            float red_dom = base_lava.r - base_lava.b;
+            float magma_energy = base_lava.r * 0.75 + base_lava.g * 0.45;
+            lava_molten = smoothstep(0.36, 0.68, magma_energy)
+                        * smoothstep(0.24, 0.46, red_dom)
+                        * smoothstep(0.26, 0.08, base_lava.b);
+            /* Viscous convection flow + subtle rising thermal heat-shimmer distortion. */
+            vec2 shimmer = vec2(
+                sin(world_xz.y * 14.0 - anim_time * 6.5 + world_xz.x * 5.0),
+                cos(world_xz.x * 16.0 - anim_time * 7.2 - world_xz.y * 4.0)
+            ) * 0.012;
+            vec2 uv_off = (vec2(lava_grad.y, lava_grad.x) * 0.09 + shimmer) * (lava_molten * lava_fade_v * border_fade);
             sample_uv = clamp(sample_uv + uv_off, vec2(0.002), vec2(0.998));
-            lava_grad *= lava_molten * lava_fade;
+            lava_grad = (lava_grad * 0.85 + bub.xy * (0.65 * flat_pool)) * lava_molten * lava_fade_v;
+            lava_bubble_heat = bub.z * flat_pool * lava_molten * lava_fade_v;
         }
         vec4 tex = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
         /* Per-pixel live material masks for snow (Arctic) and sand (Desert),
@@ -800,6 +852,10 @@ void main()
         }
         if (is_water && water_mask > 0.001) {
             roughness = mix(roughness, 0.15, 0.90 * water_mask);
+        } else if (is_lava) {
+            /* Keep volcanic rock matte (0.88) and molten magma satin-viscous (0.58) so white
+               sunlight specular never washes dark-red lava into glossy pink. */
+            roughness = mix(0.88, 0.58, lava_molten);
         }
         mat_n = N;
         mat_r = roughness;
@@ -852,7 +908,7 @@ void main()
                 lit_lin = lin_albedo * tint_lin * pow(relief, vec3(2.2)) * cavity;
             }
             float sun_scale = scene.sun_view.w * 2.2;
-            float spec_damp = 1.0 - max(max(grass_mask, moss_mask) * 0.88, sand_mask * 0.80);
+            float spec_damp = 1.0 - max(max(grass_mask, moss_mask) * 0.88, max(sand_mask * 0.80, lava_molten * 0.85));
             float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow * spec_damp;
             float gloss = 1.0 - roughness;
             float ndv_f = max(dot(N, V), 0.0);
@@ -1015,11 +1071,13 @@ void main()
             float crest_sheen = smoothstep(0.08, 0.78, water_crest) * 0.16 * water_fade;
             lit_lin += mix(lin_albedo, vec3(0.62, 0.86, 0.94), 0.55) * crest_sheen;
         } else if (is_lava && lava_molten > 0.001) {
-            /* Travelling heat waves around the lava's own color (no flat tint washout). */
+            /* Cohesive molten magma emission anchored to the texture's own volcanic red/orange
+               palette (smooth ramp, zero tile-edge brightness cliffs). */
             float heat_wave = lava_pulse * 2.0 - 1.0;
-            float hot_peak = smoothstep(0.58, 1.0, lava_pulse);
-            lit_lin *= 1.0 + lava_molten * (0.38 * heat_wave);
-            lit_lin += lin_albedo * (lava_molten * (0.15 + 0.95 * hot_peak));
+            float hot_peak = smoothstep(0.52, 1.0, lava_pulse);
+            lit_lin *= 1.0 + lava_molten * (0.28 * heat_wave);
+            vec3 bubble_glow = mix(lin_albedo * vec3(1.4, 0.9, 0.4), vec3(1.15, 0.48, 0.06), 0.35);
+            lit_lin += (lin_albedo * (0.16 + 0.72 * hot_peak) + bubble_glow * (0.55 * lava_bubble_heat)) * lava_molten;
         }
         if (dyn_count > 0) {
             lit_lin += eval_dynamic_lights(lin_albedo, N, V, roughness, view);

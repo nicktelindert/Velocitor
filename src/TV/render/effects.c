@@ -76,6 +76,7 @@ struct TvEffects {
     int has_snow_terrain;
     int has_dust_terrain;
     int has_desert_wind;
+    int has_lava_terrain;
     unsigned char snow_tile_mask[TV_MAX_TEXTURES];
     unsigned char dust_tile_mask[TV_MAX_TEXTURES];
     unsigned char grass_tile_mask[TV_MAX_TEXTURES];
@@ -371,7 +372,16 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     surface = NULL;
     if (!effects->sprite || !SDL_SetTextureBlendMode(effects->sprite, SDL_BLENDMODE_BLEND)
         || !SDL_SetTextureScaleMode(effects->sprite, SDL_SCALEMODE_LINEAR)) goto fail;
-    if (terrain && !terrain->star_sky && terrain->textures && terrain->texture_count > 0) {
+    if (terrain && terrain->textures && terrain->texture_count > 0) {
+        for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
+            if (SDL_strcasestr(terrain->texture_names[t], "LAVA") != NULL) {
+                effects->has_lava_terrain = 1;
+                break;
+            }
+        }
+    }
+    if (terrain && !terrain->star_sky && !effects->has_lava_terrain
+        && terrain->textures && terrain->texture_count > 0) {
         size_t snow_tiles = 0, dust_tiles = 0;
         int desert_named = 0;
         for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
@@ -780,7 +790,9 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                                   double x, double y, double z,
                                   double yaw, double speed, double dt)
 {
-    if (!effects || !terrain || (!effects->has_snow_terrain && !effects->has_dust_terrain) || dt <= 0.0) return;
+    if (!effects || !terrain
+        || (!effects->has_snow_terrain && !effects->has_dust_terrain && !effects->has_lava_terrain)
+        || dt <= 0.0) return;
 
     const double ground_y = tv_terrain_height(terrain, x, z);
     const double alt = y - ground_y;
@@ -798,11 +810,12 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                        && effects->dust_tile_mask[tile_idx]);
         int is_grass = (!is_snow && !is_dust && effects->has_dust_terrain && tile_idx < TV_MAX_TEXTURES
                         && effects->grass_tile_mask[tile_idx] && alt < 3.0);
-        if (is_snow || is_dust || is_grass) {
-            double max_alt = is_grass ? 3.0 : 3.8;
+        int is_lava_wake = (effects->has_lava_terrain && alt < 3.6);
+        if (is_snow || is_dust || is_grass || is_lava_wake) {
+            double max_alt = is_grass ? 3.0 : (is_lava_wake ? 3.6 : 3.8);
             double prox = 1.0 - fmax(0.0, alt) / max_alt;
             double spd_f = fmin(1.5, speed / 9.0);
-            double rate = (is_grass ? (16.0 + 28.0 * prox) : (24.0 + 46.0 * prox)) * spd_f;
+            double rate = (is_grass || is_lava_wake ? (16.0 + 28.0 * prox) : (24.0 + 46.0 * prox)) * spd_f;
             effects->snow_wake_accum += rate * dt;
             int emit = (int)effects->snow_wake_accum;
             if (emit > 6) emit = 6;
@@ -821,7 +834,19 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                 unsigned spr = 0;
                 double sz0 = 0.20 + rand_unit(effects) * 0.16;
                 double sz1 = 0.90 + rand_unit(effects) * 0.65;
-                if (is_dust) {
+                double vy = 0.55 + rand_unit(effects) * 1.15 * prox;
+                double ay = -1.5;
+                if (is_lava_wake) {
+                    /* Molten sparks & hot ember droplets kicked up by low-altitude flight. */
+                    sr = 1.00f; sg = (float)(0.68 + rand_unit(effects) * 0.28); sb = 0.18f;
+                    er = 0.95f; eg = 0.18f; eb = 0.02f;
+                    sz0 = 0.06 + rand_unit(effects) * 0.07;
+                    sz1 = 0.02 + rand_unit(effects) * 0.03;
+                    alpha = (float)(0.65 + 0.30 * prox);
+                    spr = GLOW_SPRITE;
+                    vy = 1.1 + rand_unit(effects) * 1.8 * prox;
+                    ay = -2.2;
+                } else if (is_dust) {
                     sr = 0.72f; sg = 0.55f; sb = 0.42f;
                     er = 0.60f; eg = 0.46f; eb = 0.35f;
                 } else if (is_grass) {
@@ -842,10 +867,10 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                     .position = {px, py, pz},
                     .velocity = {
                         rx * side * out_spd + fx * (speed * 0.12) + (rand_unit(effects) - 0.5) * 0.5,
-                        0.55 + rand_unit(effects) * 1.15 * prox,
+                        vy,
                         rz * side * out_spd + fz * (speed * 0.12) + (rand_unit(effects) - 0.5) * 0.5
                     },
-                    .acceleration = {0.0, -1.5, 0.0},
+                    .acceleration = {0.0, ay, 0.0},
                     .start_color = {sr, sg, sb, alpha},
                     .end_color = {er, eg, eb, 0.0f},
                     .age = 0.0,
@@ -933,6 +958,69 @@ void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
                 .sprite = 0
             };
             engine_particles_add(&effects->ambient, &d);
+        }
+    } else if (effects->has_lava_terrain && alt < 18.0) {
+        /* Rising glowing lava bubbles, embers, and scorching volcanic heat-haze wisps. */
+        double alt_fade = 1.0 - fmax(0.0, alt) / 18.0;
+        effects->snow_air_accum += (18.0 + 22.0 * alt_fade) * dt;
+        int emit = (int)effects->snow_air_accum;
+        if (emit > 5) emit = 5;
+        effects->snow_air_accum -= emit;
+        for (int i = 0; i < emit; ++i) {
+            double ahead = 2.5 + rand_unit(effects) * 14.5;
+            double spread_x = (rand_unit(effects) - 0.5) * 16.0;
+            double px = x + fx * ahead + rx * spread_x;
+            double pz = z + fz * ahead + rz * spread_x;
+            double gy = tv_terrain_height(terrain, px, pz);
+            if ((i % 4) == 0) {
+                /* Warm translucent thermal updraft / volcanic heat-smoke wisp. */
+                double py = gy + 0.25 + rand_unit(effects) * 1.4;
+                float a = (float)((0.09 + rand_unit(effects) * 0.08) * (0.45 + 0.55 * alt_fade));
+                EngineParticle h = {
+                    .position = {px, py, pz},
+                    .velocity = {
+                        (rand_unit(effects) - 0.5) * 0.7,
+                        0.95 + rand_unit(effects) * 0.85,
+                        (rand_unit(effects) - 0.5) * 0.7
+                    },
+                    .acceleration = {0.0, 0.25, 0.0},
+                    .start_color = {0.85f, 0.28f, 0.08f, a},
+                    .end_color = {0.35f, 0.10f, 0.06f, 0.0f},
+                    .age = 0.0,
+                    .lifetime = 1.6 + rand_unit(effects) * 1.1,
+                    .start_size = 0.65 + rand_unit(effects) * 0.55,
+                    .end_size = 1.85 + rand_unit(effects) * 1.15,
+                    .angle = rand_unit(effects) * 6.2831853,
+                    .angular_velocity = (rand_unit(effects) - 0.5) * 0.8,
+                    .color_fade_start = 0.20,
+                    .sprite = 0
+                };
+                engine_particles_add(&effects->ambient, &h);
+            } else {
+                /* Rising glowing lava bubble / fiery ember popping off the molten surface. */
+                double py = gy + 0.08 + rand_unit(effects) * 0.65;
+                int is_bubble = ((i & 1) == 0);
+                EngineParticle e = {
+                    .position = {px, py, pz},
+                    .velocity = {
+                        (rand_unit(effects) - 0.5) * 0.85,
+                        is_bubble ? (0.85 + rand_unit(effects) * 1.15) : (1.35 + rand_unit(effects) * 1.65),
+                        (rand_unit(effects) - 0.5) * 0.85
+                    },
+                    .acceleration = {0.0, is_bubble ? -0.45 : 0.35, 0.0},
+                    .start_color = {1.00f, (float)(is_bubble ? 0.52 : 0.78), 0.16f, 0.88f},
+                    .end_color = {0.95f, 0.16f, 0.02f, 0.0f},
+                    .age = 0.0,
+                    .lifetime = is_bubble ? (0.95 + rand_unit(effects) * 0.75) : (1.45 + rand_unit(effects) * 1.05),
+                    .start_size = is_bubble ? (0.09 + rand_unit(effects) * 0.08) : (0.035 + rand_unit(effects) * 0.035),
+                    .end_size = is_bubble ? (0.04 + rand_unit(effects) * 0.04) : 0.015,
+                    .angle = 0.0,
+                    .angular_velocity = 0.0,
+                    .color_fade_start = 0.45,
+                    .sprite = GLOW_SPRITE
+                };
+                engine_particles_add(&effects->ambient, &e);
+            }
         }
     }
 }
