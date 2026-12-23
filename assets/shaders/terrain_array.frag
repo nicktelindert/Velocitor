@@ -281,6 +281,79 @@ vec3 snow_surface_eval(vec2 xz)
     return vec3(gx, gz, h);
 }
 
+/* World-space soft tundra-moss cushion tufts + dense velvety micro-fuzz.
+   Returns xy = normal gradient (dh/dx, dh/dz), z = signed cushion height [-1, 1]. */
+vec3 moss_surface_eval(vec2 xz)
+{
+    float w1 = sin(xz.x * 1.4 + xz.y * 1.1) * 0.65 + cos(xz.x * 0.8 - xz.y * 1.7) * 0.45;
+    /* Soft rounded cushions + fine velvety fuzz tufts (isotropic, never stripes). */
+    float p1x = xz.x * 9.5 + w1 * 1.4;
+    float p1y = xz.y * 9.5 - w1 * 1.2;
+    float p2x = xz.x * 21.0 - xz.y * 12.5 + w1 * 0.9;
+    float p2y = xz.x * 12.5 + xz.y * 21.0;
+    float p3  = xz.x * 46.0 + xz.y * 39.0 + sin(xz.x * 31.0 - xz.y * 33.0) * 1.2;
+    float p4  = xz.x * 78.0 - xz.y * 67.0;
+
+    float c1 = sin(p1x) * sin(p1y);
+    float c2 = sin(p2x) * sin(p2y);
+    float c3 = sin(p3);
+    float c4 = sin(p4);
+    float h = c1 * 0.44 + c2 * 0.28 + c3 * 0.18 + c4 * 0.10;
+
+    float gx = cos(p1x) * sin(p1y) * 0.44
+             + (cos(p2x) * sin(p2y) * 0.86 + sin(p2x) * cos(p2y) * 0.51) * 0.28
+             + cos(p3) * 0.18 * 0.76 + cos(p4) * 0.10 * 0.76;
+    float gz = sin(p1x) * cos(p1y) * 0.44
+             + (-cos(p2x) * sin(p2y) * 0.51 + sin(p2x) * cos(p2y) * 0.86) * 0.28
+             + cos(p3) * 0.18 * 0.65 - cos(p4) * 0.10 * 0.65;
+    return vec3(gx, gz, h);
+}
+
+float rock_hash(vec2 p)
+{
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+/* Smooth 2D value noise returning (value, d/dx, d/dy) analytically. */
+vec3 rock_vnoise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = rock_hash(i);
+    float b = rock_hash(i + vec2(1.0, 0.0));
+    float c = rock_hash(i + vec2(0.0, 1.0));
+    float d = rock_hash(i + vec2(1.0, 1.0));
+    float k0 = a;
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = a - b - c + d;
+    float val = k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+    vec2 grad = du * vec2(k1 + k3 * u.y, k2 + k3 * u.x);
+    return vec3(val, grad);
+}
+
+/* Organic isotropic mountain rock fBM (zero parallel stripes or tiling lines).
+   Returns xy = normal gradient (dh/dx, dh/dz), z = signed ridge/crevice height [-1, 1]. */
+vec3 rock_surface_eval(vec2 xz, float slope)
+{
+    /* Rotate each octave by an irrational angle so no axis-aligned lines can form. */
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    vec2 p1 = xz * 4.5;
+    vec3 n1 = rock_vnoise(p1);
+    vec2 p2 = rot * (xz * 10.7 + vec2(13.4, 7.1));
+    vec3 n2 = rock_vnoise(p2);
+    vec2 p3 = rot * (rot * (xz * 23.3 + vec2(4.2, 19.8)));
+    vec3 n3 = rock_vnoise(p3);
+
+    float h = (n1.x * 0.52 + n2.x * 0.31 + n3.x * 0.17) * 2.0 - 1.0;
+    vec2 g2 = transpose(rot) * n2.yz;
+    vec2 g3 = transpose(rot) * (transpose(rot) * n3.yz);
+    vec2 grad = (n1.yz * 0.52 + g2 * 0.31 + g3 * 0.17) * (0.85 + slope * 0.55);
+    return vec3(grad, h);
+}
+
 /* Periodic (16-tile) multi-wave water ripple gradient (dh/dx, dh/dz) and crest height. */
 vec2 water_ripple_grad(vec2 p, float t, out float crest)
 {
@@ -405,6 +478,8 @@ void main()
            grey metal bunkers, green moss/grass, and dark rock. */
         float snow_mask = 0.0;
         float sand_mask = 0.0;
+        float moss_mask = 0.0;
+        float rock_mask = 0.0;
         if (has_smooth && !is_water && !is_lava && scene.up_view.w > 0.5) {
             float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
             float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
@@ -416,9 +491,22 @@ void main()
                       * smoothstep(0.28, 0.44, lum)
                       * smoothstep(0.86, 0.70, lum)
                       * smoothstep(0.55, 0.35, sat);
+            float green_dom = tex.g - max(tex.r, tex.b);
+            moss_mask = smoothstep(0.022, 0.10, green_dom)
+                      * smoothstep(0.06, 0.16, lum)
+                      * smoothstep(0.68, 0.44, lum);
+            rock_mask = smoothstep(0.64, 0.42, lum)
+                      * smoothstep(0.04, 0.12, lum)
+                      * smoothstep(0.26, 0.10, sat)
+                      * (1.0 - snow_mask) * (1.0 - moss_mask) * (1.0 - sand_mask);
         }
         float detail_fade = smoothstep(32.0, 2.5, view.z);
         float snow_crest = 0.0;
+        float moss_crest = 0.0;
+        float rock_crest = 0.0;
+        float terrain_slope = 0.0;
+        if (scene.up_view.w > 0.5)
+            terrain_slope = clamp(1.0 - max(dot(n_base, normalize(scene.up_view.xyz)), 0.0), 0.0, 1.0);
 
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
@@ -443,11 +531,27 @@ void main()
                 vec2 dg = sand_ripple_grad(world_xz) * (0.24 * sand_mask * detail_fade);
                 N = normalize(N - T * dg.x - B * dg.y);
             }
+            if (moss_mask > 0.01) {
+                vec3 ms = moss_surface_eval(world_xz);
+                moss_crest = ms.z * moss_mask * detail_fade;
+                vec2 mg = ms.xy * (0.56 * moss_mask * detail_fade);
+                N = normalize(N - T * mg.x - B * mg.y);
+            }
+            if (rock_mask > 0.01) {
+                vec3 rk = rock_surface_eval(world_xz, terrain_slope);
+                rock_crest = rk.z * rock_mask * detail_fade;
+                vec2 rg = rk.xy * ((0.44 + 0.30 * terrain_slope) * rock_mask * detail_fade);
+                N = normalize(N - T * rg.x - B * rg.y);
+            }
         }
         float roughness = 0.82;
         if ((flags & 2) != 0) {
             float raw_r = textureGrad(roughness_map, vec3(sample_uv, uv.z), duv1, duv2).r;
             roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
+        }
+        if (moss_mask > 0.01) {
+            /* Keep tundra moss genuinely matte (velvet fuzz, never shiny plastic). */
+            roughness = mix(roughness, max(roughness, 0.92), moss_mask * 0.85);
         }
         if (is_water && water_mask > 0.001) {
             roughness = mix(roughness, 0.15, 0.90 * water_mask);
@@ -535,6 +639,30 @@ void main()
                 /* Subtle warm diffuse wrap so desert dunes feel dusty/soft, not plastic. */
                 float wrap_d = max((dot(N, L) + 0.35) / 1.35, 0.0);
                 lit_lin += lin_albedo * vec3(1.0, 0.84, 0.62) * (0.045 * wrap_d * sun_shadow * sand_mask);
+            }
+            if (moss_mask > 0.01) {
+                /* Tundra moss: plush cushioned micro-AO, soft diffuse wrap, and rich velvet fuzz sheen. */
+                float ndl_m = max(dot(N, L), 0.0);
+                float wrap_m = max((dot(N, L) + 0.45) / 1.45, 0.0);
+                float m_trough = clamp(-moss_crest, 0.0, 1.0);
+                float m_crest = clamp(moss_crest, 0.0, 1.0);
+                lit_lin *= 1.0 + m_crest * 0.16 - m_trough * 0.22;
+                lit_lin += lin_albedo * vec3(0.85, 1.08, 0.72) * (0.09 * wrap_m * moss_mask * (0.35 + 0.65 * sun_shadow));
+                lit_lin += vec3(0.14, 0.22, 0.06) * (m_crest * 0.14 * (0.35 + 0.65 * ndl_m * sun_shadow));
+                float velvet = pow(1.0 - max(dot(N, V), 0.0), 1.65) * (0.35 + 0.65 * wrap_m);
+                vec3 fuzz_col = mix(lin_albedo * 1.25, vec3(0.36, 0.48, 0.22), 0.50);
+                lit_lin += fuzz_col * (velvet * 0.56 * moss_mask * (0.35 + 0.65 * sun_shadow));
+            }
+            if (rock_mask > 0.01) {
+                /* Stratified dark mountain rock: crevice AO, crisp mineral ledges, and
+                   subtle cold-sky frost dusting on upward-facing facets (Arctic cliffs). */
+                float r_trough = clamp(-rock_crest, 0.0, 1.0);
+                float r_crest = clamp(rock_crest, 0.0, 1.0);
+                lit_lin *= 1.0 + r_crest * 0.14 - r_trough * 0.24;
+                float cold_sky = smoothstep(-0.02, 0.12, sky_lin.b - sky_lin.r);
+                float up_facing = smoothstep(0.45, 0.88, dot(N, U));
+                float frost = cold_sky * up_facing * smoothstep(0.05, 0.75, r_crest) * rock_mask;
+                lit_lin = mix(lit_lin, vec3(0.76, 0.84, 0.94) * (0.38 + 0.55 * max(dot(N, L), 0.0) * sun_shadow), frost * 0.32);
             }
         } else {
             vec3 tint_lin = pow(max(tint.rgb, vec3(0.0)), vec3(2.2));

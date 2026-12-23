@@ -14,6 +14,11 @@ void tv_effects_step(TvEffects *effects, double dt);
 void tv_effects_clear(TvEffects *effects);
 void tv_effects_projectiles(TvEffects *effects, const TvPlayerWeapon *weapon,
                             const TvFighterShot *shots, size_t count, const TvTerrain *terrain);
+/* Emits terrain-driven weather & low-altitude downwash particles (e.g. blowing
+   snow plumes when skimming over Arctic snow and gentle snowfall flurries). */
+void tv_effects_terrain_particles(TvEffects *effects, const TvTerrain *terrain,
+                                  double x, double y, double z,
+                                  double yaw, double speed, double dt);
 /* The cloud layer only exists outdoors; tunnel rendering passes zero. */
 int tv_effects_draw(const TvEffects *effects, SDL_Renderer *renderer,
                     const TvFlightCamera *camera, int clouds);

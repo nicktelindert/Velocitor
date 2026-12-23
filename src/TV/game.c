@@ -3788,6 +3788,9 @@ run_loop:
         TvTunnelMouths mouths = {&tunnel, other_tunnels, tunnel_count,
             route.waypoint < mission.waypoint_count && mission.waypoints[route.waypoint].type == 5};
         if (tunnel.active) tv_effects_projectiles(effects, &weapon, shots.shots, shots.count, terrain);
+        else if (!world_space && cinema.phase == TV_CINEMATIC_FLIGHT)
+            tv_effects_terrain_particles(effects, terrain, camera.x, camera.y, camera.z,
+                                         camera.yaw, actual_speed, dt);
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
                                                     draw_tunnel_contents, &tunnel_scene)
                           : !tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,
