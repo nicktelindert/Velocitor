@@ -382,8 +382,8 @@ vec3 canyon_strata_eval(vec3 wpos)
     return vec3(dy, shade, tint_sel);
 }
 
-/* World-space steppe / plateau grass with fine anisotropic blades and rolling wind waves.
-   Returns xy = normal gradient, z = wind-wave brightness/bend [-1, 1]. */
+/* World-space steppe / plateau grass with dense tufted blades and rolling wind waves.
+   Returns xy = normal gradient, z = blade/wind height [-1, 1]. */
 vec3 grass_surface_eval(vec2 xz, float time)
 {
     const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
@@ -393,14 +393,14 @@ vec3 grass_surface_eval(vec2 xz, float time)
     float gust2 = sin(xz.x * 1.45 - xz.y * 0.85 - time * 2.20 - w_warp * 0.6);
     float wind = gust * 0.68 + gust2 * 0.32;
 
-    /* Fine anisotropic grass tufts (stretched slightly along wind direction, rotated octaves). */
-    vec2 g1p = vec2(xz.x * 14.0 + wind * 0.18, xz.y * 26.0);
-    vec3 g1 = rock_vnoise(g1p);
-    vec3 g2 = rock_vnoise(rot * (xz * 34.0 + vec2(5.1, 12.7)));
-    vec2 grad = g1.yz * 0.55 + (transpose(rot) * g2.yz) * 0.45;
-    /* Wind bends blades slightly forward/sideways. */
-    grad += vec2(0.32, 0.20) * wind;
-    return vec3(grad, wind * 0.65 + (g1.x - 0.5) * 0.70);
+    /* Dense tufted grass clumps + crisp fine blades (stretched slightly with wind). */
+    vec3 c1 = rock_vnoise(vec2(xz.x * 12.0 + wind * 0.22, xz.y * 16.0));
+    vec3 b1 = rock_vnoise(vec2(xz.x * 28.0 + wind * 0.30, xz.y * 52.0));
+    vec3 b2 = rock_vnoise(rot * vec2(xz.x * 46.0 - wind * 0.20, xz.y * 74.0));
+    vec2 grad = c1.yz * 0.32 + b1.yz * 0.40 + (transpose(rot) * b2.yz) * 0.28;
+    grad += vec2(0.38, 0.24) * wind;
+    float blade_h = (c1.x * 0.35 + b1.x * 0.40 + b2.x * 0.25) * 2.0 - 1.0;
+    return vec3(grad, clamp(blade_h * 0.72 + wind * 0.42, -1.0, 1.0));
 }
 
 /* Periodic (16-tile) multi-wave water ripple gradient (dh/dx, dh/dz) and crest height. */
@@ -539,7 +539,7 @@ void main()
             float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
             float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
             vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
-            float is_cold_sky = smoothstep(-0.02, 0.10, sky_check.b - sky_check.r);
+            float is_cold_sky = smoothstep(0.03, 0.14, sky_check.b - sky_check.r);
             snow_mask = smoothstep(0.68, 0.84, lum)
                       * smoothstep(0.15, 0.05, sat)
                       * smoothstep(-0.015, 0.025, tex.b - tex.r);
@@ -553,8 +553,8 @@ void main()
             canyon_cliff_mask = warm_earth * smoothstep(0.12, 0.36, terrain_slope);
 
             float green_dom = tex.g - max(tex.r, tex.b);
-            float green_veg = smoothstep(0.018, 0.09, green_dom)
-                            * smoothstep(0.06, 0.16, lum)
+            float green_veg = smoothstep(0.008, 0.052, green_dom)
+                            * smoothstep(0.05, 0.14, lum)
                             * smoothstep(0.68, 0.44, lum);
             /* Cold Arctic sky -> plush tundra moss; temperate/Canyon sky -> wind-swept plateau grass. */
             moss_mask = green_veg * is_cold_sky;
@@ -610,7 +610,7 @@ void main()
             if (grass_mask > 0.01) {
                 vec3 gr = grass_surface_eval(world_xz, anim_time);
                 grass_wind = gr.z * grass_mask * detail_fade;
-                vec2 gg = gr.xy * (0.46 * grass_mask * detail_fade);
+                vec2 gg = gr.xy * (0.82 * grass_mask * detail_fade);
                 N = normalize(N - T * gg.x - B * gg.y);
             }
             if (rock_mask > 0.01) {
@@ -645,7 +645,7 @@ void main()
         if (moss_mask > 0.01 || grass_mask > 0.01) {
             /* Keep tundra moss and plateau grass genuinely matte (never shiny plastic). */
             float veg = max(moss_mask, grass_mask);
-            roughness = mix(roughness, max(roughness, 0.90), veg * 0.85);
+            roughness = mix(roughness, 0.96, veg * 0.95);
         }
         if (snow_mask > 0.01) {
             /* Fresh powdery snow is soft and matte (sparkle comes from micro-facets, not wet gloss). */
@@ -705,11 +705,12 @@ void main()
                 lit_lin = lin_albedo * tint_lin * pow(relief, vec3(2.2)) * cavity;
             }
             float sun_scale = scene.sun_view.w * 2.2;
-            float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow;
+            float spec_damp = 1.0 - max(grass_mask, moss_mask) * 0.88;
+            float spec = ggx_specular(N, V, L, roughness) * sun_scale * sun_shadow * spec_damp;
             float gloss = 1.0 - roughness;
             float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
             vec3 env_spec = sky_lin * fresnel * (gloss * gloss * gloss) * 0.40
-                          * (0.35 + 0.65 * sky_p) * cavity;
+                          * (0.35 + 0.65 * sky_p) * cavity * spec_damp;
             lit_lin += vec3(1.0, 0.96, 0.88) * spec + env_spec;
 
             /* Live snow shading: thick fluffy powder pillows, deep blue-white subsurface scatter,
@@ -765,17 +766,14 @@ void main()
                 lit_lin += fuzz_col * (velvet * 0.56 * moss_mask * (0.35 + 0.65 * sun_shadow));
             }
             if (grass_mask > 0.01) {
-                /* Wind-swept Canyon plateau grass: rolling sunlit wind waves + warm foliage translucency. */
+                /* Wind-swept Canyon plateau grass: deep root AO, crisp sunlit blades,
+                   and rolling wind waves (matte foliage, zero wet slope glint). */
                 float ndl_g = max(dot(N, L), 0.0);
-                float wrap_g = max((dot(N, L) + 0.38) / 1.38, 0.0);
                 float g_crest = clamp(grass_wind, 0.0, 1.0);
                 float g_trough = clamp(-grass_wind, 0.0, 1.0);
-                lit_lin *= 1.0 + g_crest * 0.16 - g_trough * 0.14;
-                /* Subtle sunlit yellow-green translucency on wind-bent crests. */
-                lit_lin += vec3(0.16, 0.24, 0.06) * (g_crest * 0.14 * sun_shadow * (0.35 + 0.65 * ndl_g));
-                float sheen_g = pow(1.0 - max(dot(N, V), 0.0), 2.2) * (0.30 + 0.70 * wrap_g);
-                lit_lin += mix(lin_albedo, vec3(0.36, 0.46, 0.16), 0.45)
-                         * (sheen_g * 0.30 * grass_mask * (0.35 + 0.65 * sun_shadow));
+                lit_lin *= 1.0 + g_crest * 0.28 - g_trough * 0.30;
+                /* Warm sunlit olive-green tips on wind-swept grass tufts. */
+                lit_lin += vec3(0.16, 0.26, 0.06) * (g_crest * 0.22 * (0.35 + 0.65 * ndl_g * sun_shadow));
             }
             if (canyon_cliff_mask > 0.01) {
                 /* Smooth wind-carved sandstone bands + crisp sandy micro-grain:
