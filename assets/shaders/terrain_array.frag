@@ -235,6 +235,52 @@ float eval_sun_shadow(vec3 view_pos, vec3 n_geo, vec3 L)
     return mix(1.0, mix(1.0 - scene.shadow_meta.z, 1.0, lit), fade);
 }
 
+/* World-space micro-facet sparkle for sunlit snow crystals.
+   Uses crisp circular cell glints with view-dependent micro-facets so tiny
+   ice crystals twinkle naturally as the ship flies over sunlit snow. */
+float micro_facet_sparkle(vec2 xz, vec3 H_ts, float scale, float power, float threshold)
+{
+    vec2 g = xz * scale;
+    vec2 cell = floor(g);
+    vec2 f = fract(g) - 0.5;
+    float dot_mask = smoothstep(0.42, 0.08, length(f));
+    vec2 h = fract(sin(vec2(
+        dot(cell, vec2(127.1, 311.7)),
+        dot(cell, vec2(269.5, 183.3))
+    )) * 43758.5453);
+    vec3 fn = normalize(vec3((h.x - 0.5) * 1.45, (h.y - 0.5) * 1.45, 0.78));
+    float spec = pow(max(dot(H_ts, fn), 0.0), power);
+    return smoothstep(threshold, 0.96, spec) * dot_mask;
+}
+
+/* World-space wind-carved sand ripple gradient (dh/dx, dh/dz) with organic dune warp. */
+vec2 sand_ripple_grad(vec2 xz)
+{
+    float warp = sin(xz.x * 1.35 - xz.y * 0.85) * 0.65
+               + sin(xz.x * 0.55 + xz.y * 1.15) * 0.45;
+    float p1 = xz.x * 11.0 + xz.y * 4.6 + warp * 2.1;
+    float p2 = xz.x * 17.5 - xz.y * 6.2 - warp * 1.4;
+    float d1 = cos(p1) * 0.72;
+    float d2 = cos(p2) * 0.28;
+    return vec2(d1 * 0.92 + d2 * 0.85, d1 * 0.39 - d2 * 0.30);
+}
+
+/* World-space layered snow sastrugi (wind-carved ridges + fine powder grain).
+   Returns xy = normal gradient (dh/dx, dh/dz), z = signed crest/trough height [-1, 1]. */
+vec3 snow_surface_eval(vec2 xz)
+{
+    float w1 = sin(xz.x * 0.85 + xz.y * 1.15) * 0.70
+             + sin(xz.x * 1.75 - xz.y * 0.65) * 0.35;
+    /* Broad wind-carved sastrugi waves + medium cross-drifts + fine powder grain. */
+    float p1 = xz.x * 4.8 + xz.y * 2.2 + w1 * 1.85;
+    float p2 = xz.x * 11.5 - xz.y * 6.4 - w1 * 1.10;
+    float p3 = xz.x * 29.0 + xz.y * 23.0 + sin(xz.y * 17.0) * 0.9;
+    float h = sin(p1) * 0.56 + sin(p2) * 0.28 + sin(p3) * 0.16;
+    float gx = cos(p1) * 0.56 * 0.90 + cos(p2) * 0.28 * 0.85 + cos(p3) * 0.16 * 0.78;
+    float gz = cos(p1) * 0.56 * 0.42 - cos(p2) * 0.28 * 0.48 + cos(p3) * 0.16 * 0.62;
+    return vec3(gx, gz, h);
+}
+
 /* Periodic (16-tile) multi-wave water ripple gradient (dh/dx, dh/dz) and crest height. */
 vec2 water_ripple_grad(vec2 p, float t, out float crest)
 {
@@ -354,6 +400,26 @@ void main()
             lava_grad *= lava_molten * lava_fade;
         }
         vec4 tex = textureGrad(image, vec3(sample_uv, uv.z), duv1, duv2);
+        /* Per-pixel live material masks for snow (Arctic) and sand (Desert),
+           active only on outdoor terrain and automatically excluding water/lava,
+           grey metal bunkers, green moss/grass, and dark rock. */
+        float snow_mask = 0.0;
+        float sand_mask = 0.0;
+        if (has_smooth && !is_water && !is_lava && scene.up_view.w > 0.5) {
+            float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+            float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
+            snow_mask = smoothstep(0.68, 0.84, lum)
+                      * smoothstep(0.15, 0.05, sat)
+                      * smoothstep(-0.015, 0.025, tex.b - tex.r);
+            sand_mask = smoothstep(0.08, 0.20, tex.r - tex.b)
+                      * smoothstep(0.02, 0.10, tex.r - tex.g)
+                      * smoothstep(0.28, 0.44, lum)
+                      * smoothstep(0.86, 0.70, lum)
+                      * smoothstep(0.55, 0.35, sat);
+        }
+        float detail_fade = smoothstep(32.0, 2.5, view.z);
+        float snow_crest = 0.0;
+
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
@@ -366,6 +432,17 @@ void main()
             N = normalize(N - B * (water_grad.x * water_fade * 1.35) - T * (water_grad.y * water_fade * 1.35));
         } else if (is_lava && has_tbn && lava_molten > 0.001) {
             N = normalize(N - B * lava_grad.x - T * lava_grad.y);
+        } else if (has_tbn && detail_fade > 0.001) {
+            if (snow_mask > 0.01) {
+                vec3 sn = snow_surface_eval(world_xz);
+                snow_crest = sn.z * snow_mask * detail_fade;
+                vec2 sg = sn.xy * (0.48 * snow_mask * detail_fade);
+                N = normalize(N - T * sg.x - B * sg.y);
+            }
+            if (sand_mask > 0.01) {
+                vec2 dg = sand_ripple_grad(world_xz) * (0.24 * sand_mask * detail_fade);
+                N = normalize(N - T * dg.x - B * dg.y);
+            }
         }
         float roughness = 0.82;
         if ((flags & 2) != 0) {
@@ -426,6 +503,39 @@ void main()
             vec3 env_spec = sky_lin * fresnel * (gloss * gloss * gloss) * 0.40
                           * (0.35 + 0.65 * sky_p) * cavity;
             lit_lin += vec3(1.0, 0.96, 0.88) * spec + env_spec;
+
+            /* Live snow & sand shading: tactile sastrugi relief, cool subsurface, and crystal sparkle. */
+            if (snow_mask > 0.01) {
+                float ndl_s = max(dot(N, L), 0.0);
+                /* Wind-carved ridge/trough micro-shading: crisp bright crests, cool blue troughs. */
+                float trough = clamp(-snow_crest, 0.0, 1.0);
+                float crest = clamp(snow_crest, 0.0, 1.0);
+                lit_lin *= 1.0 + crest * 0.11 - trough * 0.10;
+                lit_lin += vec3(0.45, 0.72, 1.05) * (trough * 0.09);
+
+                /* Cool ice-blue subsurface fill in shadows + soft powder rim sheen. */
+                float shade_amt = 1.0 - ndl_s * sun_shadow;
+                lit_lin += lin_albedo * vec3(0.62, 0.84, 1.08) * (0.11 * shade_amt * snow_mask);
+                float snow_rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * (0.25 + 0.75 * ndl_s);
+                lit_lin += vec3(0.84, 0.93, 1.0) * (snow_rim * 0.16 * snow_mask * sun_shadow);
+
+                /* Two-layer sunlit ice-crystal sparkle (HDR glints that visibly twinkle in flight). */
+                float sp_fade = smoothstep(26.0, 2.0, view.z);
+                if (sp_fade > 0.001 && has_tbn && sun_shadow > 0.05) {
+                    vec3 H = normalize(L + V);
+                    vec3 H_ts = normalize(vec3(dot(H, T), dot(H, B), max(dot(H, N), 0.05)));
+                    float sp_mid = micro_facet_sparkle(world_xz, H_ts, 58.0, 34.0, 0.42);
+                    float sp_near = micro_facet_sparkle(world_xz + vec2(3.7, 1.9), H_ts, 112.0, 46.0, 0.48)
+                                  * smoothstep(14.0, 2.0, view.z);
+                    float sp = sp_mid + sp_near * 0.85;
+                    lit_lin += vec3(0.86, 0.95, 1.0) * (sp * 2.35 * snow_mask * sp_fade * sun_shadow * (0.30 + 0.70 * ndl_s));
+                }
+            }
+            if (sand_mask > 0.01) {
+                /* Subtle warm diffuse wrap so desert dunes feel dusty/soft, not plastic. */
+                float wrap_d = max((dot(N, L) + 0.35) / 1.35, 0.0);
+                lit_lin += lin_albedo * vec3(1.0, 0.84, 0.62) * (0.045 * wrap_d * sun_shadow * sand_mask);
+            }
         } else {
             vec3 tint_lin = pow(max(tint.rgb, vec3(0.0)), vec3(2.2));
             lit_lin = lin_albedo * tint_lin * cavity;
