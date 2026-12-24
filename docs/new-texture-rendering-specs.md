@@ -139,4 +139,14 @@ Before integrating this as the full replacement for AI upscaling in the main ren
 
 1. **Hybrid / Transition Tiles:** Some 64×64 tiles contain both natural ground and man-made structures. A soft per-pixel blend weight between *Natural* and *Structure* masks may be needed to avoid hard edges where sand meets metal.
 2. **Thin Diagonal Lines:** 1-pixel diagonal lines at 64×64 remain challenging at 8× magnification. Test whether SDF smoothing or slight stylized thickening yields the cleanest look inside the real renderer.
-3. **Flat Test Sheet Bias:** As noted during earlier Lanczos experiments, flat 2D PBR sheets alone can under-represent how well normal/roughness detail reads under dynamic lighting and heightfield raytracing. The Arctic & Desert test sheet should include **a
+3. **Flat Test Sheet Bias:** As noted during earlier Lanczos experiments, flat 2D PBR sheets alone can under-represent how well normal/roughness detail reads under dynamic lighting and heightfield raytracing. The Arctic & Desert test sheet should include **a simple lit directional preview** (or small harness render) alongside the raw PBR channels.
+
+---
+
+## 8. Next Steps
+
+1. Tune the existing **Structure Classifier** to add/raise priority for clean structural line detection (and explicitly suppress line detection for natural terrain classes).
+2. Implement the prototype **wrap-around base color + line mask extractor**.
+3. Author the initial material profiles for **Arctic** (snow, ice, metal/base) and **Desert** (sand, rock, installation panels).
+4. Generate and review the **Arctic & Desert lit test sheet** side-by-side against the current AI baseline.
+5. Decide based on the test sheet whether to proceed with full AI replacement or retain AI strictly as an optional legacy/high-end mode.

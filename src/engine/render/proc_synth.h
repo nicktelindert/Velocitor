@@ -1,0 +1,32 @@
+#ifndef TV_PROC_SYNTH_H
+#define TV_PROC_SYNTH_H
+
+#include <SDL3/SDL.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    SDL_Surface *albedo;
+    SDL_Surface *normal;
+    SDL_Surface *roughness;
+    SDL_Surface *height;
+} TvProcSynthResult;
+
+/* Returns 1 if procedural terrain synthesis is enabled (default 1; disable with TV_PROC_TEX=0). */
+int tv_proc_synth_enabled(void);
+
+/* Synthesizes a deterministic high-resolution (256x256 or 512x512) Albedo + PBR set
+   (Normal, Roughness, Height) from a canonical 64x64 RGBA32 tile (64*64*4 bytes).
+   Thread-safe. Caller must free non-NULL surfaces via tv_proc_synth_free(). */
+int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
+                          int out_size, TvProcSynthResult *out);
+
+void tv_proc_synth_free(TvProcSynthResult *res);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

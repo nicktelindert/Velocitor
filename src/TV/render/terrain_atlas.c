@@ -3,6 +3,7 @@
 #include "model_render.h"
 #include "texture.h"
 #include "ai_scale.h"
+#include "proc_synth.h"
 #include "bc7_cache.h"
 #include "text_resource.h"
 
@@ -433,10 +434,64 @@ static int SDLCALL atlas_encode_batch_worker(void *data)
     return job->ok ? 0 : 1;
 }
 
+typedef struct {
+    const TvTerrain *terrain;
+    const size_t *missing;
+    size_t missing_count;
+    int cell;
+    int fog_enabled;
+    SDL_AtomicInt *next_index;
+    SDL_AtomicInt *done_count;
+    TvBc7Image *albedo_out;
+    TvBc7Image *normal_out;
+    TvBc7Image *roughness_out;
+    TvBc7Image *height_out;
+    int ok;
+} ProcAtlasWorker;
+
+static int SDLCALL proc_atlas_worker(void *data)
+{
+    ProcAtlasWorker *w = (ProcAtlasWorker *)data;
+    unsigned char rgba64[TV_TILE_SIZE * TV_TILE_SIZE * 4];
+    w->ok = 1;
+    for (;;) {
+        int slot = SDL_AddAtomicInt(w->next_index, 1);
+        if (slot < 0 || (size_t)slot >= w->missing_count) break;
+        size_t idx = w->missing[slot];
+        const unsigned char *indices = w->terrain->textures + idx * TV_TILE_SIZE * TV_TILE_SIZE;
+        for (int p = 0; p < TV_TILE_SIZE * TV_TILE_SIZE; ++p) {
+            unsigned ci = indices[p];
+            if (w->fog_enabled) ci = w->terrain->fog[ci];
+            rgba64[p * 4 + 0] = w->terrain->palette[ci * 3 + 0];
+            rgba64[p * 4 + 1] = w->terrain->palette[ci * 3 + 1];
+            rgba64[p * 4 + 2] = w->terrain->palette[ci * 3 + 2];
+            rgba64[p * 4 + 3] = 255;
+        }
+        const char *tname = (idx < TV_MAX_TEXTURES) ? w->terrain->texture_names[idx] : "";
+        TvProcSynthResult res = {0};
+        if (!tv_proc_synth_tile_64(rgba64, tname, w->cell, &res)) {
+            w->ok = 0;
+            break;
+        }
+        int ok = tv_bc7_encode_surface_mips(res.albedo, &w->albedo_out[slot])
+              && tv_bc7_encode_surface_normal_mips(res.normal, &w->normal_out[slot])
+              && tv_bc7_encode_surface_linear_mips(res.roughness, &w->roughness_out[slot])
+              && tv_bc7_encode_surface_linear_mips(res.height, &w->height_out[slot]);
+        tv_proc_synth_free(&res);
+        if (!ok) {
+            w->ok = 0;
+            break;
+        }
+        SDL_AddAtomicInt(w->done_count, 1);
+    }
+    return w->ok ? 0 : 1;
+}
+
 /* Loads or generates single BC7 tiles for every texture in the level.
-   Original (0) caches 64x64 (`orig_`), High (1) caches 256x256 1-pass 4x AI
-   (`up_`), Ultra (2) caches 512x512 2-pass 4x AI downsampled from 1024x1024
-   (`ultra_`). Falls back cleanly to original (`orig_`) if level-4x is absent. */
+   Original (0) caches 64x64 (`orig_`), High (1) caches 256x256 (`high`),
+   Ultra (2) caches 512x512 (`ultra`). Uses the fast deterministic procedural
+   synthesizer + PBR generator by default (disable with TV_PROC_TEX=0 to fall
+   back to the legacy SPAN 4x AI upscaler). */
 static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, TvPoolEntry **entries,
                                      int fog_enabled, int *ai_textures)
 {
@@ -468,6 +523,84 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, TvPoolEntry **ent
                 tv_bc7_free(&tiles[i]);
                 missing[missing_count++] = i;
             }
+        }
+        if (missing_count > 0 && tv_proc_synth_enabled()) {
+            const char *stage = ultra ? "SYNTHESIZING TERRAIN (ULTRA)" : "SYNTHESIZING TERRAIN";
+            TvBc7Image *alb_out = (TvBc7Image *)calloc(missing_count, sizeof(*alb_out));
+            TvBc7Image *nrm_out = (TvBc7Image *)calloc(missing_count, sizeof(*nrm_out));
+            TvBc7Image *rgh_out = (TvBc7Image *)calloc(missing_count, sizeof(*rgh_out));
+            TvBc7Image *hgt_out = (TvBc7Image *)calloc(missing_count, sizeof(*hgt_out));
+            if (!alb_out || !nrm_out || !rgh_out || !hgt_out) {
+                free(alb_out); free(nrm_out); free(rgh_out); free(hgt_out);
+                free(missing);
+                free_bc7_tiles(tiles, count);
+                return NULL;
+            }
+            int cpus = SDL_GetNumLogicalCPUCores();
+            int nthreads = cpus > 2 ? cpus - 1 : 1;
+            if (nthreads > 8) nthreads = 8;
+            if ((size_t)nthreads > missing_count) nthreads = (int)missing_count;
+
+            SDL_AtomicInt next_index;
+            SDL_AtomicInt done_count;
+            SDL_SetAtomicInt(&next_index, 0);
+            SDL_SetAtomicInt(&done_count, 0);
+            report_atlas_progress(stage, 0, (int)missing_count);
+
+            ProcAtlasWorker workers[8];
+            SDL_Thread *threads[8] = {0};
+            for (int t = 0; t < nthreads; ++t) {
+                workers[t] = (ProcAtlasWorker){
+                    .terrain = terrain,
+                    .missing = missing,
+                    .missing_count = missing_count,
+                    .cell = cell,
+                    .fog_enabled = fog_enabled,
+                    .next_index = &next_index,
+                    .done_count = &done_count,
+                    .albedo_out = alb_out,
+                    .normal_out = nrm_out,
+                    .roughness_out = rgh_out,
+                    .height_out = hgt_out,
+                    .ok = 0
+                };
+                if (t > 0) threads[t] = SDL_CreateThread(proc_atlas_worker, "proc_synth", &workers[t]);
+            }
+            proc_atlas_worker(&workers[0]);
+            int all_ok = workers[0].ok;
+            for (int t = 1; t < nthreads; ++t) {
+                if (threads[t]) {
+                    SDL_WaitThread(threads[t], NULL);
+                    if (!workers[t].ok) all_ok = 0;
+                }
+            }
+            report_atlas_progress(stage, (int)missing_count, (int)missing_count);
+            if (!all_ok) {
+                free_bc7_tiles(alb_out, missing_count);
+                free_bc7_tiles(nrm_out, missing_count);
+                free_bc7_tiles(rgh_out, missing_count);
+                free_bc7_tiles(hgt_out, missing_count);
+                free(missing);
+                free_bc7_tiles(tiles, count);
+                return NULL;
+            }
+            for (size_t s = 0; s < missing_count; ++s) {
+                size_t idx = missing[s];
+                tiles[idx] = alb_out[s];
+                alb_out[s] = (TvBc7Image){0};
+                if (entries[idx]) {
+                    /* Store PBR maps first, then albedo (slot 0) last to publish atomically. */
+                    tv_pool_put(entries[idx], 1 + TV_AI_PBR_NORMAL, &nrm_out[s]);
+                    tv_pool_put(entries[idx], 1 + TV_AI_PBR_ROUGHNESS, &rgh_out[s]);
+                    tv_pool_put(entries[idx], 1 + TV_AI_PBR_HEIGHT, &hgt_out[s]);
+                    tv_pool_put(entries[idx], 0, &tiles[idx]);
+                }
+            }
+            free_bc7_tiles(alb_out, missing_count);
+            free_bc7_tiles(nrm_out, missing_count);
+            free_bc7_tiles(rgh_out, missing_count);
+            free_bc7_tiles(hgt_out, missing_count);
+            missing_count = 0;
         }
         if (missing_count > 0 && !tv_ai_scale_level_4x_available()) {
             fprintf(stderr, "AI upscaler: no level 4x model "

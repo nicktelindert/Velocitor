@@ -743,7 +743,7 @@ void main()
         vec3 N = n_base;
         if ((flags & 1) != 0 && has_tbn) {
             vec3 ts = textureGrad(normal_map, vec3(sample_uv, uv.z), duv1, duv2).xyz * 2.0 - 1.0;
-            /* Keep AI normal map near 1:1 physical strength on natural terrain,
+            /* Keep normal map near 1:1 physical strength on natural terrain,
                softer on sandstone cliffs, and sleek/flat on machined spacecraft steel plates. */
             float n_gain = mix(1.05, 0.20, water_mask);
             n_gain = mix(n_gain, 0.45, canyon_cliff_mask);
@@ -854,7 +854,7 @@ void main()
         float roughness = 0.82;
         if ((flags & 2) != 0) {
             float raw_r = textureGrad(roughness_map, vec3(sample_uv, uv.z), duv1, duv2).r;
-            roughness = mix(0.12, 0.96, smoothstep(0.10, 0.70, raw_r));
+            roughness = mix(0.32, 0.96, smoothstep(0.05, 0.95, raw_r));
         }
         if (moss_mask > 0.01 || grass_mask > 0.01) {
             /* Keep tundra moss and plateau grass genuinely matte (never shiny plastic). */
@@ -911,7 +911,7 @@ void main()
                                : (is_alien_hull ? clamp(0.38 + rel_h * 0.82, 0.38, 1.18)
                                                 : clamp(0.84 + rel_h * 0.28, 0.84, 1.10)))
             : 1.0;
-        /* Soften AI-height cavity pockets on smooth Canyon sandstone walls and wind-swept sand. */
+        /* Soften height cavity pockets on smooth Canyon sandstone walls and wind-swept sand. */
         cavity = mix(cavity, 1.0, max(canyon_cliff_mask * 0.65, sand_mask * 0.55));
 
         vec3 lin_albedo = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
