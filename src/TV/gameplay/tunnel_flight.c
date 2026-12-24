@@ -171,6 +171,14 @@ static int resolve_tunnel_materials(TvTunnelFlight *flight, const char *path, co
             || !tv_resource_name(name, "ART\\", line)
             || !resolve_tunnel_texture(path, &pod, renderer, name, palette, 0, job,
                                        &flight->textures[i])) goto done;
+        /* 1 = regular wall texture on light_face (keep full 0..1 UVs matching adjacent walls);
+           2 = light-fixture atlas (*LIT*, *LTE*, *LIGHT*): pin to top-left fixture quadrant
+               and let modern tunnel shading handle the ON/OFF glow so fixtures never vanish
+               or shift when blinking. (0 = legacy test-harness default.) */
+        flight->texture_steady_light[i] =
+            (SDL_strcasestr(name, "LIT") != NULL
+             || SDL_strcasestr(name, "LTE") != NULL
+             || SDL_strcasestr(name, "LIGHT") != NULL) ? 2 : 1;
     }
     if (!tv_resource_name(name, "ART\\", portal->entrance_mouth)
         || !resolve_tunnel_texture(path, &pod, renderer, name, terrain->palette, 1, job, &flight->mouth)) goto done;
@@ -1042,13 +1050,17 @@ static int draw_obstacle(const TvTunnelFlight *flight, SDL_Renderer *renderer,
     return 1;
 }
 
-static void wall_texture_coordinates(const TvTunnelSegment *segment, int face, int light_on,
-                                     TvFlightVertex vertices[4])
+static void wall_texture_coordinates(const TvTunnelFlight *flight, const TvTunnelSegment *segment,
+                                     int face, int light_on, TvFlightVertex vertices[4])
 {
     if (face != segment->light_face) return;
-    /* GAME.EXE 0x37f55..0x37fe9: light faces use pixels 1..127 of the top-left
-       quarter when ON, and pixels 129..255 of the top-right quarter when OFF. */
-    float u_base = light_on ? 1.0f : 129.0f;
+    int tex_idx = segment->faces[face];
+    unsigned char mode = (flight && tex_idx >= 0 && tex_idx < TV_MAX_TEXTURES)
+                       ? flight->texture_steady_light[tex_idx] : 0;
+    if (mode == 1) return;
+    /* mode == 2: always keep the fixture quadrant (1..127) steady and blink via shade;
+       mode == 0 (legacy unit test): swap between 1..127 (ON) and 129..255 (OFF). */
+    float u_base = (mode == 2 || light_on) ? 1.0f : 129.0f;
     for (int i = 0; i < 4; ++i) {
         vertices[i].u = (u_base + 126.0f * vertices[i].u) / 256.0f;
         vertices[i].v = (1.0f + 126.0f * vertices[i].v) / 256.0f;
@@ -1079,15 +1091,14 @@ static int draw_tunnel_walls(const TvTunnelFlight *flight, SDL_Renderer *rendere
         vertices[1] = (TvFlightVertex){bx, by, k, 1, 0};
         vertices[2] = (TvFlightVertex){cx, cy, k + 1, 1, 1};
         vertices[3] = (TvFlightVertex){dx, dy, k + 1, 0, 1};
-        wall_texture_coordinates(s, i, light_on, vertices);
+        wall_texture_coordinates(flight, s, i, light_on, vertices);
         if (has_lighting) {
             double shade = amb;
             if (light_on && s->light_face >= 0 && s->light_face < s->face_count) {
                 if (i == s->light_face) {
-                    /* Lit fixture panel itself glows bright; mark unlit/emissive so
-                       it stays luminous even in dark ambient segments. */
+                    /* Lit fixture panel glows bright while keeping wall_cam.light
+                       so PBR normal/height depth stays consistent between ON and OFF. */
                     shade = 0.82 + 0.18 * light_int;
-                    wall_cam.light = NULL;
                 } else {
                     double fnx, fny, ndotl;
                     ring_face_inward_normal(s, i, &fnx, &fny);
@@ -1370,7 +1381,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                             (corner == 1 || corner == 2) ? 1.0f : 0.0f,
                             end ? 1.0f : 0.0f};
                     }
-                    wall_texture_coordinates(part, face, tunnel_light_is_on(flight, part, k), v);
+                    wall_texture_coordinates(flight, part, face, tunnel_light_is_on(flight, part, k), v);
                     first[0] = v[0]; first[1] = v[1]; first[2] = v[2];
                     second[0] = v[0]; second[1] = v[2]; second[2] = v[3];
                     if (!draw_through_opening(renderer, flight->textures[part->faces[face]],
@@ -1420,7 +1431,7 @@ static int draw_mouth(const TvTunnelFlight *flight, SDL_Renderer *renderer,
                         (corner == 1 || corner == 2) ? 1.0f : 0.0f,
                         corner >= 2 ? 1.0f : 0.0f};
                 }
-                wall_texture_coordinates(part, face,
+                wall_texture_coordinates(flight, part, face,
                     tunnel_light_is_on(flight, part, (int)flight->tunnel.count - 1 - k), vertices);
                 first[0] = vertices[0]; first[1] = vertices[1]; first[2] = vertices[2];
                 second[0] = vertices[0]; second[1] = vertices[2]; second[2] = vertices[3];

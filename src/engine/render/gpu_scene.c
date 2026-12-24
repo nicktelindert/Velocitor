@@ -1698,9 +1698,11 @@ int tv_gpu_scene_pbr(TvGpuScene *scene, const TvGpuPbrMaps *maps, const TvGpuPbr
         memset(&scene->lighting.pbr, 0, sizeof(scene->lighting.pbr));
         scene->lighting.pbr.sky_color[3] = 1.0f;
     }
+    unsigned extra_flags = light ? ((unsigned)(light->ground_color[3] + 0.5f) & 56u) : 0u;
     unsigned mask = (scene->pbr_maps.normal_array ? 1u : 0u)
                   | (scene->pbr_maps.roughness_array ? 2u : 0u)
-                  | (scene->pbr_maps.height_array ? 4u : 0u);
+                  | (scene->pbr_maps.height_array ? 4u : 0u)
+                  | extra_flags;
     scene->lighting.pbr.ground_color[3] = (float)mask;
     scene->lighting.light_meta[1] = 1.0f;
     return 1;

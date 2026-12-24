@@ -1,4 +1,5 @@
 #include "texture_pool.h"
+#include "proc_synth.h"
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -148,7 +149,11 @@ TvPoolEntry *tv_pool_open(const char *name, int preset, TvTextureProfile profile
     hash_part(hash, raw, length);
     hash_part(hash, palette, 768);
     char key[256];
-    const char *profile_name = (preset == 2 && profile == TV_MASKED) ? "masked_v2" : profiles[profile];
+    const char *profile_name = (preset > 0 && profile == TV_TILE && tv_proc_synth_enabled()) ? "material_proc17"
+                             : (preset > 0 && profile == TV_MODEL && tv_proc_synth_enabled()) ? "model_proc1"
+                             : (preset > 0 && profile == TV_MASKED && tv_proc_synth_enabled()) ? "masked_proc1"
+                             : (preset == 2 && profile == TV_MASKED) ? "masked_v2"
+                             : profiles[profile];
     snprintf(key, sizeof key, "schema_v%d/%s/%s_%s_%016llx", CACHE_SCHEMA_VERSION,
              tiers[preset], profile_name, asset.c_str(), (unsigned long long)hash);
     std::unique_lock<std::mutex> lock(guard);

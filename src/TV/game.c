@@ -1805,7 +1805,8 @@ load_level:
         health.invulnerable = 1;
     }
 run_loop:
-    SDL_SetAtomicInt(&warm.paused, 0);
+    if (!frontend_enabled || editor_active) tv_warm_stop(&warm);
+    else SDL_SetAtomicInt(&warm.paused, 0);
 #ifdef TV_FLIGHT_CHECK
     if (record_path && !recording) {
         recording = tv_test_recording_open(record_path, renderer, audio, !pilot_enabled);
@@ -1815,8 +1816,11 @@ run_loop:
     chase = (TvChaseCamera){0};
     last = fps_start = SDL_GetPerformanceCounter();
     while (running) {
-        int choosing = front.screen == TV_FRONT_DIFFICULTY || front.screen == TV_FRONT_PILOT;
-        if (warm.thread && (warm.preset != front.texture_mode || front.screen == TV_FRONT_MAIN
+        int choosing = frontend_enabled && !editor_active
+            && (front.screen == TV_FRONT_DIFFICULTY || front.screen == TV_FRONT_PILOT);
+        if (warm.thread && (!frontend_enabled || editor_active))
+            tv_warm_stop(&warm);
+        else if (warm.thread && (warm.preset != front.texture_mode || front.screen == TV_FRONT_MAIN
             || front.screen == TV_FRONT_PLAY || front.screen == TV_FRONT_EPISODES
             || front.screen == TV_FRONT_CUSTOM_EPISODES)) SDL_SetAtomicInt(&warm.cancel, 1);
         if (choosing && (!choosing_episode || warm.preset != front.texture_mode)) {
@@ -3784,6 +3788,9 @@ run_loop:
         TvTunnelMouths mouths = {&tunnel, other_tunnels, tunnel_count,
             route.waypoint < mission.waypoint_count && mission.waypoints[route.waypoint].type == 5};
         if (tunnel.active) tv_effects_projectiles(effects, &weapon, shots.shots, shots.count, terrain);
+        else if (!world_space && cinema.phase == TV_CINEMATIC_FLIGHT)
+            tv_effects_terrain_particles(effects, terrain, camera.x, camera.y, camera.z,
+                                         camera.yaw, actual_speed, dt);
         if (tunnel.active ? !tv_tunnel_draw_contents(&tunnel, renderer, &effect_camera,
                                                     draw_tunnel_contents, &tunnel_scene)
                           : !tv_flight_draw_view(renderer, terrain, atlas, sky, models, &objects,

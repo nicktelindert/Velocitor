@@ -1,5 +1,6 @@
 #include "model_render.h"
 #include "ai_scale.h"
+#include "proc_synth.h"
 #include "bc7_cache.h"
 #include "gpu_scene.h"
 #include "texture.h"
@@ -443,7 +444,8 @@ static SDL_Texture *build_model_texture(SDL_Renderer *renderer, const char *reso
                                         const unsigned char palette[768], int masked)
 {
     if (renderer && (!tv_gpu_scene_get(renderer) || !tv_gpu_supports_bc7(renderer))) return NULL;
-    int ai_mode = side == 64 ? preset : 0;
+    int use_proc = (preset > 0 && (side == 64 || side == 256) && tv_proc_synth_enabled());
+    int ai_mode = use_proc ? preset : (side == 64 ? preset : 0);
     int cell = ai_mode >= 2 ? 512 : ai_mode == 1 ? 256 : side;
     int mips = tv_bc7_mip_count(cell, cell);
     TvPoolEntry *entry = tv_pool_open(resource, ai_mode, masked ? TV_MASKED : TV_MODEL,
@@ -456,77 +458,115 @@ static SDL_Texture *build_model_texture(SDL_Renderer *renderer, const char *reso
     int cached;
 prepare_model:
     cached = tv_pool_get(entry, 0, &albedo_bc7);
-    if (!cached && ai_mode && !tv_ai_scale_level_4x_available()) {
+    if (!cached && !use_proc && ai_mode && !tv_ai_scale_level_4x_available()) {
         tv_pool_close(entry);
         return build_model_texture(renderer, resource, 0, pixels, side, palette, masked);
     }
     if (!cached) {
         tv_bc7_free(&albedo_bc7);
-        SDL_Surface *raw = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32);
-        if (!raw) { tv_pool_close(entry); return NULL; }
-        for (int y = 0; y < side; ++y) {
-            unsigned char *row = (unsigned char *)raw->pixels + (size_t)y * raw->pitch;
-            for (int x = 0; x < side; ++x) {
-                unsigned index = pixels[y * side + x];
-                memcpy(row + x * 4, palette + index * 3, 3);
-                row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
+        if (use_proc) {
+            unsigned char *rgba = (unsigned char *)malloc((size_t)side * side * 4);
+            if (!rgba) { tv_pool_close(entry); return NULL; }
+            for (int p = 0; p < side * side; ++p) {
+                unsigned index = pixels[p];
+                rgba[p * 4 + 0] = palette[index * 3 + 0];
+                rgba[p * 4 + 1] = palette[index * 3 + 1];
+                rgba[p * 4 + 2] = palette[index * 3 + 2];
+                rgba[p * 4 + 3] = masked && index == 0 ? 0 : 255;
             }
-        }
-        if (ai_mode > 0) {
-            const int pad = 32;
-            SDL_Surface *padded = pad_model_surface(raw, pad, 0);
-            SDL_Surface *up = padded ? tv_ai_scale_level_4x(padded) : NULL;
-            SDL_DestroySurface(padded);
-            if (up) {
-                SDL_Surface *p1 = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
-                SDL_Rect src = {pad * 4, pad * 4, 256, 256};
-                SDL_Rect dst = {0, 0, 256, 256};
-                SDL_SetSurfaceBlendMode(up, SDL_BLENDMODE_NONE);
-                if (p1 && !SDL_BlitSurface(up, &src, p1, &dst)) {
-                    SDL_DestroySurface(p1);
-                    p1 = NULL;
-                }
-                SDL_DestroySurface(up);
-                if (ai_mode >= 2 && p1) {
-                    SDL_Surface *p2_in = pad_model_surface(p1, pad, 0);
-                    SDL_Surface *p2_up = p2_in ? tv_ai_scale_level_4x(p2_in) : NULL;
-                    SDL_DestroySurface(p2_in);
-                    SDL_DestroySurface(p1);
-                    if (p2_up) {
-                        SDL_Surface *raw_1024 = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
-                        SDL_Rect s2 = {pad * 4, pad * 4, 1024, 1024};
-                        SDL_Rect d2 = {0, 0, 1024, 1024};
-                        SDL_SetSurfaceBlendMode(p2_up, SDL_BLENDMODE_NONE);
-                        if (raw_1024 && SDL_BlitSurface(p2_up, &s2, raw_1024, &d2))
-                            albedo_surf = tv_ai_scale_downsample_half(raw_1024);
-                        SDL_DestroySurface(raw_1024);
-                        SDL_DestroySurface(p2_up);
-                    }
-                } else {
-                    albedo_surf = p1;
-                }
-            }
-            if (!albedo_surf) {
-                ai_mode = 0;
-                cell = side;
-                mips = tv_bc7_mip_count(cell, cell);
+            TvProcSynthResult res = {0};
+            int ok = tv_proc_synth_model_tile(rgba, side, resource, cell, masked, &res);
+            free(rgba);
+            if (!ok) { tv_pool_close(entry); return NULL; }
+            TvBc7Image nrm_bc7 = {0}, rgh_bc7 = {0}, hgt_bc7 = {0};
+            ok = tv_bc7_encode_surface_mips(res.albedo, &albedo_bc7)
+              && tv_bc7_encode_surface_normal_mips(res.normal, &nrm_bc7)
+              && tv_bc7_encode_surface_linear_mips(res.roughness, &rgh_bc7)
+              && tv_bc7_encode_surface_linear_mips(res.height, &hgt_bc7);
+            tv_proc_synth_free(&res);
+            if (!ok) {
+                tv_bc7_free(&albedo_bc7);
+                tv_bc7_free(&nrm_bc7);
+                tv_bc7_free(&rgh_bc7);
+                tv_bc7_free(&hgt_bc7);
                 tv_pool_close(entry);
-                entry = tv_pool_open(resource, 0, masked ? TV_MASKED : TV_MODEL,
-                                     pixels, side * side, palette, side);
+                return NULL;
+            }
+            /* Store albedo (slot 0) first, then PBR maps 1..3 so tv_pool_put commits cleanly. */
+            tv_pool_put(entry, 0, &albedo_bc7);
+            tv_pool_put(entry, 1 + TV_AI_PBR_NORMAL, &nrm_bc7);
+            tv_pool_put(entry, 1 + TV_AI_PBR_ROUGHNESS, &rgh_bc7);
+            tv_pool_put(entry, 1 + TV_AI_PBR_HEIGHT, &hgt_bc7);
+            tv_bc7_free(&nrm_bc7);
+            tv_bc7_free(&rgh_bc7);
+            tv_bc7_free(&hgt_bc7);
+        } else {
+            SDL_Surface *raw = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32);
+            if (!raw) { tv_pool_close(entry); return NULL; }
+            for (int y = 0; y < side; ++y) {
+                unsigned char *row = (unsigned char *)raw->pixels + (size_t)y * raw->pitch;
+                for (int x = 0; x < side; ++x) {
+                    unsigned index = pixels[y * side + x];
+                    memcpy(row + x * 4, palette + index * 3, 3);
+                    row[x * 4 + 3] = masked && index == 0 ? 0 : 255;
+                }
+            }
+            if (ai_mode > 0) {
+                const int pad = 32;
+                SDL_Surface *padded = pad_model_surface(raw, pad, 0);
+                SDL_Surface *up = padded ? tv_ai_scale_level_4x(padded) : NULL;
+                SDL_DestroySurface(padded);
+                if (up) {
+                    SDL_Surface *p1 = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_RGBA32);
+                    SDL_Rect src = {pad * 4, pad * 4, 256, 256};
+                    SDL_Rect dst = {0, 0, 256, 256};
+                    SDL_SetSurfaceBlendMode(up, SDL_BLENDMODE_NONE);
+                    if (p1 && !SDL_BlitSurface(up, &src, p1, &dst)) {
+                        SDL_DestroySurface(p1);
+                        p1 = NULL;
+                    }
+                    SDL_DestroySurface(up);
+                    if (ai_mode >= 2 && p1) {
+                        SDL_Surface *p2_in = pad_model_surface(p1, pad, 0);
+                        SDL_Surface *p2_up = p2_in ? tv_ai_scale_level_4x(p2_in) : NULL;
+                        SDL_DestroySurface(p2_in);
+                        SDL_DestroySurface(p1);
+                        if (p2_up) {
+                            SDL_Surface *raw_1024 = SDL_CreateSurface(1024, 1024, SDL_PIXELFORMAT_RGBA32);
+                            SDL_Rect s2 = {pad * 4, pad * 4, 1024, 1024};
+                            SDL_Rect d2 = {0, 0, 1024, 1024};
+                            SDL_SetSurfaceBlendMode(p2_up, SDL_BLENDMODE_NONE);
+                            if (raw_1024 && SDL_BlitSurface(p2_up, &s2, raw_1024, &d2))
+                                albedo_surf = tv_ai_scale_downsample_half(raw_1024);
+                            SDL_DestroySurface(raw_1024);
+                            SDL_DestroySurface(p2_up);
+                        }
+                    } else {
+                        albedo_surf = p1;
+                    }
+                }
+                if (!albedo_surf) {
+                    ai_mode = 0;
+                    cell = side;
+                    mips = tv_bc7_mip_count(cell, cell);
+                    tv_pool_close(entry);
+                    entry = tv_pool_open(resource, 0, masked ? TV_MASKED : TV_MODEL,
+                                         pixels, side * side, palette, side);
+                    albedo_surf = raw;
+                    raw = NULL;
+                }
+            } else {
                 albedo_surf = raw;
                 raw = NULL;
             }
-        } else {
-            albedo_surf = raw;
-            raw = NULL;
+            SDL_DestroySurface(raw);
+            if (!tv_bc7_encode_surface_mips(albedo_surf, &albedo_bc7)) {
+                SDL_DestroySurface(albedo_surf);
+                tv_pool_close(entry);
+                return NULL;
+            }
+            tv_pool_put(entry, 0, &albedo_bc7);
         }
-        SDL_DestroySurface(raw);
-        if (!tv_bc7_encode_surface_mips(albedo_surf, &albedo_bc7)) {
-            SDL_DestroySurface(albedo_surf);
-            tv_pool_close(entry);
-            return NULL;
-        }
-        tv_pool_put(entry, 0, &albedo_bc7);
     }
 
     if (renderer)
@@ -898,6 +938,51 @@ static void finish_pbr_encode_job(ModelPbrEncodeJob *job, SDL_Renderer *renderer
     }
 }
 
+typedef struct {
+    PendingModelTex *items;
+    const size_t *up_idx;
+    size_t up_count;
+    const unsigned char *palette;
+    SDL_AtomicInt *next_index;
+    TvBc7Image *albedo_out;
+    TvBc7Image *normal_out;
+    TvBc7Image *roughness_out;
+    TvBc7Image *height_out;
+    int ok;
+} ProcModelBatchWorker;
+
+static int SDLCALL proc_model_batch_worker(void *data)
+{
+    ProcModelBatchWorker *w = (ProcModelBatchWorker *)data;
+    w->ok = 1;
+    for (;;) {
+        int slot = SDL_AddAtomicInt(w->next_index, 1);
+        if (slot < 0 || (size_t)slot >= w->up_count) break;
+        PendingModelTex *it = &w->items[w->up_idx[slot]];
+        int side = it->side;
+        unsigned char *rgba = (unsigned char *)malloc((size_t)side * side * 4);
+        if (!rgba) { w->ok = 0; break; }
+        for (int p = 0; p < side * side; ++p) {
+            unsigned ci = it->pixels[p];
+            rgba[p * 4 + 0] = w->palette[ci * 3 + 0];
+            rgba[p * 4 + 1] = w->palette[ci * 3 + 1];
+            rgba[p * 4 + 2] = w->palette[ci * 3 + 2];
+            rgba[p * 4 + 3] = (it->masked && ci == 0) ? 0 : 255;
+        }
+        TvProcSynthResult res = {0};
+        int ok = tv_proc_synth_model_tile(rgba, side, it->resource, it->cell, it->masked, &res);
+        free(rgba);
+        if (!ok) { w->ok = 0; break; }
+        ok = tv_bc7_encode_surface_mips(res.albedo, &w->albedo_out[slot])
+          && tv_bc7_encode_surface_normal_mips(res.normal, &w->normal_out[slot])
+          && tv_bc7_encode_surface_linear_mips(res.roughness, &w->roughness_out[slot])
+          && tv_bc7_encode_surface_linear_mips(res.height, &w->height_out[slot]);
+        tv_proc_synth_free(&res);
+        if (!ok) { w->ok = 0; break; }
+    }
+    return w->ok ? 0 : 1;
+}
+
 static int build_pending_model_textures(TvModelScene *scene, PendingModelList *list,
                                         SDL_Renderer *renderer, const TvTerrain *terrain)
 {
@@ -917,13 +1002,15 @@ static int build_pending_model_textures(TvModelScene *scene, PendingModelList *l
     }
 
     int ai_4x = model_cache_ai;
+    int use_proc_models = (ai_4x > 0 && tv_proc_synth_enabled());
     size_t *up_idx = malloc(list->count * sizeof(*up_idx));
     size_t up_count = 0;
     if (!up_idx) return 0;
 
     for (size_t i = 0; i < list->count; ++i) {
         PendingModelTex *it = &list->items[i];
-        it->ai_mode = (it->side == 64) ? ai_4x : 0;
+        it->ai_mode = (use_proc_models && (it->side == 64 || it->side == 256))
+                    ? ai_4x : ((it->side == 64) ? ai_4x : 0);
 lookup_model:
         it->cell = it->ai_mode >= 2 ? 512 : it->ai_mode == 1 ? 256 : it->side;
         it->mips = tv_bc7_mip_count(it->cell, it->cell);
@@ -932,7 +1019,7 @@ lookup_model:
         it->texture = tv_pool_texture(it->entry, renderer);
         if (it->texture) { it->reused = 1; continue; }
         int cached = tv_pool_get(it->entry, 0, &it->albedo_bc7);
-        if (!cached && it->ai_mode && !tv_ai_scale_level_4x_available()) {
+        if (!cached && !use_proc_models && it->ai_mode && !tv_ai_scale_level_4x_available()) {
             tv_pool_close(it->entry);
             it->ai_mode = 0;
             goto lookup_model;
@@ -947,6 +1034,75 @@ lookup_model:
                 if (!it->albedo_surf) { free(up_idx); return 0; }
             }
         }
+    }
+
+    if (up_count > 0 && use_proc_models) {
+        TvBc7Image *alb_out = calloc(up_count, sizeof(*alb_out));
+        TvBc7Image *nrm_out = calloc(up_count, sizeof(*nrm_out));
+        TvBc7Image *rgh_out = calloc(up_count, sizeof(*rgh_out));
+        TvBc7Image *hgt_out = calloc(up_count, sizeof(*hgt_out));
+        if (!alb_out || !nrm_out || !rgh_out || !hgt_out) {
+            free(alb_out); free(nrm_out); free(rgh_out); free(hgt_out);
+            free(up_idx);
+            return 0;
+        }
+        int cpus = SDL_GetNumLogicalCPUCores();
+        int nthreads = cpus > 2 ? cpus - 1 : 1;
+        if (nthreads > 8) nthreads = 8;
+        if ((size_t)nthreads > up_count) nthreads = (int)up_count;
+        SDL_AtomicInt next_index;
+        SDL_SetAtomicInt(&next_index, 0);
+        if (model_progress_fn)
+            model_progress_fn("SYNTHESIZING MODEL TEXTURES", 0, (int)up_count,
+                              model_progress_userdata);
+        ProcModelBatchWorker workers[8];
+        SDL_Thread *threads[8] = {0};
+        for (int t = 0; t < nthreads; ++t) {
+            workers[t] = (ProcModelBatchWorker){
+                .items = list->items,
+                .up_idx = up_idx,
+                .up_count = up_count,
+                .palette = terrain->palette,
+                .next_index = &next_index,
+                .albedo_out = alb_out,
+                .normal_out = nrm_out,
+                .roughness_out = rgh_out,
+                .height_out = hgt_out,
+                .ok = 0
+            };
+            if (t > 0) threads[t] = SDL_CreateThread(proc_model_batch_worker, "proc_model", &workers[t]);
+        }
+        proc_model_batch_worker(&workers[0]);
+        int all_ok = workers[0].ok;
+        for (int t = 1; t < nthreads; ++t) {
+            if (threads[t]) {
+                SDL_WaitThread(threads[t], NULL);
+                if (!workers[t].ok) all_ok = 0;
+            }
+        }
+        if (model_progress_fn)
+            model_progress_fn("SYNTHESIZING MODEL TEXTURES", (int)up_count, (int)up_count,
+                              model_progress_userdata);
+        if (all_ok) {
+            for (size_t s = 0; s < up_count; ++s) {
+                PendingModelTex *it = &list->items[up_idx[s]];
+                it->albedo_bc7 = alb_out[s];
+                alb_out[s] = (TvBc7Image){0};
+                tv_pool_put(it->entry, 0, &it->albedo_bc7);
+                tv_pool_put(it->entry, 1 + TV_AI_PBR_NORMAL, &nrm_out[s]);
+                tv_pool_put(it->entry, 1 + TV_AI_PBR_ROUGHNESS, &rgh_out[s]);
+                tv_pool_put(it->entry, 1 + TV_AI_PBR_HEIGHT, &hgt_out[s]);
+            }
+        }
+        for (size_t s = 0; s < up_count; ++s) {
+            tv_bc7_free(&alb_out[s]);
+            tv_bc7_free(&nrm_out[s]);
+            tv_bc7_free(&rgh_out[s]);
+            tv_bc7_free(&hgt_out[s]);
+        }
+        free(alb_out); free(nrm_out); free(rgh_out); free(hgt_out);
+        if (!all_ok) { free(up_idx); return 0; }
+        up_count = 0;
     }
 
     /* Batch-upscale missing 64x64 model textures in 2D grids on the GPU,
@@ -1547,6 +1703,9 @@ static int draw_morphed_model(ModelDraw *draw)
             return 0;
         }
     }
+    const char *cached_tex_name = NULL;
+    int cached_masked = -1;
+    SDL_Texture *cached_texture = NULL;
     for (j = 0; j < model->face_count; ++j) {
         const TvModelFace *face = &model->faces[j];
         TvFlightVertex corners[8];
@@ -1556,8 +1715,16 @@ static int draw_morphed_model(ModelDraw *draw)
         if (draw->camera->gpu) {
             if (face->textured) {
                 const char *tex = tv_model_face_texture(model, face, draw->scene->animation_time);
-                texture = lookup_texture(draw->scene, tex, face->masked);
-                if (!texture) return 0;
+                if (cached_tex_name && cached_masked == face->masked
+                    && strcmp(cached_tex_name, tex) == 0) {
+                    texture = cached_texture;
+                } else {
+                    texture = lookup_texture(draw->scene, tex, face->masked);
+                    if (!texture) return 0;
+                    cached_tex_name = tex;
+                    cached_masked = face->masked;
+                    cached_texture = texture;
+                }
             } else {
                 int index = face->color < 0 ? (int)(-(int64_t)face->color & 255) : 16;
                 color.r = draw->terrain->palette[index * 3];
@@ -1642,8 +1809,13 @@ static int draw_flight_model(TvModelScene *scene, SDL_Renderer *renderer,
     double ry = dy * draw.cp - rz * draw.sp;
     draw.eye = (TvFlightVertex){rx * draw.cr + ry * draw.sr, ry * draw.cr - rx * draw.sr,
         dy * draw.sp + rz * draw.cp, 0, 0};
-    if (is_morphed)
+    if (is_morphed || camera->gpu) {
+        if (!is_morphed) {
+            model = tv_model_morph_key(model, scene->animation_time);
+            draw.model = model;
+        }
         return draw_morphed_model(&draw) && tv_flight_batch_flush(&draw.batch);
+    }
     model = tv_model_morph_key(model, scene->animation_time);
     draw.model = model;
     ModelBsp *geometry = model_geometry(scene, model);

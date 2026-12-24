@@ -16,6 +16,7 @@ typedef struct {
     size_t portal_index;
     TvTunnel tunnel;
     SDL_Texture *textures[TV_MAX_TEXTURES];
+    unsigned char texture_steady_light[TV_MAX_TEXTURES];
     size_t texture_count;
     SDL_Texture *mouth, *exit_mouth;
     TvModel jaw[2], iris[2];

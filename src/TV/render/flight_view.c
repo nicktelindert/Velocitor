@@ -15,6 +15,54 @@
 
 enum { RANGE = TV_FLIGHT_TERRAIN_RADIUS };
 
+static int is_alien_hull_terrain(const TvTerrain *terrain)
+{
+    if (!terrain) return 0;
+    for (size_t i = 0; i < terrain->texture_count; i++) {
+        const char *tn = terrain->texture_names[i];
+        if (SDL_strcasestr(tn, "APANEL") != NULL
+            || SDL_strcasestr(tn, "CHIP1A") != NULL
+            || SDL_strcasestr(tn, "GIGFANG") != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+static int is_arctic_terrain(const TvTerrain *terrain)
+{
+    if (!terrain) return 0;
+    for (size_t i = 0; i < terrain->texture_count; i++) {
+        const char *tn = terrain->texture_names[i];
+        if (SDL_strcasestr(tn, "ICEBASE") != NULL
+            || SDL_strcasestr(tn, "MARK0") != NULL
+            || SDL_strcasestr(tn, "ICEHOLE") != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+static int is_desert_terrain(const TvTerrain *terrain)
+{
+    if (!terrain) return 0;
+    for (size_t i = 0; i < terrain->texture_count; i++) {
+        if (SDL_strcasestr(terrain->texture_names[i], "GOODSAND") != NULL
+            || SDL_strcasestr(terrain->texture_names[i], "DESERT") != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+static int is_mine_crater_terrain(const TvTerrain *terrain)
+{
+    if (!terrain) return 0;
+    for (size_t i = 0; i < terrain->texture_count; i++) {
+        if (SDL_strcasestr(terrain->texture_names[i], "GBUBBLE") != NULL
+            || SDL_strcasestr(terrain->texture_names[i], "MINETEX") != NULL)
+            return 1;
+    }
+    return 0;
+}
+
 static int ambient_occlusion = 1;
 /* The anti-aliasing sample count and the anisotropic filtering level
    (0 = off). The filtering softens the textures and is opt-in: the default
@@ -575,7 +623,10 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                 (float)terrain->light.ground[0],
                 (float)terrain->light.ground[1],
                 (float)terrain->light.ground[2],
-                0.0f
+                (float)((is_alien_hull_terrain(terrain) ? 8u : 0u)
+                      | (is_desert_terrain(terrain) ? 16u : 0u)
+                      | (is_mine_crater_terrain(terrain) ? 32u : 0u)
+                      | (is_arctic_terrain(terrain) ? 64u : 0u))
             }
         };
         if (!tv_gpu_scene_pbr(view.gpu, &maps, &pbr_light)) return 0;

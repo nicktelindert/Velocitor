@@ -271,14 +271,14 @@ void main()
             }
             if ((model_flags & 1) != 0 && has_tbn) {
                 vec3 ts = textureGrad(normal_map, pbr_uv, duv1, duv2).xyz * 2.0 - 1.0;
-                ts.xy *= 1.85;
+                ts.xy *= 1.15;
                 ts.z = max(ts.z, 0.08);
                 ts = normalize(ts);
                 N = normalize(T * ts.x + B * (-ts.y * scene.sky_color.w) + n * ts.z);
             }
             if ((model_flags & 2) != 0) {
                 float raw_r = textureGrad(roughness_map, pbr_uv, duv1, duv2).r;
-                roughness = mix(0.10, 0.90, smoothstep(0.08, 0.72, raw_r));
+                roughness = mix(0.28, 0.92, smoothstep(0.05, 0.95, raw_r));
             }
         }
         mat_n = N;
