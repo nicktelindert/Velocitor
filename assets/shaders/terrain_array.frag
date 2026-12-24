@@ -679,30 +679,35 @@ void main()
         float terrain_slope = 0.0;
         if (scene.up_view.w > 0.5)
             terrain_slope = clamp(1.0 - max(dot(n_base, normalize(scene.up_view.xyz)), 0.0), 0.0, 1.0);
-        if (has_smooth && !is_water && !is_lava && scene.up_view.w > 0.5) {
+        if (has_smooth && !is_lava && scene.up_view.w > 0.5) {
+            float dry = is_water ? (1.0 - water_mask) : 1.0;
             float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
             float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
             if (is_alien_hull) {
                 /* Alien spacecraft hull plating (APANEL*): exclusively machined steel —
                    never trigger natural snow/rock/sand/moss/grass shaders on Alien. */
-                hull_metal_mask = smoothstep(0.28, 0.08, sat) * smoothstep(0.02, 0.08, lum);
+                hull_metal_mask = smoothstep(0.28, 0.08, sat) * smoothstep(0.02, 0.08, lum) * dry;
             } else if (is_mine_crater) {
                 /* Mine asteroid moon (GBUBBLE / MINETEX): cratered volcanic/mineral rock —
                    never treat greenish sulphur-rock crater rims as grass or moss. */
                 rock_mask = smoothstep(0.68, 0.42, lum)
                           * smoothstep(0.03, 0.10, lum)
-                          * smoothstep(0.32, 0.12, sat);
+                          * smoothstep(0.32, 0.12, sat) * dry;
             } else {
                 vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
                 float is_cold_sky = smoothstep(0.03, 0.14, sky_check.b - sky_check.r);
+                /* Only cold Arctic ground (neutral/cool ground_color) uses tundra moss;
+                   warm sandy/earthy levels like Canyon and Bughunt use spiky grass! */
+                float is_arctic_moss = is_cold_sky
+                                     * smoothstep(0.07, 0.01, scene.ground_color.r - scene.ground_color.b);
                 snow_mask = smoothstep(0.68, 0.84, lum)
                           * smoothstep(0.15, 0.05, sat)
-                          * smoothstep(-0.015, 0.025, tex.b - tex.r);
+                          * smoothstep(-0.015, 0.025, tex.b - tex.r) * dry;
                 float warm_earth = smoothstep(0.06, 0.16, tex.r - tex.b)
                                  * smoothstep(0.015, 0.08, tex.r - tex.g)
                                  * smoothstep(0.22, 0.36, lum)
                                  * smoothstep(0.86, 0.70, lum)
-                                 * smoothstep(0.55, 0.35, sat);
+                                 * smoothstep(0.55, 0.35, sat) * dry;
                 /* On Desert levels, BOTH flat floors and steep dune slopes are loose rolling sand;
                    on Canyon/other levels, flat warm earth is sand and steep walls are sandstone cliffs. */
                 if (is_desert_level) {
@@ -716,16 +721,15 @@ void main()
                 float green_dom = tex.g - max(tex.r, tex.b);
                 float green_veg = smoothstep(0.008, 0.052, green_dom)
                                 * smoothstep(0.05, 0.14, lum)
-                                * smoothstep(0.68, 0.44, lum);
-                /* Cold Arctic sky -> plush tundra moss; temperate/Canyon sky -> wind-swept plateau grass. */
-                moss_mask = green_veg * is_cold_sky;
-                grass_mask = green_veg * (1.0 - is_cold_sky);
+                                * smoothstep(0.68, 0.44, lum) * dry;
+                moss_mask = green_veg * is_arctic_moss;
+                grass_mask = green_veg * (1.0 - is_arctic_moss);
 
                 rock_mask = smoothstep(0.64, 0.42, lum)
                           * smoothstep(0.04, 0.12, lum)
                           * smoothstep(0.26, 0.10, sat)
                           * (1.0 - snow_mask) * (1.0 - green_veg)
-                          * (1.0 - sand_mask) * (1.0 - canyon_cliff_mask);
+                          * (1.0 - sand_mask) * (1.0 - canyon_cliff_mask) * dry;
             }
         }
         float detail_fade = smoothstep(32.0, 2.5, view.z);
@@ -806,7 +810,7 @@ void main()
             if (grass_mask > 0.01) {
                 vec3 gr = grass_surface_eval(world_xz, anim_time);
                 grass_wind = gr.z * grass_mask * detail_fade;
-                vec2 gg = gr.xy * (0.82 * grass_mask * detail_fade);
+                vec2 gg = gr.xy * (1.15 * grass_mask * detail_fade);
                 N = normalize(N - T * gg.x - B * gg.y);
             }
             if (rock_mask > 0.01) {

@@ -467,10 +467,12 @@ enum class ThemeKind {
     Lava,
     Alien,
     Mine,
+    Bughunt,
     Generic
 };
 
 ThemeKind detect_theme(const std::string &u, const std::vector<Vec3> &rgb64) {
+    (void)rgb64;
     if (starts_with(u, "MARK") || starts_with(u, "ICE") || starts_with(u, "COMPAN") || u == "SNORING.RAW")
         return ThemeKind::Arctic;
     if (starts_with(u, "GOODSAND") || starts_with(u, "DESERT") || starts_with(u, "FORT-")
@@ -486,17 +488,13 @@ ThemeKind detect_theme(const std::string &u, const std::vector<Vec3> &rgb64) {
         || starts_with(u, "CANPAD") || starts_with(u, "CANHOLE")
         || starts_with(u, "MESA") || starts_with(u, "RED"))
         return ThemeKind::Canyon;
-    if (starts_with(u, "MINE") || starts_with(u, "ASTRO") || starts_with(u, "CRAT")
+    if (starts_with(u, "MINE") || starts_with(u, "ASTRO") || starts_with(u, "ASTRAN") || starts_with(u, "CRAT")
         || starts_with(u, "GBUB") || starts_with(u, "GBRCK") || starts_with(u, "MBASE")
         || u == "DRI.RAW" || u == "DRIHO.RAW")
         return ThemeKind::Mine;
-
-    /* Fallback: inspect average hue/luma for lava or desert/canyon/arctic */
-    float mr = 0, mg = 0, mb = 0;
-    for (const auto &c : rgb64) { mr += c.r; mg += c.g; mb += c.b; }
-    mr /= 4096.0f; mg /= 4096.0f; mb /= 4096.0f;
-    if (mr > 0.35f && mr > mg * 1.65f && mb < 0.22f) return ThemeKind::Lava;
-    if (mr > mg && mg > mb && (mr - mb) > 0.10f) return ThemeKind::Desert;
+    if (starts_with(u, "TEXT") || starts_with(u, "BUG") || starts_with(u, "NINEBUG")
+        || starts_with(u, "BOSBASE") || u == "CNOMTNL.RAW")
+        return ThemeKind::Bughunt;
     return ThemeKind::Generic;
 }
 
@@ -612,10 +610,21 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                     || starts_with(uname, "LAVA") || starts_with(uname, "LRCK")
                     || starts_with(uname, "LROCK") || starts_with(uname, "BIGDIRT")
                     || starts_with(uname, "GBUB") || starts_with(uname, "GBRCK")
-                    || starts_with(uname, "MINETEX") || starts_with(uname, "CANYON");
+                    || starts_with(uname, "MINETEX") || starts_with(uname, "CANYON")
+                    || starts_with(uname, "TEXT")
+                    || starts_with(uname, "ASTRO") || starts_with(uname, "ASTRAN");
     bool is_pure_struct = (theme == ThemeKind::Alien)
                        || starts_with(uname, "ICEDO") || starts_with(uname, "ICEG")
                        || starts_with(uname, "ICEJOE") || starts_with(uname, "ICELIT")
+                       || starts_with(uname, "ABS") || starts_with(uname, "ATBASE")
+                       || starts_with(uname, "ASFLOOR") || starts_with(uname, "BOSS")
+                       || starts_with(uname, "CHIP") || starts_with(uname, "CHP")
+                       || starts_with(uname, "DRIVE") || starts_with(uname, "WIRER")
+                       || starts_with(uname, "CIRC") || starts_with(uname, "CIRDK")
+                       || starts_with(uname, "CITYTE") || starts_with(uname, "COMP4")
+                       || starts_with(uname, "SHIPTXT") || starts_with(uname, "BKCORNER")
+                       || starts_with(uname, "LITE") || starts_with(uname, "LIGHT")
+                       || uname == "BUMP.RAW" || uname == "CNOMTNL.RAW"
                        || uname == "FORT-FL.RAW" || uname == "DESERT5.RAW" || uname == "DESERT8.RAW"
                        || contains_str(uname, "PANEL") || contains_str(uname, "PLATE")
                        || contains_str(uname, "BLOK") || contains_str(uname, "DOOR")
@@ -625,7 +634,8 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
     bool is_hybrid = !is_pure_struct && !is_pure_nat
                   && (starts_with(uname, "ICEBASE") || starts_with(uname, "COMPAN")
                       || starts_with(uname, "FORT-") || starts_with(uname, "SPINE")
-                      || starts_with(uname, "SKELETN")
+                      || starts_with(uname, "SKELETN") || starts_with(uname, "BUGNI")
+                      || starts_with(uname, "BUGWAT") || starts_with(uname, "NINEBUG")
                       || starts_with(uname, "DESERT") || contains_str(uname, "BASE")
                       || contains_str(uname, "HOLE") || uname == "SNORING.RAW");
 
@@ -714,6 +724,17 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
             if (is_hybrid)
                 struct_raw[i] = clampf(metal_col * 0.90f + hazard_y * 0.9f
                                      + smoothstep(0.04f, 0.10f, line_dens[i]) * 0.60f, 0.0f, 1.0f);
+        } else if (theme == ThemeKind::Bughunt) {
+            /* Bughunt: tropical island with sandy beaches, grassy patches, and teal water pools. */
+            float teal_w = smoothstep(0.03f, 0.11f, std::min(c.g, c.b) - c.r)
+                         * smoothstep(0.0f, 0.06f, c.b - c.g * 0.65f);
+            snow64[i] = teal_w; /* smooth flat water surface */
+            moss64[i] = smoothstep(0.025f, 0.09f, c.g - std::max(c.r, c.b) * 0.90f)
+                      * smoothstep(0.68f, 0.25f, l) * (1.0f - teal_w);
+            sand64[i] = clampf(1.0f - snow64[i] - moss64[i], 0.0f, 1.0f);
+            if (is_hybrid)
+                struct_raw[i] = clampf(metal_col * 0.90f + hazard_y * 0.9f
+                                     + smoothstep(0.04f, 0.10f, line_dens[i]) * 0.60f, 0.0f, 1.0f);
         } else {
             moss64[i] = smoothstep(0.03f, 0.10f, c.g - std::max(c.r, c.b) * 0.90f) * smoothstep(0.65f, 0.25f, l);
             rock64[i] = clampf(1.0f - moss64[i], 0.0f, 1.0f);
@@ -792,6 +813,18 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                 } else if (theme == ThemeKind::Canyon) {
                     float nc = smoothstep(0.18f, 0.06f, s) * smoothstep(0.10f, 0.24f, l);
                     s256[i] = smoothstep(0.28f, 0.72f, std::max(nc, haz));
+                } else if (theme == ThemeKind::Bughunt) {
+                    float teal_w = smoothstep(0.03f, 0.11f, std::min(c.g, c.b) - c.r)
+                                 * smoothstep(0.0f, 0.06f, c.b - c.g * 0.65f);
+                    float warm = smoothstep(0.03f, 0.11f, c.r - c.b) * smoothstep(0.01f, 0.06f, c.r - c.g)
+                               * smoothstep(0.20f, 0.34f, l) * smoothstep(0.82f, 0.60f, l);
+                    float green = smoothstep(0.025f, 0.09f, c.g - std::max(c.r, c.b) * 0.90f)
+                                * smoothstep(0.68f, 0.25f, l);
+                    /* Neutral grey/black steel & trenches stay crisp Branch B; sand, grass & teal water stay Branch A. */
+                    float nc = smoothstep(0.18f, 0.05f, s);
+                    s256[i] = smoothstep(0.28f, 0.72f,
+                                         clampf(std::max(nc, haz) * 1.1f - warm * 0.75f - green * 1.1f - teal_w * 1.2f,
+                                                0.0f, 1.0f));
                 } else {
                     float mc = smoothstep(0.18f, 0.05f, s) * smoothstep(0.16f, 0.34f, l) * smoothstep(0.88f, 0.68f, l);
                     s256[i] = smoothstep(0.30f, 0.70f, std::max(mc, haz));
@@ -837,7 +870,7 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
 
         std::vector<float> m_snow, m_moss, m_rock, m_sand, m_lava;
         bool has_snow, has_moss, has_rock, has_sand, has_lava;
-        prep_mask(snow64, 14.0f, 0.32f, 0.68f, m_snow, has_snow);
+        prep_mask(snow64, (theme == ThemeKind::Bughunt) ? 4.0f : 14.0f, 0.32f, 0.68f, m_snow, has_snow);
         prep_mask(moss64, 12.0f, 0.28f, 0.72f, m_moss, has_moss);
         prep_mask(rock64, 12.0f, 0.28f, 0.72f, m_rock, has_rock);
         prep_mask(sand64, 10.0f, 0.30f, 0.70f, m_sand, has_sand);
@@ -853,60 +886,70 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
 
         if (has_snow) {
             std::vector<Vec3> mac;
-            per_class_macro_color(rgb64, snow64, out_size, wrap_x, wrap_y, 4, mac);
-            std::vector<float> sn_m, sn_f, sn_sp;
-            periodic_fbm(out_size, 4, 4, 4, s_nat + 1u, 0.52f, false, sn_m);
-            periodic_fbm(out_size, 24, 24, 3, s_nat + 2u, 0.52f, false, sn_f);
-            periodic_value_noise(out_size, 192, 192, s_nat + 3u, sn_sp);
-            for (size_t i = 0; i < N; ++i) {
-                float w = m_snow[i];
-                if (w < 1e-4f) continue;
-                float gl = smoothstep(0.87f, 0.99f, sn_sp[i]);
-                float hv = clampf(0.55f + (sn_m[i] - 0.5f) * 0.44f + (sn_f[i] - 0.5f) * 0.16f + gl * 0.04f, 0.0f, 1.0f);
-                float rv = clampf(0.86f - gl * 0.48f + (0.5f - sn_m[i]) * 0.08f, 0.32f, 0.96f);
-                Vec3 sh = {0.85f + 0.20f * sn_m[i], 0.89f + 0.16f * sn_m[i], 0.96f + 0.10f * sn_m[i]};
-                float fm = 0.93f + sn_f[i] * 0.14f;
-                Vec3 a = clamp3(mac[i] * sh * fm + Vec3{gl * 0.09f, gl * 0.09f, gl * 0.09f}, 0.0f, 1.0f);
-                alb_nat[i] = alb_nat[i] + a * w;
-                h_nat[i] += hv * w;
-                r_nat[i] += rv * w;
+            per_class_macro_color(rgb64, snow64, out_size, wrap_x, wrap_y,
+                                  (theme == ThemeKind::Bughunt) ? 2 : 4, mac);
+            if (theme == ThemeKind::Bughunt) {
+                /* Smooth flat water pool base (live ripples come from terrain_array.frag). */
+                for (size_t i = 0; i < N; ++i) {
+                    float w = m_snow[i];
+                    if (w < 1e-4f) continue;
+                    alb_nat[i] = alb_nat[i] + mac[i] * w;
+                    h_nat[i] += 0.38f * w;
+                    r_nat[i] += 0.22f * w;
+                }
+            } else {
+                std::vector<float> sn_m, sn_f, sn_sp;
+                periodic_fbm(out_size, 4, 4, 4, s_nat + 1u, 0.52f, false, sn_m);
+                periodic_fbm(out_size, 24, 24, 3, s_nat + 2u, 0.52f, false, sn_f);
+                periodic_value_noise(out_size, 192, 192, s_nat + 3u, sn_sp);
+                for (size_t i = 0; i < N; ++i) {
+                    float w = m_snow[i];
+                    if (w < 1e-4f) continue;
+                    float gl = smoothstep(0.87f, 0.99f, sn_sp[i]);
+                    float hv = clampf(0.55f + (sn_m[i] - 0.5f) * 0.44f + (sn_f[i] - 0.5f) * 0.16f + gl * 0.04f, 0.0f, 1.0f);
+                    float rv = clampf(0.86f - gl * 0.48f + (0.5f - sn_m[i]) * 0.08f, 0.32f, 0.96f);
+                    Vec3 sh = {0.85f + 0.20f * sn_m[i], 0.89f + 0.16f * sn_m[i], 0.96f + 0.10f * sn_m[i]};
+                    float fm = 0.93f + sn_f[i] * 0.14f;
+                    Vec3 a = clamp3(mac[i] * sh * fm + Vec3{gl * 0.09f, gl * 0.09f, gl * 0.09f}, 0.0f, 1.0f);
+                    alb_nat[i] = alb_nat[i] + a * w;
+                    h_nat[i] += hv * w;
+                    r_nat[i] += rv * w;
+                }
             }
         }
 
         if (has_moss) {
             std::vector<Vec3> mac;
             per_class_macro_color(rgb64, moss64, out_size, wrap_x, wrap_y, 3, mac);
-            std::vector<float> mc, mt, mf1, mf2, gb1, gb2;
+            std::vector<float> mc, mt, mf1, mf2, mf3;
             periodic_fbm(out_size, 12, 12, 4, s_nat + 11u, 0.58f, false, mc);
             periodic_fbm(out_size, 40, 40, 3, s_nat + 12u, 0.62f, false, mt);
             periodic_value_noise(out_size, 128, 128, s_nat + 13u, mf1);
             periodic_value_noise(out_size, 256, 256, s_nat + 14u, mf2);
-            if (theme == ThemeKind::Canyon) {
-                /* Crisp crossed anisotropic grass-blade strokes for Canyon grass */
-                periodic_value_noise(out_size, 224, 56, s_nat + 15u, gb1);
-                periodic_value_noise(out_size, 56, 224, s_nat + 16u, gb2);
+            bool is_grass = (theme == ThemeKind::Canyon || theme == ThemeKind::Bughunt);
+            if (is_grass) {
+                /* Isotropic high-freq grass blade stipple (NO H/V waffle grid!) */
+                periodic_fbm(out_size, 64, 64, 3, s_nat + 17u, 0.65f, true, mf3);
             }
             for (size_t i = 0; i < N; ++i) {
                 float w = m_moss[i];
                 if (w < 1e-4f) continue;
                 float hv, rv;
                 Vec3 a;
-                if (theme == ThemeKind::Canyon) {
-                    /* Sharp, spiky grass blades & dry prairie tufts (NOT pillowy moss!) */
-                    float b1 = 1.0f - std::fabs(gb1[i] * 2.0f - 1.0f);
-                    float b2 = 1.0f - std::fabs(gb2[i] * 2.0f - 1.0f);
-                    float blades = std::max(b1 * b1, b2 * b2);
-                    float tips = smoothstep(0.35f, 0.88f, blades * 0.65f + mf2[i] * 0.35f);
-                    float tuft = clampf(mt[i] * 0.65f + mf1[i] * 0.35f, 0.0f, 1.0f);
+                if (is_grass) {
+                    /* Natural isotropic grass tufts + ultra-fine blade speckle;
+                       keep height amplitude modest so POM never extrudes waffle blocks! */
+                    float tuft = clampf(mc[i] * 0.45f + mt[i] * 0.55f, 0.0f, 1.0f);
+                    float fine_blades = mf3[i] * 0.45f + mf2[i] * 0.35f + mf1[i] * 0.20f;
+                    float tips = smoothstep(0.45f, 0.85f, fine_blades);
                     hv = clampf(
-                        0.32f + tuft * 0.28f + blades * 0.38f + (mf2[i] - 0.5f) * 0.16f,
-                        0.0f, 1.0f);
-                    rv = clampf(0.84f - tips * 0.14f + (1.0f - tuft) * 0.10f, 0.66f, 0.96f);
-                    /* Dark root base -> crisp olive-green blades -> subtle dry straw tips */
-                    float val = 0.46f + tuft * 0.34f + blades * 0.44f;
+                        0.48f + (tuft - 0.5f) * 0.16f + (fine_blades - 0.5f) * 0.14f,
+                        0.34f, 0.66f);
+                    rv = clampf(0.86f - tips * 0.10f + (1.0f - tuft) * 0.08f, 0.72f, 0.96f);
+                    float val = 0.62f + tuft * 0.34f + (fine_blades - 0.5f) * 0.42f;
                     Vec3 dry_tip = {1.12f, 1.08f, 0.78f};
-                    Vec3 fresh_g = {0.92f, 1.06f, 0.86f};
-                    Vec3 blade_tint = fresh_g * (1.0f - tips * 0.35f) + dry_tip * (tips * 0.35f);
+                    Vec3 fresh_g = {0.92f, 1.08f, 0.84f};
+                    Vec3 blade_tint = fresh_g * (1.0f - tips * 0.30f) + dry_tip * (tips * 0.30f);
                     a = clamp3(mac[i] * blade_tint * val, 0.0f, 1.0f);
                 } else {
                     float fib = mf1[i] * 0.55f + mf2[i] * 0.45f;
@@ -1014,13 +1057,15 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
 
         if (has_sand) {
             std::vector<Vec3> mac;
-            per_class_macro_color(rgb64, sand64, out_size, wrap_x, wrap_y, 5, mac);
+            per_class_macro_color(rgb64, sand64, out_size, wrap_x, wrap_y,
+                                  (theme == ThemeKind::Bughunt) ? 2 : 5, mac);
             std::vector<float> sw, sd, sg, ssp;
             periodic_fbm(out_size, 4, 4, 3, s_nat + 31u, 0.52f, false, sw);
             periodic_fbm(out_size, 4, 4, 4, s_nat + 32u, 0.50f, false, sd);
             periodic_value_noise(out_size, 160, 160, s_nat + 33u, sg);
             periodic_value_noise(out_size, 256, 256, s_nat + 34u, ssp);
             float inv_s = 1.0f / (float)out_size;
+            bool is_beach = (theme == ThemeKind::Bughunt);
             for (int y = 0; y < out_size; ++y) {
                 float yf = (float)y * inv_s;
                 for (int x = 0; x < out_size; ++x) {
@@ -1031,9 +1076,17 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                     float phase = 2.0f * kPi * (yf * 18.0f + xf * 6.0f + (sw[i] - 0.5f) * 1.6f);
                     float rip = std::pow(0.5f + 0.5f * std::sin(phase), 1.35f);
                     float sp = smoothstep(0.85f, 0.98f, ssp[i]);
-                    float hv = clampf(0.48f + (sd[i] - 0.5f) * 0.34f + (rip - 0.5f) * 0.32f + (sg[i] - 0.5f) * 0.12f, 0.0f, 1.0f);
-                    float rv = clampf(0.87f + (0.5f - rip) * 0.09f - sp * 0.22f, 0.62f, 0.96f);
-                    float val = 0.80f + sd[i] * 0.24f + (rip - 0.5f) * 0.16f + (sg[i] - 0.5f) * 0.10f + sp * 0.05f;
+                    float hv, rv, val;
+                    if (is_beach) {
+                        /* Fine granular tropical beach sand (gentler ripples, crisp sand grain) */
+                        hv = clampf(0.48f + (sd[i] - 0.5f) * 0.20f + (rip - 0.5f) * 0.14f + (sg[i] - 0.5f) * 0.18f, 0.0f, 1.0f);
+                        rv = clampf(0.86f + (0.5f - sg[i]) * 0.08f - sp * 0.24f, 0.60f, 0.96f);
+                        val = 0.88f + sd[i] * 0.14f + (rip - 0.5f) * 0.08f + (sg[i] - 0.5f) * 0.16f + sp * 0.06f;
+                    } else {
+                        hv = clampf(0.48f + (sd[i] - 0.5f) * 0.34f + (rip - 0.5f) * 0.32f + (sg[i] - 0.5f) * 0.12f, 0.0f, 1.0f);
+                        rv = clampf(0.87f + (0.5f - rip) * 0.09f - sp * 0.22f, 0.62f, 0.96f);
+                        val = 0.80f + sd[i] * 0.24f + (rip - 0.5f) * 0.16f + (sg[i] - 0.5f) * 0.10f + sp * 0.05f;
+                    }
                     Vec3 a = clamp3(mac[i] * val, 0.0f, 1.0f);
                     alb_nat[i] = alb_nat[i] + a * w;
                     h_nat[i] += hv * w;
