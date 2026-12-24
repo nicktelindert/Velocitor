@@ -486,7 +486,9 @@ ThemeKind detect_theme(const std::string &u, const std::vector<Vec3> &rgb64) {
         || starts_with(u, "CANPAD") || starts_with(u, "CANHOLE")
         || starts_with(u, "MESA") || starts_with(u, "RED"))
         return ThemeKind::Canyon;
-    if (starts_with(u, "MINE") || starts_with(u, "ASTRO") || starts_with(u, "CRAT"))
+    if (starts_with(u, "MINE") || starts_with(u, "ASTRO") || starts_with(u, "CRAT")
+        || starts_with(u, "GBUB") || starts_with(u, "GBRCK") || starts_with(u, "MBASE")
+        || u == "DRI.RAW" || u == "DRIHO.RAW")
         return ThemeKind::Mine;
 
     /* Fallback: inspect average hue/luma for lava or desert/canyon/arctic */
@@ -608,7 +610,9 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
 
     bool is_pure_nat = starts_with(uname, "MARK") || starts_with(uname, "GOODSAND")
                     || starts_with(uname, "LAVA") || starts_with(uname, "LRCK")
-                    || starts_with(uname, "LROCK") || starts_with(uname, "BIGDIRT");
+                    || starts_with(uname, "LROCK") || starts_with(uname, "BIGDIRT")
+                    || starts_with(uname, "GBUB") || starts_with(uname, "GBRCK")
+                    || starts_with(uname, "MINETEX");
     bool is_pure_struct = (theme == ThemeKind::Alien)
                        || starts_with(uname, "ICEDO") || starts_with(uname, "ICEG")
                        || starts_with(uname, "ICEJOE") || starts_with(uname, "ICELIT")
@@ -704,6 +708,12 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                 struct_raw[i] = clampf(std::max(neutral_concrete, hazard_y) * 0.95f
                                      + smoothstep(0.035f, 0.095f, line_dens[i]) * 0.55f, 0.0f, 1.0f);
             }
+        } else if (theme == ThemeKind::Mine) {
+            /* Mine/Asteroid cratered rock: keep 100% rugged cratered rock (never green moss!). */
+            rock64[i] = 1.0f;
+            if (is_hybrid)
+                struct_raw[i] = clampf(metal_col * 0.90f + hazard_y * 0.9f
+                                     + smoothstep(0.04f, 0.10f, line_dens[i]) * 0.60f, 0.0f, 1.0f);
         } else {
             moss64[i] = smoothstep(0.03f, 0.10f, c.g - std::max(c.r, c.b) * 0.90f) * smoothstep(0.65f, 0.25f, l);
             rock64[i] = clampf(1.0f - moss64[i], 0.0f, 1.0f);
@@ -889,7 +899,31 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
 
         if (has_rock) {
             std::vector<Vec3> mac;
-            per_class_macro_color(rgb64, rock64, out_size, wrap_x, wrap_y, 4, mac);
+            std::vector<float> crater_luma;
+            if (theme == ThemeKind::Mine) {
+                /* Preserve crisp crater bowl/rim macro shape from source (256 if available, else 64)
+                   so POM and normals carve real deep concave craters with raised rocky rims! */
+                if (!rgb256.empty()) {
+                    std::vector<Vec3> c_up;
+                    upsample_bicubic_rgb(rgb256, 256, 256, out_size, out_size, wrap_x, wrap_y, c_up);
+                    mac.swap(c_up);
+                } else {
+                    upsample_bicubic_rgb(rgb64, 64, 64, out_size, out_size, wrap_x, wrap_y, mac);
+                }
+                crater_luma.resize(N);
+                float lmin = 1.0f, lmax = 0.0f;
+                for (size_t i = 0; i < N; ++i) {
+                    float l = luma3(mac[i]);
+                    crater_luma[i] = l;
+                    if (l < lmin) lmin = l;
+                    if (l > lmax) lmax = l;
+                }
+                float span = std::max(lmax - lmin, 0.12f);
+                for (size_t i = 0; i < N; ++i)
+                    crater_luma[i] = clampf((crater_luma[i] - lmin) / span, 0.0f, 1.0f);
+            } else {
+                per_class_macro_color(rgb64, rock64, out_size, wrap_x, wrap_y, 4, mac);
+            }
             std::vector<float> rr, rc, rcrack, rcoarse, rg;
             periodic_fbm(out_size, 8, 8, 5, s_nat + 21u, 0.58f, true, rr);
             periodic_fbm(out_size, 24, 24, 4, s_nat + 22u, 0.60f, true, rc);
@@ -902,18 +936,33 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                 /* Deep angular rock fissures + crisp faceted crags + coarse stone grit */
                 float fissure = smoothstep(0.24f, 0.04f, rcrack[i]);
                 float grit = rcoarse[i] * 0.55f + rg[i] * 0.45f;
-                float hv = clampf(
-                    0.46f + (rr[i] - 0.5f) * 0.68f + (rc[i] - 0.5f) * 0.36f
-                    + (grit - 0.5f) * 0.24f - fissure * 0.34f,
-                    0.0f, 1.0f);
-                float rv = clampf(0.88f + (0.5f - rr[i]) * 0.14f + fissure * 0.10f, 0.72f, 0.98f);
-                float val = 0.52f + rr[i] * 0.68f + (rc[i] - 0.5f) * 0.34f
-                          + (grit - 0.5f) * 0.24f - fissure * 0.32f;
-                if (theme == ThemeKind::Lava) {
-                    /* Extra-jagged volcanic basalt contrast and deep charred cracks */
-                    hv = clampf(hv + (rr[i] - 0.5f) * 0.18f - fissure * 0.14f, 0.0f, 1.0f);
-                    val = 0.44f + rr[i] * 0.80f + (rc[i] - 0.5f) * 0.42f
-                        + (grit - 0.5f) * 0.30f - fissure * 0.40f;
+                float hv, rv, val;
+                if (theme == ThemeKind::Mine) {
+                    /* Deep concave crater pits (dark = low) + raised rocky rims (bright = high) */
+                    float cl = crater_luma[i];
+                    float pit = smoothstep(0.06f, 0.72f, cl);
+                    float rim = smoothstep(0.55f, 0.92f, cl);
+                    hv = clampf(
+                        0.08f + pit * 0.72f + rim * 0.14f
+                        + (rc[i] - 0.5f) * 0.14f + (grit - 0.5f) * 0.12f - fissure * 0.10f,
+                        0.02f, 0.98f);
+                    rv = clampf(0.88f + (1.0f - pit) * 0.08f + (grit - 0.5f) * 0.08f, 0.76f, 0.98f);
+                    val = 0.72f + pit * 0.36f + rim * 0.14f + (rc[i] - 0.5f) * 0.22f
+                        + (grit - 0.5f) * 0.20f - fissure * 0.16f;
+                } else {
+                    hv = clampf(
+                        0.46f + (rr[i] - 0.5f) * 0.68f + (rc[i] - 0.5f) * 0.36f
+                        + (grit - 0.5f) * 0.24f - fissure * 0.34f,
+                        0.0f, 1.0f);
+                    rv = clampf(0.88f + (0.5f - rr[i]) * 0.14f + fissure * 0.10f, 0.72f, 0.98f);
+                    val = 0.52f + rr[i] * 0.68f + (rc[i] - 0.5f) * 0.34f
+                        + (grit - 0.5f) * 0.24f - fissure * 0.32f;
+                    if (theme == ThemeKind::Lava) {
+                        /* Extra-jagged volcanic basalt contrast and deep charred cracks */
+                        hv = clampf(hv + (rr[i] - 0.5f) * 0.18f - fissure * 0.14f, 0.0f, 1.0f);
+                        val = 0.44f + rr[i] * 0.80f + (rc[i] - 0.5f) * 0.42f
+                            + (grit - 0.5f) * 0.30f - fissure * 0.40f;
+                    }
                 }
                 /* Slight cool stony highlight on sharp ridges so rock reads rough & mineral */
                 float ridge_hi = smoothstep(0.55f, 0.90f, rr[i] * 0.7f + rc[i] * 0.3f);

@@ -149,7 +149,7 @@ TvPoolEntry *tv_pool_open(const char *name, int preset, TvTextureProfile profile
     hash_part(hash, raw, length);
     hash_part(hash, palette, 768);
     char key[256];
-    const char *profile_name = (preset > 0 && profile == TV_TILE && tv_proc_synth_enabled()) ? "material_proc8"
+    const char *profile_name = (preset > 0 && profile == TV_TILE && tv_proc_synth_enabled()) ? "material_proc9"
                              : (preset > 0 && profile == TV_MODEL && tv_proc_synth_enabled()) ? "model_proc1"
                              : (preset > 0 && profile == TV_MASKED && tv_proc_synth_enabled()) ? "masked_proc1"
                              : (preset == 2 && profile == TV_MASKED) ? "masked_v2"
