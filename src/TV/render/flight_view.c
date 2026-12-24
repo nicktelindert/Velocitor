@@ -19,7 +19,24 @@ static int is_alien_hull_terrain(const TvTerrain *terrain)
 {
     if (!terrain) return 0;
     for (size_t i = 0; i < terrain->texture_count; i++) {
-        if (SDL_strcasestr(terrain->texture_names[i], "APANEL") != NULL) return 1;
+        const char *tn = terrain->texture_names[i];
+        if (SDL_strcasestr(tn, "APANEL") != NULL
+            || SDL_strcasestr(tn, "CHIP1A") != NULL
+            || SDL_strcasestr(tn, "GIGFANG") != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+static int is_arctic_terrain(const TvTerrain *terrain)
+{
+    if (!terrain) return 0;
+    for (size_t i = 0; i < terrain->texture_count; i++) {
+        const char *tn = terrain->texture_names[i];
+        if (SDL_strcasestr(tn, "ICEBASE") != NULL
+            || SDL_strcasestr(tn, "MARK0") != NULL
+            || SDL_strcasestr(tn, "ICEHOLE") != NULL)
+            return 1;
     }
     return 0;
 }
@@ -608,7 +625,8 @@ int tv_flight_draw_view(SDL_Renderer *renderer, const TvTerrain *terrain,
                 (float)terrain->light.ground[2],
                 (float)((is_alien_hull_terrain(terrain) ? 8u : 0u)
                       | (is_desert_terrain(terrain) ? 16u : 0u)
-                      | (is_mine_crater_terrain(terrain) ? 32u : 0u))
+                      | (is_mine_crater_terrain(terrain) ? 32u : 0u)
+                      | (is_arctic_terrain(terrain) ? 64u : 0u))
             }
         };
         if (!tv_gpu_scene_pbr(view.gpu, &maps, &pbr_light)) return 0;

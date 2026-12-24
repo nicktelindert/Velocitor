@@ -383,42 +383,55 @@ TvEffects *tv_effects_load(const char *startup, const char *archive,
     if (terrain && !terrain->star_sky && !effects->has_lava_terrain
         && terrain->textures && terrain->texture_count > 0) {
         size_t snow_tiles = 0, dust_tiles = 0;
-        int desert_named = 0;
+        int arctic_named = 0, desert_named = 0, tech_hull_named = 0;
         for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
-            if (SDL_strcasestr(terrain->texture_names[t], "APANEL") != NULL) continue;
-            if (SDL_strcasestr(terrain->texture_names[t], "GOODSAND") != NULL
-                || SDL_strcasestr(terrain->texture_names[t], "DESERT") != NULL)
+            const char *tn = terrain->texture_names[t];
+            if (SDL_strcasestr(tn, "ICEBASE") != NULL
+                || SDL_strcasestr(tn, "MARK0") != NULL
+                || SDL_strcasestr(tn, "ICEHOLE") != NULL)
+                arctic_named = 1;
+            if (SDL_strcasestr(tn, "GOODSAND") != NULL
+                || SDL_strcasestr(tn, "DESERT") != NULL)
                 desert_named = 1;
-            const unsigned char *raw = terrain->textures + t * 4096u;
-            size_t snow_px = 0, dust_px = 0, grass_px = 0;
-            for (size_t p = 0; p < 4096u; p += 4u) {
-                unsigned idx = raw[p];
-                float r = terrain->palette[idx * 3 + 0] / 255.0f;
-                float g = terrain->palette[idx * 3 + 1] / 255.0f;
-                float b = terrain->palette[idx * 3 + 2] / 255.0f;
-                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-                float mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
-                float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-                float sat = mx - mn;
-                if (lum > 0.52f && sat < 0.22f && b >= r - 0.04f) ++snow_px;
-                if (r - b > 0.07f && r - g > 0.015f && lum > 0.22f && lum < 0.84f && sat < 0.52f) ++dust_px;
-                if (g - (r > b ? r : b) > 0.02f && lum > 0.08f && lum < 0.62f) ++grass_px;
-            }
-            if (snow_px > 120u) {
-                effects->snow_tile_mask[t] = 1;
-                ++snow_tiles;
-            }
-            if (dust_px > 260u) {
-                effects->dust_tile_mask[t] = 1;
-                ++dust_tiles;
-            }
-            if (grass_px > 260u) {
-                effects->grass_tile_mask[t] = 1;
-            }
+            if (SDL_strcasestr(tn, "APANEL") != NULL
+                || SDL_strcasestr(tn, "CHIP1A") != NULL
+                || SDL_strcasestr(tn, "GIGFANG") != NULL)
+                tech_hull_named = 1;
         }
-        effects->has_snow_terrain = (snow_tiles >= 2);
-        effects->has_dust_terrain = (!effects->has_snow_terrain && dust_tiles >= 2);
-        effects->has_desert_wind = (effects->has_dust_terrain && desert_named);
+        if (!tech_hull_named) {
+            for (size_t t = 0; t < terrain->texture_count && t < TV_MAX_TEXTURES; ++t) {
+                const char *tn = terrain->texture_names[t];
+                const unsigned char *raw = terrain->textures + t * 4096u;
+                size_t snow_px = 0, dust_px = 0, grass_px = 0;
+                for (size_t p = 0; p < 4096u; p += 4u) {
+                    unsigned idx = raw[p];
+                    float r = terrain->palette[idx * 3 + 0] / 255.0f;
+                    float g = terrain->palette[idx * 3 + 1] / 255.0f;
+                    float b = terrain->palette[idx * 3 + 2] / 255.0f;
+                    float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                    float mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                    float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                    float sat = mx - mn;
+                    if (arctic_named && lum > 0.52f && sat < 0.22f && b >= r - 0.04f) ++snow_px;
+                    if (r - b > 0.07f && r - g > 0.015f && lum > 0.22f && lum < 0.84f && sat < 0.52f) ++dust_px;
+                    if (g - (r > b ? r : b) > 0.02f && lum > 0.08f && lum < 0.62f) ++grass_px;
+                }
+                if (arctic_named && SDL_strcasestr(tn, "MARK") != NULL && snow_px > 120u) {
+                    effects->snow_tile_mask[t] = 1;
+                    ++snow_tiles;
+                }
+                if (dust_px > 260u) {
+                    effects->dust_tile_mask[t] = 1;
+                    ++dust_tiles;
+                }
+                if (grass_px > 260u) {
+                    effects->grass_tile_mask[t] = 1;
+                }
+            }
+            effects->has_snow_terrain = (arctic_named && snow_tiles >= 2);
+            effects->has_dust_terrain = (!effects->has_snow_terrain && dust_tiles >= 2);
+            effects->has_desert_wind = (effects->has_dust_terrain && desert_named);
+        }
     }
     return effects;
 fail:

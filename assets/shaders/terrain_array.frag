@@ -624,6 +624,7 @@ void main()
         bool is_alien_hull = (flags & 8) != 0;
         bool is_desert_level = (flags & 16) != 0;
         bool is_mine_crater = (flags & 32) != 0;
+        bool is_arctic_level = (flags & 64) != 0;
         int pom_mode = is_alien_hull ? 1 : (is_mine_crater ? 2 : 0);
         if (has_height) {
             local_mean = mix(0.5, textureLod(height_map, vec3(uv.xy, uv.z), 5.0).r, 0.45);
@@ -694,15 +695,14 @@ void main()
                           * smoothstep(0.03, 0.10, lum)
                           * smoothstep(0.32, 0.12, sat) * dry;
             } else {
-                vec3 sky_check = pow(max(scene.sky_color.rgb, vec3(0.0)), vec3(2.2));
-                float is_cold_sky = smoothstep(0.03, 0.14, sky_check.b - sky_check.r);
-                /* Only cold Arctic ground (neutral/cool ground_color) uses tundra moss;
-                   warm sandy/earthy levels like Canyon and Bughunt use spiky grass! */
-                float is_arctic_moss = is_cold_sky
-                                     * smoothstep(0.07, 0.01, scene.ground_color.r - scene.ground_color.b);
-                snow_mask = smoothstep(0.68, 0.84, lum)
-                          * smoothstep(0.15, 0.05, sat)
-                          * smoothstep(-0.015, 0.025, tex.b - tex.r) * dry;
+                /* Snow and tundra moss are strictly restricted to Arctic levels —
+                   never trigger snow on bright metal/reactor tiles in Core/MCore/etc. */
+                float is_arctic_moss = is_arctic_level ? 1.0 : 0.0;
+                if (is_arctic_level) {
+                    snow_mask = smoothstep(0.68, 0.84, lum)
+                              * smoothstep(0.15, 0.05, sat)
+                              * smoothstep(-0.015, 0.025, tex.b - tex.r) * dry;
+                }
                 float warm_earth = smoothstep(0.06, 0.16, tex.r - tex.b)
                                  * smoothstep(0.015, 0.08, tex.r - tex.g)
                                  * smoothstep(0.22, 0.36, lum)
