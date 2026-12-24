@@ -171,13 +171,14 @@ static int resolve_tunnel_materials(TvTunnelFlight *flight, const char *path, co
             || !tv_resource_name(name, "ART\\", line)
             || !resolve_tunnel_texture(path, &pod, renderer, name, palette, 0, job,
                                        &flight->textures[i])) goto done;
-        /* Only actual ON/OFF light-fixture atlases (*LIT*, *LTE*, *LIGHT*) carry
-           aligned lit/unlit quadrants; regular wall textures placed on light_face
-           (e.g. ICEJOE.RAW) keep steady UVs and blink via shade so they never shift. */
+        /* 1 = regular wall texture on light_face (keep full 0..1 UVs matching adjacent walls);
+           2 = light-fixture atlas (*LIT*, *LTE*, *LIGHT*): pin to top-left fixture quadrant
+               and let modern tunnel shading handle the ON/OFF glow so fixtures never vanish
+               or shift when blinking. (0 = legacy test-harness default.) */
         flight->texture_steady_light[i] =
-            (SDL_strcasestr(name, "LIT") == NULL
-             && SDL_strcasestr(name, "LTE") == NULL
-             && SDL_strcasestr(name, "LIGHT") == NULL) ? 1 : 0;
+            (SDL_strcasestr(name, "LIT") != NULL
+             || SDL_strcasestr(name, "LTE") != NULL
+             || SDL_strcasestr(name, "LIGHT") != NULL) ? 2 : 1;
     }
     if (!tv_resource_name(name, "ART\\", portal->entrance_mouth)
         || !resolve_tunnel_texture(path, &pod, renderer, name, terrain->palette, 1, job, &flight->mouth)) goto done;
@@ -1054,11 +1055,12 @@ static void wall_texture_coordinates(const TvTunnelFlight *flight, const TvTunne
 {
     if (face != segment->light_face) return;
     int tex_idx = segment->faces[face];
-    if (flight && tex_idx >= 0 && tex_idx < TV_MAX_TEXTURES && flight->texture_steady_light[tex_idx])
-        return;
-    /* GAME.EXE 0x37f55..0x37fe9: light faces use pixels 1..127 of the top-left
-       quarter when ON, and pixels 129..255 of the top-right quarter when OFF. */
-    float u_base = light_on ? 1.0f : 129.0f;
+    unsigned char mode = (flight && tex_idx >= 0 && tex_idx < TV_MAX_TEXTURES)
+                       ? flight->texture_steady_light[tex_idx] : 0;
+    if (mode == 1) return;
+    /* mode == 2: always keep the fixture quadrant (1..127) steady and blink via shade;
+       mode == 0 (legacy unit test): swap between 1..127 (ON) and 129..255 (OFF). */
+    float u_base = (mode == 2 || light_on) ? 1.0f : 129.0f;
     for (int i = 0; i < 4; ++i) {
         vertices[i].u = (u_base + 126.0f * vertices[i].u) / 256.0f;
         vertices[i].v = (1.0f + 126.0f * vertices[i].v) / 256.0f;
