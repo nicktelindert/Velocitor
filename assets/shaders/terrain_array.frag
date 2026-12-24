@@ -746,7 +746,7 @@ void main()
             /* Keep normal map near 1:1 physical strength on natural terrain,
                softer on sandstone cliffs, and sleek/flat on machined spacecraft steel plates. */
             float n_gain = mix(1.05, 0.20, water_mask);
-            n_gain = mix(n_gain, 0.45, canyon_cliff_mask);
+            n_gain = mix(n_gain, 0.90, canyon_cliff_mask);
             n_gain = mix(n_gain, 0.42, sand_mask);
             n_gain = mix(n_gain, 0.72, hull_metal_mask);
             ts.xy *= n_gain;

@@ -612,7 +612,7 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                     || starts_with(uname, "LAVA") || starts_with(uname, "LRCK")
                     || starts_with(uname, "LROCK") || starts_with(uname, "BIGDIRT")
                     || starts_with(uname, "GBUB") || starts_with(uname, "GBRCK")
-                    || starts_with(uname, "MINETEX");
+                    || starts_with(uname, "MINETEX") || starts_with(uname, "CANYON");
     bool is_pure_struct = (theme == ThemeKind::Alien)
                        || starts_with(uname, "ICEDO") || starts_with(uname, "ICEG")
                        || starts_with(uname, "ICEJOE") || starts_with(uname, "ICELIT")
@@ -700,9 +700,9 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
             if (is_hybrid)
                 struct_raw[i] = clampf(metal_col * 0.9f + smoothstep(0.04f, 0.10f, line_dens[i]) * 0.5f - hot, 0.0f, 1.0f);
         } else if (theme == ThemeKind::Canyon) {
+            /* Canyon cliffs & ground are coarse layered sandstone + grass patches (no soft desert dunes). */
             moss64[i] = smoothstep(0.02f, 0.09f, c.g - std::max(c.r, c.b) * 0.92f) * smoothstep(0.68f, 0.25f, l);
-            sand64[i] = smoothstep(0.05f, 0.15f, c.r - c.b) * (1.0f - moss64[i]) * 0.55f;
-            rock64[i] = clampf(1.0f - moss64[i] - sand64[i], 0.0f, 1.0f);
+            rock64[i] = clampf(1.0f - moss64[i], 0.0f, 1.0f);
             if (is_hybrid) {
                 float neutral_concrete = smoothstep(0.18f, 0.06f, s) * smoothstep(0.10f, 0.24f, l);
                 struct_raw[i] = clampf(std::max(neutral_concrete, hazard_y) * 0.95f
@@ -876,21 +876,47 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
         if (has_moss) {
             std::vector<Vec3> mac;
             per_class_macro_color(rgb64, moss64, out_size, wrap_x, wrap_y, 3, mac);
-            std::vector<float> mc, mt, mf1, mf2;
+            std::vector<float> mc, mt, mf1, mf2, gb1, gb2;
             periodic_fbm(out_size, 12, 12, 4, s_nat + 11u, 0.58f, false, mc);
             periodic_fbm(out_size, 40, 40, 3, s_nat + 12u, 0.62f, false, mt);
             periodic_value_noise(out_size, 128, 128, s_nat + 13u, mf1);
             periodic_value_noise(out_size, 256, 256, s_nat + 14u, mf2);
+            if (theme == ThemeKind::Canyon) {
+                /* Crisp crossed anisotropic grass-blade strokes for Canyon grass */
+                periodic_value_noise(out_size, 224, 56, s_nat + 15u, gb1);
+                periodic_value_noise(out_size, 56, 224, s_nat + 16u, gb2);
+            }
             for (size_t i = 0; i < N; ++i) {
                 float w = m_moss[i];
                 if (w < 1e-4f) continue;
-                float fib = mf1[i] * 0.55f + mf2[i] * 0.45f;
-                float hv = clampf(0.44f + (mc[i] - 0.5f) * 0.46f + (mt[i] - 0.5f) * 0.30f + (fib - 0.5f) * 0.24f, 0.0f, 1.0f);
-                float rv = clampf(0.92f + (0.5f - fib) * 0.08f, 0.84f, 0.99f);
-                float tw = clampf(mc[i] * 0.45f + mt[i] * 0.35f + fib * 0.35f - 0.10f, 0.0f, 1.0f);
-                /* Stay faithful to original earthy Arctic moss palette (no bright yellow shift) */
-                Vec3 tint = {0.66f + 0.44f * tw, 0.70f + 0.46f * tw, 0.64f + 0.40f * tw};
-                Vec3 a = clamp3(mac[i] * tint, 0.0f, 1.0f);
+                float hv, rv;
+                Vec3 a;
+                if (theme == ThemeKind::Canyon) {
+                    /* Sharp, spiky grass blades & dry prairie tufts (NOT pillowy moss!) */
+                    float b1 = 1.0f - std::fabs(gb1[i] * 2.0f - 1.0f);
+                    float b2 = 1.0f - std::fabs(gb2[i] * 2.0f - 1.0f);
+                    float blades = std::max(b1 * b1, b2 * b2);
+                    float tips = smoothstep(0.35f, 0.88f, blades * 0.65f + mf2[i] * 0.35f);
+                    float tuft = clampf(mt[i] * 0.65f + mf1[i] * 0.35f, 0.0f, 1.0f);
+                    hv = clampf(
+                        0.32f + tuft * 0.28f + blades * 0.38f + (mf2[i] - 0.5f) * 0.16f,
+                        0.0f, 1.0f);
+                    rv = clampf(0.84f - tips * 0.14f + (1.0f - tuft) * 0.10f, 0.66f, 0.96f);
+                    /* Dark root base -> crisp olive-green blades -> subtle dry straw tips */
+                    float val = 0.46f + tuft * 0.34f + blades * 0.44f;
+                    Vec3 dry_tip = {1.12f, 1.08f, 0.78f};
+                    Vec3 fresh_g = {0.92f, 1.06f, 0.86f};
+                    Vec3 blade_tint = fresh_g * (1.0f - tips * 0.35f) + dry_tip * (tips * 0.35f);
+                    a = clamp3(mac[i] * blade_tint * val, 0.0f, 1.0f);
+                } else {
+                    float fib = mf1[i] * 0.55f + mf2[i] * 0.45f;
+                    hv = clampf(0.44f + (mc[i] - 0.5f) * 0.46f + (mt[i] - 0.5f) * 0.30f + (fib - 0.5f) * 0.24f, 0.0f, 1.0f);
+                    rv = clampf(0.92f + (0.5f - fib) * 0.08f, 0.84f, 0.99f);
+                    float tw = clampf(mc[i] * 0.45f + mt[i] * 0.35f + fib * 0.35f - 0.10f, 0.0f, 1.0f);
+                    /* Stay faithful to original earthy Arctic moss palette (no bright yellow shift) */
+                    Vec3 tint = {0.66f + 0.44f * tw, 0.70f + 0.46f * tw, 0.64f + 0.40f * tw};
+                    a = clamp3(mac[i] * tint, 0.0f, 1.0f);
+                }
                 alb_nat[i] = alb_nat[i] + a * w;
                 h_nat[i] += hv * w;
                 r_nat[i] += rv * w;
@@ -949,6 +975,19 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                     rv = clampf(0.88f + (1.0f - pit) * 0.08f + (grit - 0.5f) * 0.08f, 0.76f, 0.98f);
                     val = 0.72f + pit * 0.36f + rim * 0.14f + (rc[i] - 0.5f) * 0.22f
                         + (grit - 0.5f) * 0.20f - fissure * 0.16f;
+                } else if (theme == ThemeKind::Canyon) {
+                    /* Coarse, gritty, horizontally-stratified sandstone (never woolly/soft!) */
+                    int py = (int)(i / (size_t)out_size);
+                    float yf = (float)py / (float)out_size;
+                    float strata = 0.5f + 0.5f * std::sin(2.0f * kPi * (yf * 12.0f + (rr[i] - 0.5f) * 1.15f));
+                    float sharp_grit = rcoarse[i] * 0.45f + rg[i] * 0.55f;
+                    hv = clampf(
+                        0.46f + (strata - 0.5f) * 0.30f + (rc[i] - 0.5f) * 0.34f
+                        + (sharp_grit - 0.5f) * 0.36f - fissure * 0.26f,
+                        0.0f, 1.0f);
+                    rv = clampf(0.90f + (0.5f - sharp_grit) * 0.08f + fissure * 0.06f, 0.78f, 0.98f);
+                    val = 0.62f + strata * 0.28f + (rc[i] - 0.5f) * 0.26f
+                        + (sharp_grit - 0.5f) * 0.34f - fissure * 0.24f;
                 } else {
                     hv = clampf(
                         0.46f + (rr[i] - 0.5f) * 0.68f + (rc[i] - 0.5f) * 0.36f
