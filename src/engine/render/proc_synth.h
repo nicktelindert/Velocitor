@@ -27,6 +27,16 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
 int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
                           int out_size, TvProcSynthResult *out);
 
+/* Synthesizes a high-resolution (256x256 or 512x512) Albedo + PBR set for a
+   3D model or tunnel wall texture (side = 64 or 256, RGBA32). Preserves cutout
+   alpha cleanly when masked != 0. */
+int tv_proc_synth_model_tile(const unsigned char *rgba, int side,
+                             const char *resource, int out_size, int masked,
+                             TvProcSynthResult *out);
+
+/* Smooth wrap-around bicubic upscaling (64x64 -> 256/512) for sky/cloud textures. */
+SDL_Surface *tv_proc_synth_sky_64(const unsigned char *rgba64, int out_size);
+
 void tv_proc_synth_free(TvProcSynthResult *res);
 
 #ifdef __cplusplus

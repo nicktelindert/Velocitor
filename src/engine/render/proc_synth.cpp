@@ -686,7 +686,11 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
             if (is_hybrid)
                 struct_raw[i] = clampf(mc * 0.85f + smoothstep(0.03f, 0.09f, line_dens[i]) * 0.65f - warm * 0.75f, 0.0f, 1.0f);
         } else if (theme == ThemeKind::Lava) {
-            float hot = smoothstep(0.28f, 0.58f, c.r) * smoothstep(0.10f, 0.35f, c.r - c.b);
+            /* Only truly glowing molten orange/red magma veins go to lava64;
+               all dark reddish-brown volcanic basalt stays 100% rugged rock64. */
+            float hot = smoothstep(0.48f, 0.72f, c.r)
+                      * smoothstep(0.28f, 0.48f, c.r - c.b)
+                      * smoothstep(0.58f, 0.90f, c.r + c.g);
             lava64[i] = hot;
             rock64[i] = clampf(1.0f - hot, 0.0f, 1.0f);
             if (is_hybrid)
@@ -905,6 +909,12 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                 float rv = clampf(0.88f + (0.5f - rr[i]) * 0.14f + fissure * 0.10f, 0.72f, 0.98f);
                 float val = 0.52f + rr[i] * 0.68f + (rc[i] - 0.5f) * 0.34f
                           + (grit - 0.5f) * 0.24f - fissure * 0.32f;
+                if (theme == ThemeKind::Lava) {
+                    /* Extra-jagged volcanic basalt contrast and deep charred cracks */
+                    hv = clampf(hv + (rr[i] - 0.5f) * 0.18f - fissure * 0.14f, 0.0f, 1.0f);
+                    val = 0.44f + rr[i] * 0.80f + (rc[i] - 0.5f) * 0.42f
+                        + (grit - 0.5f) * 0.30f - fissure * 0.40f;
+                }
                 /* Slight cool stony highlight on sharp ridges so rock reads rough & mineral */
                 float ridge_hi = smoothstep(0.55f, 0.90f, rr[i] * 0.7f + rc[i] * 0.3f);
                 Vec3 a = clamp3(mac[i] * val + Vec3{0.03f, 0.035f, 0.042f} * ridge_hi, 0.0f, 1.0f);
@@ -1058,7 +1068,14 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
                 0.34f, 0.94f);
             float mod = 1.0f - seam_core[i] * 0.24f - grime[i] * 0.08f + bevel_rim[i] * 0.13f + scratch * 0.10f
                       + (br - 0.5f) * 0.11f + (pit - 0.5f) * 0.08f + (wear[i] - 0.5f) * 0.10f;
-            alb_struct[i] = clamp3(struct_crisp[i] * mod, 0.0f, 1.0f);
+            if (theme == ThemeKind::Alien) {
+                /* Sleek, darker gunmetal-steel hull plating (Death Star trench feel) */
+                r_struct[i] = clampf(r_struct[i] - 0.12f, 0.28f, 0.86f);
+                Vec3 gunmetal = {0.81f, 0.84f, 0.89f};
+                alb_struct[i] = clamp3(struct_crisp[i] * gunmetal * mod, 0.0f, 1.0f);
+            } else {
+                alb_struct[i] = clamp3(struct_crisp[i] * mod, 0.0f, 1.0f);
+            }
         }
     }
 
@@ -1113,4 +1130,236 @@ int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256
         return 0;
     }
     return 1;
+}
+
+int tv_proc_synth_model_tile(const unsigned char *rgba, int side,
+                             const char *resource, int out_size, int masked,
+                             TvProcSynthResult *out) {
+    if (!rgba || !out || (side != 64 && side != 256) || (out_size != 256 && out_size != 512))
+        return 0;
+    std::memset(out, 0, sizeof(*out));
+
+    const size_t sn = (size_t)side * side;
+    std::vector<Vec3> src_rgb(sn);
+    std::vector<float> src_alpha(sn, 1.0f);
+    for (size_t i = 0; i < sn; ++i) {
+        src_rgb[i] = {
+            rgba[i * 4 + 0] * (1.0f / 255.0f),
+            rgba[i * 4 + 1] * (1.0f / 255.0f),
+            rgba[i * 4 + 2] * (1.0f / 255.0f)
+        };
+        src_alpha[i] = masked ? (rgba[i * 4 + 3] * (1.0f / 255.0f)) : 1.0f;
+    }
+
+    /* Dilate opaque RGB into transparent pixels so cutout edges never bleed dark fringes. */
+    if (masked) {
+        std::vector<Vec3> cur = src_rgb, next = src_rgb;
+        std::vector<uint8_t> valid(sn, 0), next_v(sn, 0);
+        for (size_t i = 0; i < sn; ++i) valid[i] = src_alpha[i] > 0.5f ? 1 : 0;
+        for (int pass = 0; pass < 4; ++pass) {
+            next = cur;
+            next_v = valid;
+            for (int y = 0; y < side; ++y) {
+                for (int x = 0; x < side; ++x) {
+                    size_t idx = (size_t)y * side + x;
+                    if (valid[idx]) continue;
+                    Vec3 acc = {0, 0, 0};
+                    int cnt = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        int ny = y + dy;
+                        if (ny < 0 || ny >= side) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            int nx = x + dx;
+                            if (nx < 0 || nx >= side) continue;
+                            size_t nidx = (size_t)ny * side + nx;
+                            if (valid[nidx]) {
+                                acc = acc + cur[nidx];
+                                ++cnt;
+                            }
+                        }
+                    }
+                    if (cnt > 0) {
+                        next[idx] = acc * (1.0f / (float)cnt);
+                        next_v[idx] = 1;
+                    }
+                }
+            }
+            cur.swap(next);
+            valid.swap(next_v);
+        }
+        src_rgb.swap(cur);
+    }
+
+    /* Conditional wrap detection (disabled on masked sprites so borders stay clean) */
+    bool wrap_x = false, wrap_y = false;
+    if (!masked) {
+        float lr = 0.0f, tb = 0.0f, dxi = 0.0f, dyi = 0.0f;
+        for (int y = 0; y < side; ++y) {
+            Vec3 d = src_rgb[(size_t)y * side] - src_rgb[(size_t)y * side + (side - 1)];
+            lr += (std::fabs(d.r) + std::fabs(d.g) + std::fabs(d.b)) / 3.0f;
+            for (int x = 0; x < side - 1; ++x) {
+                Vec3 di = src_rgb[(size_t)y * side + x + 1] - src_rgb[(size_t)y * side + x];
+                dxi += (std::fabs(di.r) + std::fabs(di.g) + std::fabs(di.b)) / 3.0f;
+            }
+        }
+        for (int x = 0; x < side; ++x) {
+            Vec3 d = src_rgb[x] - src_rgb[(size_t)(side - 1) * side + x];
+            tb += (std::fabs(d.r) + std::fabs(d.g) + std::fabs(d.b)) / 3.0f;
+            for (int y = 0; y < side - 1; ++y) {
+                Vec3 di = src_rgb[(size_t)(y + 1) * side + x] - src_rgb[(size_t)y * side + x];
+                dyi += (std::fabs(di.r) + std::fabs(di.g) + std::fabs(di.b)) / 3.0f;
+            }
+        }
+        lr /= (float)side; tb /= (float)side;
+        dxi = dxi / ((float)side * (float)(side - 1)) + 1e-5f;
+        dyi = dyi / ((float)side * (float)(side - 1)) + 1e-5f;
+        wrap_x = lr < std::max(0.08f, dxi * 1.65f);
+        wrap_y = tb < std::max(0.08f, dyi * 1.65f);
+    }
+
+    const size_t N = (size_t)out_size * out_size;
+    std::vector<Vec3> base_rgb, sb_fine, sb_med, crisp(N);
+    if (side == 256)
+        anisotropic_upscale_256(src_rgb, out_size, wrap_x, wrap_y, base_rgb);
+    else
+        anisotropic_upscale_64(src_rgb, out_size, wrap_x, wrap_y, base_rgb);
+
+    /* Clamped local micro-contrast */
+    box_blur_rgb(base_rgb, out_size, out_size, 2, wrap_x, wrap_y, sb_fine);
+    box_blur_rgb(base_rgb, out_size, out_size, 6, wrap_x, wrap_y, sb_med);
+    for (size_t i = 0; i < N; ++i) {
+        auto cr = [&](float b, float bf, float bm) {
+            float df = clampf(b - bf, -0.12f, 0.12f);
+            float dm = clampf(b - bm, -0.08f, 0.08f);
+            return clampf(b + df * 0.75f + dm * 0.30f, 0.0f, 1.0f);
+        };
+        crisp[i] = {
+            cr(base_rgb[i].r, sb_fine[i].r, sb_med[i].r),
+            cr(base_rgb[i].g, sb_fine[i].g, sb_med[i].g),
+            cr(base_rgb[i].b, sb_fine[i].b, sb_med[i].b)
+        };
+    }
+
+    /* Crisp thin structural seams + metallic bevels (suppressing painted/emissive hues) */
+    std::vector<float> luma_s(N), gmag(N), l_blur, g_blur, seam_core(N), seam_dil, bevel_rim(N);
+    for (size_t i = 0; i < N; ++i) luma_s[i] = luma3(crisp[i]);
+    for (int y = 0; y < out_size; ++y) {
+        int ym = wrap_or_reflect(y - 1, out_size, wrap_y), yp = wrap_or_reflect(y + 1, out_size, wrap_y);
+        for (int x = 0; x < out_size; ++x) {
+            int xm = wrap_or_reflect(x - 1, out_size, wrap_x), xp = wrap_or_reflect(x + 1, out_size, wrap_x);
+            float gx = (3.0f * luma_s[(size_t)ym * out_size + xp] + 10.0f * luma_s[(size_t)y * out_size + xp] + 3.0f * luma_s[(size_t)yp * out_size + xp]
+                      - 3.0f * luma_s[(size_t)ym * out_size + xm] - 10.0f * luma_s[(size_t)y * out_size + xm] - 3.0f * luma_s[(size_t)yp * out_size + xm]) / 32.0f;
+            float gy = (3.0f * luma_s[(size_t)yp * out_size + xm] + 10.0f * luma_s[(size_t)yp * out_size + x] + 3.0f * luma_s[(size_t)yp * out_size + xp]
+                      - 3.0f * luma_s[(size_t)ym * out_size + xm] - 10.0f * luma_s[(size_t)ym * out_size + x] - 3.0f * luma_s[(size_t)ym * out_size + xp]) / 32.0f;
+            gmag[(size_t)y * out_size + x] = std::sqrt(gx * gx + gy * gy);
+        }
+    }
+    box_blur_2d(luma_s, out_size, out_size, 2, wrap_x, wrap_y, l_blur);
+    box_blur_2d(gmag, out_size, out_size, 2, wrap_x, wrap_y, g_blur);
+    for (size_t i = 0; i < N; ++i) {
+        const Vec3 &sc = crisp[i];
+        float mx = std::max(sc.r, std::max(sc.g, sc.b));
+        float mn = std::min(sc.r, std::min(sc.g, sc.b));
+        float sat_s = (mx - mn) / (mx + 1e-5f);
+        float paint_suppress = smoothstep(0.48f, 0.24f, sat_s);
+        float groove = clampf((l_blur[i] - luma_s[i]) * 4.0f, 0.0f, 1.0f);
+        float ridge = clampf((gmag[i] - g_blur[i] * 0.55f) * 6.0f, 0.0f, 1.0f);
+        seam_core[i] = smoothstep(0.18f, 0.54f, std::max(ridge, groove * 0.70f)) * paint_suppress;
+    }
+    box_blur_2d(seam_core, out_size, out_size, 1, wrap_x, wrap_y, seam_dil);
+    for (size_t i = 0; i < N; ++i)
+        bevel_rim[i] = clampf((seam_dil[i] - seam_core[i] * 0.70f) * 2.4f, 0.0f, 1.0f);
+
+    std::string uname = uppercase_basename(resource);
+    uint32_t s_str = 4040u;
+    for (char c : uname) s_str = s_str * 31u + (uint32_t)(unsigned char)c;
+
+    /* Use even periods (2x periodic per quadrant) so blinking 2x2 tunnel light atlases
+       stay 100% identical between left (ON) and right (OFF) quadrants! */
+    std::vector<float> bh, bv, pit, wear, grime;
+    periodic_value_noise(out_size, 16, 192, s_str + 41u, bh);
+    periodic_value_noise(out_size, 192, 16, s_str + 42u, bv);
+    periodic_value_noise(out_size, 192, 192, s_str + 44u, pit);
+    periodic_fbm(out_size, 12, 12, 4, s_str + 43u, 0.55f, false, wear);
+    box_blur_2d(seam_core, out_size, out_size, 2, wrap_x, wrap_y, grime);
+
+    std::vector<Vec3> albedo(N), normal(N);
+    std::vector<float> height(N), roughness(N);
+    for (size_t i = 0; i < N; ++i) {
+        float br = bh[i] * 0.60f + bv[i] * 0.40f;
+        height[i] = clampf(
+            0.52f - seam_core[i] * 0.18f + bevel_rim[i] * 0.04f
+            + (br - 0.5f) * 0.032f + (pit[i] - 0.5f) * 0.028f + (wear[i] - 0.5f) * 0.024f,
+            0.20f, 0.72f);
+        roughness[i] = clampf(
+            0.52f + (wear[i] - 0.5f) * 0.22f + (pit[i] - 0.5f) * 0.08f + (br - 0.5f) * 0.08f
+            + seam_core[i] * 0.26f + grime[i] * 0.14f - bevel_rim[i] * 0.14f,
+            0.30f, 0.94f);
+        float mod = 1.0f - seam_core[i] * 0.20f - grime[i] * 0.07f + bevel_rim[i] * 0.11f
+                  + (br - 0.5f) * 0.09f + (pit[i] - 0.5f) * 0.07f + (wear[i] - 0.5f) * 0.08f;
+        albedo[i] = clamp3(crisp[i] * mod, 0.0f, 1.0f);
+    }
+
+    for (int y = 0; y < out_size; ++y) {
+        int ym = wrap_or_reflect(y - 1, out_size, wrap_y), yp = wrap_or_reflect(y + 1, out_size, wrap_y);
+        for (int x = 0; x < out_size; ++x) {
+            int xm = wrap_or_reflect(x - 1, out_size, wrap_x), xp = wrap_or_reflect(x + 1, out_size, wrap_x);
+            float dhx = (3.0f * height[(size_t)ym * out_size + xp] + 10.0f * height[(size_t)y * out_size + xp] + 3.0f * height[(size_t)yp * out_size + xp]
+                       - 3.0f * height[(size_t)ym * out_size + xm] - 10.0f * height[(size_t)y * out_size + xm] - 3.0f * height[(size_t)yp * out_size + xm]) / 32.0f;
+            float dhy = (3.0f * height[(size_t)yp * out_size + xm] + 10.0f * height[(size_t)yp * out_size + x] + 3.0f * height[(size_t)yp * out_size + xp]
+                       - 3.0f * height[(size_t)ym * out_size + xm] - 10.0f * height[(size_t)ym * out_size + x] - 3.0f * height[(size_t)ym * out_size + xp]) / 32.0f;
+            size_t idx = (size_t)y * out_size + x;
+            float str = 3.6f * ((float)out_size / 512.0f);
+            float nx = -dhx * str;
+            float ny = -dhy * str;
+            float nz = 1.0f;
+            float invl = 1.0f / (std::sqrt(nx * nx + ny * ny + nz * nz) + 1e-8f);
+            normal[idx] = {
+                clampf(nx * invl * 0.5f + 0.5f, 0.0f, 1.0f),
+                clampf(ny * invl * 0.5f + 0.5f, 0.0f, 1.0f),
+                clampf(nz * invl * 0.5f + 0.5f, 0.0f, 1.0f)
+            };
+        }
+    }
+
+    out->albedo = make_rgba_surface_rgb(albedo, out_size);
+    out->normal = make_rgba_surface_rgb(normal, out_size);
+    out->roughness = make_rgba_surface_gray(roughness, out_size);
+    out->height = make_rgba_surface_gray(height, out_size);
+    if (!out->albedo || !out->normal || !out->roughness || !out->height) {
+        tv_proc_synth_free(out);
+        return 0;
+    }
+
+    /* Restore crisp anti-aliased cutout alpha for masked sprites/decals/trees */
+    if (masked) {
+        std::vector<float> alpha_up;
+        if (side == out_size) {
+            alpha_up = src_alpha;
+        } else {
+            upsample_bicubic_1ch(src_alpha, side, side, out_size, out_size, false, false, alpha_up);
+        }
+        for (int y = 0; y < out_size; ++y) {
+            unsigned char *dst = (unsigned char *)out->albedo->pixels + (size_t)y * out->albedo->pitch;
+            for (int x = 0; x < out_size; ++x) {
+                float a = smoothstep(0.35f, 0.65f, alpha_up[(size_t)y * out_size + x]);
+                dst[x * 4 + 3] = (unsigned char)(clampf(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
+        }
+    }
+    return 1;
+}
+
+SDL_Surface *tv_proc_synth_sky_64(const unsigned char *rgba64, int out_size) {
+    if (!rgba64 || (out_size != 256 && out_size != 512)) return nullptr;
+    std::vector<Vec3> rgb64(4096), out;
+    for (int i = 0; i < 4096; ++i) {
+        rgb64[i] = {
+            rgba64[i * 4 + 0] * (1.0f / 255.0f),
+            rgba64[i * 4 + 1] * (1.0f / 255.0f),
+            rgba64[i * 4 + 2] * (1.0f / 255.0f)
+        };
+    }
+    upsample_bicubic_rgb(rgb64, 64, 64, out_size, out_size, true, true, out);
+    return make_rgba_surface_rgb(out, out_size);
 }

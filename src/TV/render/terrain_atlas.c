@@ -604,11 +604,12 @@ static TvBc7Image *prepare_bc7_tiles(const TvTerrain *terrain, TvPoolEntry **ent
                 tiles[idx] = alb_out[s];
                 alb_out[s] = (TvBc7Image){0};
                 if (entries[idx]) {
-                    /* Store PBR maps first, then albedo (slot 0) last to publish atomically. */
+                    /* Store albedo (slot 0) first (clears any prior complete set on
+                       duplicate tiles), then PBR maps 1..3 so the set commits cleanly. */
+                    tv_pool_put(entries[idx], 0, &tiles[idx]);
                     tv_pool_put(entries[idx], 1 + TV_AI_PBR_NORMAL, &nrm_out[s]);
                     tv_pool_put(entries[idx], 1 + TV_AI_PBR_ROUGHNESS, &rgh_out[s]);
                     tv_pool_put(entries[idx], 1 + TV_AI_PBR_HEIGHT, &hgt_out[s]);
-                    tv_pool_put(entries[idx], 0, &tiles[idx]);
                 }
             }
             free_bc7_tiles(alb_out, missing_count);
@@ -1311,38 +1312,52 @@ lookup_sky:
 prepare_sky:
     {
         if (!tv_pool_get(pool, 0, &cached)) {
-            if (mode && !tv_ai_scale_level_4x_available()) {
+            int use_proc_sky = (mode > 0 && tv_proc_synth_enabled());
+            if (mode && !use_proc_sky && !tv_ai_scale_level_4x_available()) {
                 tv_pool_close(pool);
                 mode = 0;
                 goto lookup_sky;
             }
-            SDL_Surface *base = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
-            if (!base) goto done;
-            for (int y = 0; y < 64; ++y) {
-                unsigned char *dst = (unsigned char *)base->pixels + (size_t)y * base->pitch;
-                for (int x = 0; x < 64; ++x) {
-                    unsigned idx = pixels[y * 64 + x];
-                    dst[x * 4 + 0] = palette[idx * 3 + 0];
-                    dst[x * 4 + 1] = palette[idx * 3 + 1];
-                    dst[x * 4 + 2] = palette[idx * 3 + 2];
-                    dst[x * 4 + 3] = 255;
+            if (use_proc_sky) {
+                unsigned char rgba64[64 * 64 * 4];
+                for (int p = 0; p < 64 * 64; ++p) {
+                    unsigned idx = pixels[p];
+                    rgba64[p * 4 + 0] = palette[idx * 3 + 0];
+                    rgba64[p * 4 + 1] = palette[idx * 3 + 1];
+                    rgba64[p * 4 + 2] = palette[idx * 3 + 2];
+                    rgba64[p * 4 + 3] = 255;
                 }
-            }
-            if (mode == 0) {
-                surf = base;
+                surf = tv_proc_synth_sky_64(rgba64, mode == 2 ? 512 : 256);
+                if (!surf) goto done;
             } else {
-                SDL_Surface *up1 = upscale_sky_4x_wrapped(base);
-                SDL_DestroySurface(base);
-                if (!up1) goto done;
-                if (mode == 1) {
-                    surf = up1;
+                SDL_Surface *base = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+                if (!base) goto done;
+                for (int y = 0; y < 64; ++y) {
+                    unsigned char *dst = (unsigned char *)base->pixels + (size_t)y * base->pitch;
+                    for (int x = 0; x < 64; ++x) {
+                        unsigned idx = pixels[y * 64 + x];
+                        dst[x * 4 + 0] = palette[idx * 3 + 0];
+                        dst[x * 4 + 1] = palette[idx * 3 + 1];
+                        dst[x * 4 + 2] = palette[idx * 3 + 2];
+                        dst[x * 4 + 3] = 255;
+                    }
+                }
+                if (mode == 0) {
+                    surf = base;
                 } else {
-                    SDL_Surface *up2 = upscale_sky_4x_wrapped(up1);
-                    SDL_DestroySurface(up1);
-                    if (!up2) goto done;
-                    surf = tv_ai_scale_downsample_half(up2);
-                    SDL_DestroySurface(up2);
-                    if (!surf) goto done;
+                    SDL_Surface *up1 = upscale_sky_4x_wrapped(base);
+                    SDL_DestroySurface(base);
+                    if (!up1) goto done;
+                    if (mode == 1) {
+                        surf = up1;
+                    } else {
+                        SDL_Surface *up2 = upscale_sky_4x_wrapped(up1);
+                        SDL_DestroySurface(up1);
+                        if (!up2) goto done;
+                        surf = tv_ai_scale_downsample_half(up2);
+                        SDL_DestroySurface(up2);
+                        if (!surf) goto done;
+                    }
                 }
             }
             if (tv_bc7_encode_surface_mips(surf, &cached)) tv_pool_put(pool, 0, &cached);
