@@ -400,6 +400,17 @@ void anisotropic_upscale_64(const std::vector<Vec3> &rgb64, int out_size,
     structure_tensor_refine(out, out_size, out_size, wrap_x, wrap_y, 1, 0.70f);
 }
 
+void anisotropic_upscale_256(const std::vector<Vec3> &rgb256, int out_size,
+                             bool wrap_x, bool wrap_y, std::vector<Vec3> &out) {
+    if (out_size <= 256) {
+        out = rgb256;
+        structure_tensor_refine(out, 256, 256, wrap_x, wrap_y, 1, 0.45f);
+        return;
+    }
+    upsample_bicubic_rgb(rgb256, 256, 256, out_size, out_size, wrap_x, wrap_y, out);
+    structure_tensor_refine(out, out_size, out_size, wrap_x, wrap_y, 1, 0.60f);
+}
+
 void per_class_macro_color(const std::vector<Vec3> &rgb64, const std::vector<float> &w64,
                            int out_size, bool wrap_x, bool wrap_y, int blur_r,
                            std::vector<Vec3> &out) {
@@ -538,6 +549,11 @@ void tv_proc_synth_free(TvProcSynthResult *res) {
 
 int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
                           int out_size, TvProcSynthResult *out) {
+    return tv_proc_synth_tile(rgba64, nullptr, tile_name, out_size, out);
+}
+
+int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256,
+                       const char *tile_name, int out_size, TvProcSynthResult *out) {
     if (!rgba64 || !out || (out_size != 256 && out_size != 512)) return 0;
     std::memset(out, 0, sizeof(*out));
 
@@ -548,6 +564,18 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
             rgba64[i * 4 + 1] * (1.0f / 255.0f),
             rgba64[i * 4 + 2] * (1.0f / 255.0f)
         };
+    }
+
+    std::vector<Vec3> rgb256;
+    if (rgba256) {
+        rgb256.resize(65536);
+        for (int i = 0; i < 65536; ++i) {
+            rgb256[i] = {
+                rgba256[i * 4 + 0] * (1.0f / 255.0f),
+                rgba256[i * 4 + 1] * (1.0f / 255.0f),
+                rgba256[i * 4 + 2] * (1.0f / 255.0f)
+            };
+        }
     }
 
     /* 1. Conditional wrap detection */
@@ -593,6 +621,7 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
     bool is_hybrid = !is_pure_struct && !is_pure_nat
                   && (starts_with(uname, "ICEBASE") || starts_with(uname, "COMPAN")
                       || starts_with(uname, "FORT-") || starts_with(uname, "SPINE")
+                      || starts_with(uname, "SKELETN")
                       || starts_with(uname, "DESERT") || contains_str(uname, "BASE")
                       || contains_str(uname, "HOLE") || uname == "SNORING.RAW");
 
@@ -686,10 +715,8 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
     } else if (is_pure_struct) {
         std::fill(struct64.begin(), struct64.end(), 1.0f);
     } else {
-        std::vector<float> sb;
-        box_blur_2d(struct_raw, 64, 64, 1, wrap_x, wrap_y, sb);
         for (int i = 0; i < 4096; ++i)
-            struct64[i] = smoothstep(0.28f, 0.72f, sb[i]);
+            struct64[i] = smoothstep(0.30f, 0.70f, struct_raw[i]);
     }
 
     float max_struct = 0.0f, min_struct = 1.0f;
@@ -723,16 +750,52 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
         }
     };
 
-    /* Upsample structure blend weight */
+    /* Upsample structure blend weight WITHOUT organic domain-warping so straight
+       roads, pipes, and base walls stay crisp and straight on hybrid tiles.
+       When native 256x256 source is available on a hybrid tile, compute the
+       structure mask at 256x256 for 4x sharper building-to-ground borders! */
     std::vector<float> struct_w(N, 0.0f);
     if (max_struct > 0.001f && min_struct < 0.999f) {
-        std::vector<float> sw_up, sw_w;
-        upsample_bicubic_1ch(struct64, 64, 64, out_size, out_size, wrap_x, wrap_y, sw_up);
-        warp_mask(sw_up, 4.0f, sw_w);
-        for (size_t i = 0; i < N; ++i) {
-            float u = clampf(sw_up[i], 0.0f, 1.0f);
-            float blended = sw_w[i] * (1.0f - u * 0.65f) + u * (u * 0.65f);
-            struct_w[i] = smoothstep(0.32f, 0.68f, blended);
+        if (!rgb256.empty() && is_hybrid) {
+            std::vector<float> s256(65536, 0.0f);
+            for (int i = 0; i < 65536; ++i) {
+                const Vec3 &c = rgb256[i];
+                float l = luma3(c);
+                float mx = std::max(c.r, std::max(c.g, c.b));
+                float mn = std::min(c.r, std::min(c.g, c.b));
+                float s = (mx - mn) / (mx + 1e-5f);
+                float haz = smoothstep(0.45f, 0.70f, c.r) * smoothstep(0.40f, 0.65f, c.g) * smoothstep(0.35f, 0.15f, c.b);
+                if (theme == ThemeKind::Arctic) {
+                    float moss = smoothstep(0.02f, 0.085f, c.g - std::max(c.r, c.b) * 0.88f) * smoothstep(0.65f, 0.30f, l);
+                    float dark_soil = smoothstep(0.22f, 0.12f, l);
+                    s256[i] = smoothstep(0.30f, 0.70f, clampf(1.0f - moss * 1.4f - dark_soil * 0.7f, 0.0f, 1.0f));
+                } else if (theme == ThemeKind::Desert) {
+                    float warm = smoothstep(0.03f, 0.11f, c.r - c.b) * smoothstep(0.01f, 0.06f, c.r - c.g)
+                               * smoothstep(0.18f, 0.32f, l) * smoothstep(0.82f, 0.60f, l);
+                    float bone = smoothstep(0.58f, 0.76f, l) * smoothstep(0.22f, 0.08f, s);
+                    float mc = clampf(smoothstep(0.14f, 0.05f, s) + haz + bone, 0.0f, 1.0f);
+                    s256[i] = smoothstep(0.28f, 0.72f, clampf(mc * 0.95f - warm * 0.80f + 0.25f, 0.0f, 1.0f));
+                } else if (theme == ThemeKind::Canyon) {
+                    float nc = smoothstep(0.18f, 0.06f, s) * smoothstep(0.10f, 0.24f, l);
+                    s256[i] = smoothstep(0.28f, 0.72f, std::max(nc, haz));
+                } else {
+                    float mc = smoothstep(0.18f, 0.05f, s) * smoothstep(0.16f, 0.34f, l) * smoothstep(0.88f, 0.68f, l);
+                    s256[i] = smoothstep(0.30f, 0.70f, std::max(mc, haz));
+                }
+            }
+            if (out_size == 256) {
+                struct_w.swap(s256);
+            } else {
+                std::vector<float> sw_up;
+                upsample_bicubic_1ch(s256, 256, 256, out_size, out_size, wrap_x, wrap_y, sw_up);
+                for (size_t i = 0; i < N; ++i)
+                    struct_w[i] = smoothstep(0.35f, 0.65f, clampf(sw_up[i], 0.0f, 1.0f));
+            }
+        } else {
+            std::vector<float> sw_up;
+            upsample_bicubic_1ch(struct64, 64, 64, out_size, out_size, wrap_x, wrap_y, sw_up);
+            for (size_t i = 0; i < N; ++i)
+                struct_w[i] = smoothstep(0.35f, 0.65f, clampf(sw_up[i], 0.0f, 1.0f));
         }
     } else if (min_struct >= 0.999f) {
         std::fill(struct_w.begin(), struct_w.end(), 1.0f);
@@ -823,17 +886,28 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
         if (has_rock) {
             std::vector<Vec3> mac;
             per_class_macro_color(rgb64, rock64, out_size, wrap_x, wrap_y, 4, mac);
-            std::vector<float> rr, rc, rg;
-            periodic_fbm(out_size, 6, 6, 5, s_nat + 21u, 0.56f, true, rr);
-            periodic_fbm(out_size, 20, 20, 4, s_nat + 22u, 0.56f, true, rc);
-            periodic_value_noise(out_size, 160, 160, s_nat + 23u, rg);
+            std::vector<float> rr, rc, rcrack, rcoarse, rg;
+            periodic_fbm(out_size, 8, 8, 5, s_nat + 21u, 0.58f, true, rr);
+            periodic_fbm(out_size, 24, 24, 4, s_nat + 22u, 0.60f, true, rc);
+            periodic_fbm(out_size, 10, 10, 4, s_nat + 24u, 0.55f, true, rcrack);
+            periodic_value_noise(out_size, 96, 96, s_nat + 25u, rcoarse);
+            periodic_value_noise(out_size, 224, 224, s_nat + 23u, rg);
             for (size_t i = 0; i < N; ++i) {
                 float w = m_rock[i];
                 if (w < 1e-4f) continue;
-                float hv = clampf(0.42f + (rr[i] - 0.5f) * 0.54f + (rc[i] - 0.5f) * 0.28f + (rg[i] - 0.5f) * 0.14f, 0.0f, 1.0f);
-                float rv = clampf(0.84f + (0.5f - rr[i]) * 0.16f, 0.66f, 0.96f);
-                float val = 0.60f + rr[i] * 0.54f + (rc[i] - 0.5f) * 0.26f + (rg[i] - 0.5f) * 0.14f;
-                Vec3 a = clamp3(mac[i] * val, 0.0f, 1.0f);
+                /* Deep angular rock fissures + crisp faceted crags + coarse stone grit */
+                float fissure = smoothstep(0.24f, 0.04f, rcrack[i]);
+                float grit = rcoarse[i] * 0.55f + rg[i] * 0.45f;
+                float hv = clampf(
+                    0.46f + (rr[i] - 0.5f) * 0.68f + (rc[i] - 0.5f) * 0.36f
+                    + (grit - 0.5f) * 0.24f - fissure * 0.34f,
+                    0.0f, 1.0f);
+                float rv = clampf(0.88f + (0.5f - rr[i]) * 0.14f + fissure * 0.10f, 0.72f, 0.98f);
+                float val = 0.52f + rr[i] * 0.68f + (rc[i] - 0.5f) * 0.34f
+                          + (grit - 0.5f) * 0.24f - fissure * 0.32f;
+                /* Slight cool stony highlight on sharp ridges so rock reads rough & mineral */
+                float ridge_hi = smoothstep(0.55f, 0.90f, rr[i] * 0.7f + rc[i] * 0.3f);
+                Vec3 a = clamp3(mac[i] * val + Vec3{0.03f, 0.035f, 0.042f} * ridge_hi, 0.0f, 1.0f);
                 alb_nat[i] = alb_nat[i] + a * w;
                 h_nat[i] += hv * w;
                 r_nat[i] += rv * w;
@@ -899,7 +973,10 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
 
     if (max_struct > 0.001f) {
         std::vector<Vec3> struct_base, sb_fine, sb_med, struct_crisp(N);
-        anisotropic_upscale_64(rgb64, out_size, wrap_x, wrap_y, struct_base);
+        if (!rgb256.empty())
+            anisotropic_upscale_256(rgb256, out_size, wrap_x, wrap_y, struct_base);
+        else
+            anisotropic_upscale_64(rgb64, out_size, wrap_x, wrap_y, struct_base);
 
         /* Clamped multi-scale micro-contrast (restores crispness to grates/rivets without halos) */
         box_blur_rgb(struct_base, out_size, out_size, 2, wrap_x, wrap_y, sb_fine);
@@ -997,6 +1074,12 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
         roughness[i] = clampf(r_nat[i] * (1.0f - w) + r_struct[i] * w, 0.15f, 0.98f);
     }
 
+    /* Track rock weight at output resolution for crisp, rugged rock normals */
+    std::vector<float> rock_w_out(N, 0.0f);
+    if (min_struct < 0.999f) {
+        upsample_bicubic_1ch(rock64, 64, 64, out_size, out_size, wrap_x, wrap_y, rock_w_out);
+    }
+
     for (int y = 0; y < out_size; ++y) {
         int ym = wrap_or_reflect(y - 1, out_size, wrap_y), yp = wrap_or_reflect(y + 1, out_size, wrap_y);
         for (int x = 0; x < out_size; ++x) {
@@ -1006,7 +1089,9 @@ int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
             float dhy = (3.0f * height[(size_t)yp * out_size + xm] + 10.0f * height[(size_t)yp * out_size + x] + 3.0f * height[(size_t)yp * out_size + xp]
                        - 3.0f * height[(size_t)ym * out_size + xm] - 10.0f * height[(size_t)ym * out_size + x] - 3.0f * height[(size_t)ym * out_size + xp]) / 32.0f;
             size_t idx = (size_t)y * out_size + x;
-            float str = (3.6f * (1.0f - struct_w[idx]) + 3.8f * struct_w[idx]) * ((float)out_size / 512.0f);
+            float rw = clampf(rock_w_out[idx], 0.0f, 1.0f);
+            float nat_str = 3.6f + rw * 2.2f;
+            float str = (nat_str * (1.0f - struct_w[idx]) + 3.8f * struct_w[idx]) * ((float)out_size / 512.0f);
             float nx = -dhx * str;
             float ny = -dhy * str;
             float nz = 1.0f;

@@ -18,8 +18,12 @@ typedef struct {
 int tv_proc_synth_enabled(void);
 
 /* Synthesizes a deterministic high-resolution (256x256 or 512x512) Albedo + PBR set
-   (Normal, Roughness, Height) from a canonical 64x64 RGBA32 tile (64*64*4 bytes).
+   (Normal, Roughness, Height) from a canonical 64x64 RGBA32 tile (64*64*4 bytes) and
+   optional native 256x256 RGBA32 source (256*256*4 bytes, NULL if source is 64x64).
    Thread-safe. Caller must free non-NULL surfaces via tv_proc_synth_free(). */
+int tv_proc_synth_tile(const unsigned char *rgba64, const unsigned char *rgba256,
+                       const char *tile_name, int out_size, TvProcSynthResult *out);
+
 int tv_proc_synth_tile_64(const unsigned char *rgba64, const char *tile_name,
                           int out_size, TvProcSynthResult *out);
 

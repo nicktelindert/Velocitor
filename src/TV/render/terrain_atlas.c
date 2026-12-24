@@ -453,6 +453,7 @@ static int SDLCALL proc_atlas_worker(void *data)
 {
     ProcAtlasWorker *w = (ProcAtlasWorker *)data;
     unsigned char rgba64[TV_TILE_SIZE * TV_TILE_SIZE * 4];
+    unsigned char *rgba256 = (unsigned char *)malloc(256 * 256 * 4);
     w->ok = 1;
     for (;;) {
         int slot = SDL_AddAtomicInt(w->next_index, 1);
@@ -467,9 +468,22 @@ static int SDLCALL proc_atlas_worker(void *data)
             rgba64[p * 4 + 2] = w->terrain->palette[ci * 3 + 2];
             rgba64[p * 4 + 3] = 255;
         }
+        const unsigned char *native256 = (idx < TV_MAX_TEXTURES) ? w->terrain->texture_sources[idx] : NULL;
+        const unsigned char *src256_ptr = NULL;
+        if (native256 && rgba256) {
+            for (int p = 0; p < 256 * 256; ++p) {
+                unsigned ci = native256[p];
+                if (w->fog_enabled) ci = w->terrain->fog[ci];
+                rgba256[p * 4 + 0] = w->terrain->palette[ci * 3 + 0];
+                rgba256[p * 4 + 1] = w->terrain->palette[ci * 3 + 1];
+                rgba256[p * 4 + 2] = w->terrain->palette[ci * 3 + 2];
+                rgba256[p * 4 + 3] = 255;
+            }
+            src256_ptr = rgba256;
+        }
         const char *tname = (idx < TV_MAX_TEXTURES) ? w->terrain->texture_names[idx] : "";
         TvProcSynthResult res = {0};
-        if (!tv_proc_synth_tile_64(rgba64, tname, w->cell, &res)) {
+        if (!tv_proc_synth_tile(rgba64, src256_ptr, tname, w->cell, &res)) {
             w->ok = 0;
             break;
         }
@@ -484,6 +498,7 @@ static int SDLCALL proc_atlas_worker(void *data)
         }
         SDL_AddAtomicInt(w->done_count, 1);
     }
+    free(rgba256);
     return w->ok ? 0 : 1;
 }
 
